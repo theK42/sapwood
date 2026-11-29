@@ -144,7 +144,7 @@ export class Axis {
     this.rebuild();
     const at = pos > this.live.length ? this.ids.length : this.fullIdx.get(this.live[pos - 1]!)!;
     const fresh = Array.from({ length: count }, () => this.fresh());
-    this.ids.splice(at, 0, ...fresh);
+    spliceIn(this.ids, at, fresh);
     this.dirty = true;
     return fresh;
   }
@@ -173,7 +173,7 @@ export class Axis {
     this.dirty = true;
     this.rebuild();
     const at = to > this.live.length ? this.ids.length : this.fullIdx.get(this.live[to - 1]!)!;
-    this.ids.splice(at, 0, ...moving);
+    spliceIn(this.ids, at, moving);
     this.dirty = true;
   }
 
@@ -204,7 +204,17 @@ export function anchorIndex(ord: readonly string[], after: string | null): numbe
 
 /** Insert `ids` right after `after` (null: at the start), in order. */
 export function insertAfter(ord: string[], after: string | null, ids: readonly string[]): void {
-  ord.splice(anchorIndex(ord, after) + 1, 0, ...ids);
+  spliceIn(ord, anchorIndex(ord, after) + 1, ids);
+}
+
+/**
+ * Put `ids` into `ord` at index `at`. Not `ord.splice(at, 0, ...ids)`: that passes each ID
+ * as an argument, and a sheet's worth of rows (100k) overflows the call stack.
+ */
+export function spliceIn(ord: string[], at: number, ids: readonly string[]): void {
+  const tail = ord.splice(at);
+  for (const id of ids) ord.push(id);
+  for (const id of tail) ord.push(id);
 }
 
 /** Take `ids` out and put them right after `after`, in the order given. */

@@ -40,6 +40,13 @@ const NO_RANGES: readonly RangeDep[] = [];
 const SPILL_LIMIT = 100_000;
 /** Past this many changed cells (or rows), readers of changes are told "all" instead. */
 const CHANGE_LIMIT = 20_000;
+/**
+ * Append to `out` one by one. `out.push(...items)` passes each item as an argument, and
+ * past some tens of thousands (a 100k-row load) that overflows the call stack.
+ */
+function pushAll<T>(out: T[], items: Iterable<T>): void {
+  for (const x of items) out.push(x);
+}
 
 interface RangeDep {
   owner: Key;
@@ -601,9 +608,12 @@ export class Engine {
     // literals may read differently (a date column moved).
     for (const row of this.typeRows.get(type) ?? []) {
       const rec = this.rowEnt.get(row)!;
-      if (rec.sheet === sheet) this.pending.push(...(this.entWatch.get(rec.id.toLowerCase()) ?? []), ...this.timeLiterals(sheet, row));
+      if (rec.sheet === sheet) {
+        pushAll(this.pending, this.entWatch.get(rec.id.toLowerCase()) ?? []);
+        pushAll(this.pending, this.timeLiterals(sheet, row));
+      }
     }
-    this.pending.push(...(this.typeWatch.get(type) ?? []));
+    pushAll(this.pending, this.typeWatch.get(type) ?? []);
     if (this.batchDepth === 0) this.flush();
   }
 
@@ -653,7 +663,7 @@ export class Engine {
       c.spillOf = null;
       c.value = null;
     }
-    if (this.anchors.delete(k)) this.pending.push(...this.unspill(c));
+    if (this.anchors.delete(k)) pushAll(this.pending, this.unspill(c));
     this.spillRoom.delete(k);
     return true;
   }
@@ -756,7 +766,7 @@ export class Engine {
    * were (ops never move them; the position-based S1 API can).
    */
   private structureChanged(sheet: SheetId, cols: boolean, changed: Key[], ids: { ids: readonly string[]; order: boolean }): void {
-    this.pending.push(...changed);
+    pushAll(this.pending, changed);
     for (const k of changed) {
       const c = this.cells.get(k);
       if (c?.formula) this.pending.push(k); // a restored formula cell must re-evaluate
@@ -783,11 +793,11 @@ export class Engine {
       const rec = this.rowEnt.get(row);
       if (!rec) continue;
       this.byType.delete(rec.type);
-      this.pending.push(...(this.typeWatch.get(rec.type) ?? []));
+      pushAll(this.pending, this.typeWatch.get(rec.type) ?? []);
       const lower = rec.id.toLowerCase();
       const same = this.entities.get(lower)!;
       if (same.length > 1) {
-        this.pending.push(...(this.entWatch.get(lower) ?? []));
+        pushAll(this.pending, this.entWatch.get(lower) ?? []);
         this.dupWinner.set(lower, `>${this.firstInDocument(same).row}`);
       }
     }
@@ -898,9 +908,9 @@ export class Engine {
     if (this.pending.length === 0 && !this.entitiesDirty && this.dirtyEntityRows.size === 0) return; // reads call this often
     const seeds = this.pending;
     this.pending = [];
-    if (this.entitiesDirty) seeds.push(...this.rebuildEntities());
+    if (this.entitiesDirty) pushAll(seeds, this.rebuildEntities());
     else if (this.dirtyEntityRows.size > 0) {
-      seeds.push(...this.updateEntityRows(this.dirtyEntityRows));
+      pushAll(seeds, this.updateEntityRows(this.dirtyEntityRows));
       this.dirtyEntityRows = new Map();
     }
     if (seeds.length === 0) return;
@@ -1029,11 +1039,11 @@ export class Engine {
           if (spilled.length > 0) {
             // (Only for a spill that landed: one in the way reads what blocks it, on purpose.)
             const watch = { key: c.spill !== null ? k : "", reached: false };
-            deferred.push(...this.markStale(spilled, watch));
+            pushAll(deferred, this.markStale(spilled, watch));
             if (watch.reached) {
               c.value = new FError("#CYCLE!", "Its result feeds back into what it reads");
               const back = this.unspill(c);
-              if (back.length > 0) deferred.push(...this.markStale(back));
+              if (back.length > 0) pushAll(deferred, this.markStale(back));
             }
           }
           c.usesIndex = collect.usesIndex;
@@ -1050,7 +1060,7 @@ export class Engine {
           if (this.isIdColumn(c)) {
             // The ID is known only now: update this row of the index and re-dirty its readers.
             const affected = this.updateEntityRows([[c.row, c.sheet]]);
-            if (affected.length > 0) deferred.push(...this.markStale(affected));
+            if (affected.length > 0) pushAll(deferred, this.markStale(affected));
           }
         } else {
           c.state = "stale";
@@ -1809,19 +1819,20 @@ export class Engine {
   private updateEntityRows(rows: Iterable<[RowId, SheetId]>): Key[] {
     const affected: Key[] = [];
     const touch = (rec: EntityRec): void => {
-      affected.push(...(this.entWatch.get(rec.id.toLowerCase()) ?? []), ...(this.typeWatch.get(rec.type) ?? []));
+      pushAll(affected, this.entWatch.get(rec.id.toLowerCase()) ?? []);
+      pushAll(affected, this.typeWatch.get(rec.type) ?? []);
     };
     // An ID that gains or loses a duplicate may change which row ENTITIES(type, field) reads
     // for it (columnValue), and those readers don't depend on the ID itself: wake each type's.
     const shared = (recs: readonly EntityRec[]): void => {
-      for (const t of new Set(recs.map((r) => r.type))) affected.push(...(this.typeWatch.get(t) ?? []));
+      for (const t of new Set(recs.map((r) => r.type))) pushAll(affected, this.typeWatch.get(t) ?? []);
     };
     for (const [row, sheet] of rows) {
       const old = this.rowEnt.get(row) ?? null;
       const now = this.readEntityRow(sheet, row);
       if (old?.id === now?.id && old?.type === now?.type) continue;
       // Its type decides how its literals read (literalKind).
-      if (old?.type !== now?.type && !this.rebuilding) affected.push(...this.timeLiterals(sheet, row));
+      if (old?.type !== now?.type && !this.rebuilding) pushAll(affected, this.timeLiterals(sheet, row));
       // Only the ID changed: the type's order stands, so its cached list is patched in place.
       const cached = old && now && old.type === now.type ? this.byType.get(old.type) : undefined;
       const at = cached ? cached.indexOf(old!) : -1;
@@ -1895,12 +1906,12 @@ export class Engine {
     for (const [k, l] of this.entities) if (l.length > 1) this.dupWinner.set(k, `>${this.firstInDocument(l).row}`);
     const affected: Key[] = [];
     for (const id of new Set([...before.keys(), ...this.entities.keys()])) {
-      if (before.get(id) !== this.entitySig(this.entities.get(id)) + (this.dupWinner.get(id) ?? "")) affected.push(...(this.entWatch.get(id) ?? []));
+      if (before.get(id) !== this.entitySig(this.entities.get(id)) + (this.dupWinner.get(id) ?? "")) pushAll(affected, this.entWatch.get(id) ?? []);
     }
-    for (const [row, sheet] of all) if (typeBefore.get(row) !== this.rowEnt.get(row)?.type) affected.push(...this.timeLiterals(sheet, row));
+    for (const [row, sheet] of all) if (typeBefore.get(row) !== this.rowEnt.get(row)?.type) pushAll(affected, this.timeLiterals(sheet, row));
     for (const t of new Set([...typesBefore.keys(), ...this.typeRows.keys()])) {
       if (typesBefore.get(t) !== (this.typeRows.has(t) ? this.typeIds(t).join("\n") : undefined)) {
-        affected.push(...(this.typeWatch.get(t) ?? []));
+        pushAll(affected, this.typeWatch.get(t) ?? []);
       }
     }
     return affected;

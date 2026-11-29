@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadProject } from "../project/load.ts";
 import { exportJson } from "../export/json.ts";
 import { validate } from "../project/validate.ts";
 import { cloneDoc, docsEqual, liveIds } from "./doc.ts";
 import { applyOp, OpError, type Op } from "./ops.ts";
 import { Project } from "../project/project.ts";
+import { resolveSchema } from "../schema/resolve.ts";
+import { parseSchema } from "../schema/yaml.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const KRBSG_SCHEMA = fixture("schema.yaml");
@@ -278,5 +280,45 @@ describe("a project rebuilt from its document is the same project", () => {
     const doc = cloneDoc(base);
     for (const op of ops) applyOp(doc, op);
     expect(docsEqual(doc, p.doc)).toBe(true);
+  });
+});
+
+describe("large edits", () => {
+  const schema = resolveSchema(parseSchema("types:\n  T:\n    fields: { n: float }\n").schema);
+
+  // Spreading this many row IDs or formula keys into one call (push(...xs),
+  // splice(at, 0, ...xs)) overflowed the call stack, and the error came out as
+  // "purge: ... is not empty" (the next test). The engine benchmark loads 100k rows.
+  it("setRows loads 150k rows past the end of a sheet", () => {
+    const p = new Project(schema);
+    const s = p.addSheet("S");
+    const rows = [["T", "a", "1"]];
+    for (let i = 1; i < 150_000; i++) rows.push(["T", `t${i}`, '=ENTITY("a").n*2']);
+    p.setRows(s, rows);
+    expect(p.engine.get(s, "C150000")).toBe(2);
+    p.set(s, "C1", "5");
+    expect(p.engine.get(s, "C150000")).toBe(10);
+  }, 60_000);
+
+  it("an edit whose recalculation throws is taken back, and that error is the one thrown", () => {
+    const p = new Project(schema);
+    const s = p.addSheet("S");
+    p.setRows(s, [["T", "a", "1"], ["T", "b", "=ENTITY(\"a\").n+1"]]);
+    const before = cloneDoc(p.doc);
+    const exportBefore = root(p);
+    const boom = new RangeError("Maximum call stack size exceeded");
+    // The recalculation that ends the batch: after every op is in.
+    const flush = vi.spyOn(p.engine as unknown as { flush(): void }, "flush").mockImplementationOnce(() => {
+      throw boom;
+    });
+    // Rows 3 and 4 are past the end, so the edit appends them first.
+    expect(() => p.setRows(s, [["T", "c", "2"], ["T", "d", "=ENTITY(\"c\").n"]], 3)).toThrow(boom);
+    flush.mockRestore();
+    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(root(p)).toEqual(exportBefore);
+    expect(p.engine.get(s, "C2")).toBe(2);
+    // And the project still takes edits.
+    p.setRows(s, [["T", "c", "2"]], 3);
+    expect(p.engine.get(s, "B3")).toBe("c");
   });
 });
