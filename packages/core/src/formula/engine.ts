@@ -174,7 +174,13 @@ export class Engine {
   private changed: Set<Key> | "all" = new Set();
   /** Their rows, since the last takeChangedRows(): a second reader of the same news. */
   private changedRows: Map<RowId, SheetId> | "all" = new Map();
-  /** Formulas that called ROW() or COLUMN(). */
+  /**
+   * Implicit intersection reads the formula's own row or column of a range; "first" reads its
+   * first cell instead, for the oracle: IronCalc spills a range there, as Excel 365 does, and
+   * a single test cell shows the spill's first value.
+   */
+  intersection: "row" | "first" = "row";
+  /** Formulas that called ROW() or COLUMN(), or picked a range's cell by where they are. */
   private positional = new Set<Key>();
   private scope: EvalScope = { owner: null, hostSheet: null, reachFrom: null, ruleEntity: null, collect: null };
 
@@ -1228,7 +1234,33 @@ export class Engine {
       bySheet.set(ck, hit);
     }
     if (hit.usesIndex && this.scope.collect) this.scope.collect.usesIndex = true;
-    return hit.v;
+    const owner = this.scope.owner;
+    const rows = hit.v.rows;
+    if (owner === null || (rows.length <= 1 && (rows[0]?.length ?? 0) <= 1)) return hit.v;
+    return { kind: "array", rows, single: () => this.intersect(e, rows, owner) };
+  }
+
+  /**
+   * Implicit intersection: the cell of a range in the formula's own row, for a range one
+   * column wide; in its own column, for one a row high; in both, for a block. Excel matches
+   * rows and columns by number, whatever the sheet. No such cell is #VALUE!.
+   */
+  private intersect(e: Extract<Expr, { k: "range" }>, cells: Scalar[][], owner: Key): Scalar {
+    const c = this.cells.get(owner);
+    if (!c || !this.wb.sheets.has(e.sheet) || this.intersection === "first") return cells[0]?.[0] ?? null;
+    this.positional.add(owner); // which cell it reads depends on where the formula is
+    const s = this.wb.sheet(e.sheet);
+    const host = this.wb.sheet(c.sheet);
+    const rows = e.a.row === null || e.b.row === null ? { from: 1, to: s.rows.length } : s.rows.span(e.a.row, e.b.row);
+    const cols = e.a.col === null || e.b.col === null ? { from: 1, to: s.cols.length } : s.cols.span(e.a.col, e.b.col);
+    const r = host.rows.posOf(c.row);
+    const k = host.cols.posOf(c.col);
+    if (!rows || !cols || r === null || k === null) return err("#VALUE!");
+    const at = (span: { from: number; to: number }, p: number) => (span.from === span.to ? span.from : p >= span.from && p <= span.to ? p : null);
+    const ri = at(rows, r);
+    const ci = at(cols, k);
+    if (ri === null || ci === null) return new FError("#VALUE!", "The range has no cell in this formula's row or column");
+    return cells[ri - rows.from]?.[ci - cols.from] ?? null;
   }
 
   private buildRange(e: Extract<Expr, { k: "range" }>): ArrayValue | FError {

@@ -191,6 +191,17 @@ function aList(e: Expr, v: Value, out: number[]): FError | null {
   out.push(typeof v === "boolean" ? (v ? 1 : 0) : v);
   return null;
 }
+/** Functions that read a range whole wherever it goes. */
+const RANGES_ANYWHERE = new Set(["CONCAT", "TEXTJOIN", "COUNTA", "COUNTBLANK", "AGGREGATE", "XOR"]);
+/** Other places a range is read whole (as well as ARRAY_AT, NUMBER_LISTS and PAIRED). */
+const RANGE_AT: Record<string, At> = {
+  HLOOKUP: [1], GROWTH: [0, 1, 2], TREND: [0, 1, 2], PROB: [0, 1], "T.TEST": [0, 1], TTEST: [0, 1],
+};
+for (const d of ["DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DSUM", "DVAR", "DVARP"]) RANGE_AT[d] = [0, 2];
+
+/** Ranges and criteria in turn: COUNTIFS(range, criterion, ...), SUMIFS(values, range, criterion, ...). */
+const IFS = new Set(["COUNTIFS", "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS"]);
+
 const A_LISTS = new Set(["AVERAGEA", "MAXA", "MINA", "STDEVA", "STDEVPA", "VARA", "VARPA"]);
 
 /** formula.js's result as ours. */
@@ -252,6 +263,17 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
     // formula.js doesn't count its arguments: a call with too few or too many is an error.
     if (args.length < arity[0] || args.length > arity[1]) return err("#VALUE!");
     const vals = args.map((a) => ctx.eval(a));
+    // A range where one value goes gives the cell in the formula's row or column (values.ts).
+    if (!RANGES_ANYWHERE.has(name) && !A_LISTS.has(name)) {
+      const arrays = ARRAY_AT[name];
+      const listed = lists === true ? null : lists;
+      for (let i = 0; i < vals.length; i++) {
+        const v = vals[i]!;
+        if (!isArray(v) || !v.single || has(arrays, i) || has(RANGE_AT[name], i) || lists === true || listed?.includes(i) || paired?.includes(i)) continue;
+        if (IFS.has(name) && (name === "COUNTIFS" ? i % 2 === 0 : i === 0 || i % 2 === 1)) continue; // the ranges, not the criteria
+        vals[i] = v.single();
+      }
+    }
     // Our own errors that formula.js has no word for (#CYCLE!, #REACH!) go straight through.
     for (const v of vals) {
       const s = isArray(v) ? null : v;

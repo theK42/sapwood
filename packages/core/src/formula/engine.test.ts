@@ -537,3 +537,54 @@ describe("ROW and COLUMN", () => {
     expect(e.get(s, "B1")).toBe(1);
   });
 });
+
+describe("implicit intersection", () => {
+  /** 1..6 down A, 10..60 down B, 100..800 across row 20. */
+  function data() {
+    const { wb, s, e } = setup();
+    e.batch(() => {
+      for (let r = 1; r <= 6; r++) (e.set(s, `A${r}`, String(r)), e.set(s, `B${r}`, String(r * 10)));
+      "ABCDEFGH".split("").forEach((c, i) => e.set(s, `${c}20`, String((i + 1) * 100)));
+    });
+    return { wb, s, e };
+  }
+
+  it("reads a range's cell in the formula's own row or column where one value goes", () => {
+    const { s, e } = data();
+    e.batch(() => {
+      e.set(s, "D3", "=A1:A6");
+      e.set(s, "E3", "=A1:A6*2");
+      e.set(s, "F3", "=ISNUMBER(A1:A6)");
+      e.set(s, "G3", "=ABS(-A1:A6)");
+      e.set(s, "H3", "=SUM(A1:A6)"); // a list takes it whole
+      e.set(s, "I3", "=COUNTIF(B1:B6, A1:A6)"); // the criterion is A3
+      e.set(s, "C21", "=A20:H20+0"); // a row: the formula's column
+      e.set(s, "D10", "=A1:A6"); // no cell in row 10
+      e.set(s, "J3", "=A1:B6"); // a block: row 3 has two cells here
+      e.set(s, "K4", "=INDEX(A1:B6,0,1)*1"); // a computed array: its first value
+    });
+    expect(e.get(s, "D3")).toBe(3);
+    expect(e.get(s, "E3")).toBe(6);
+    expect(e.get(s, "F3")).toBe(true);
+    expect(e.get(s, "G3")).toBe(3);
+    expect(e.get(s, "H3")).toBe(21);
+    expect(e.get(s, "I3")).toBe(0);
+    expect(e.get(s, "C21")).toBe(300);
+    expect(code(e.get(s, "D10"))).toBe("#VALUE!");
+    expect(code(e.get(s, "J3"))).toBe("#VALUE!");
+    expect(e.get(s, "K4")).toBe(1);
+  });
+
+  it("matches rows by number on another sheet, and follows the formula when it moves", () => {
+    const { wb, s, e } = data();
+    const t = wb.addSheet("Totals", "root", "scratch");
+    e.set(t, "B3", "=Scratch!A1:B6+0");
+    expect(e.get(t, "B3")).toBe(30); // a block: its cell in both the row and the column, Scratch!B3
+    e.set(t, "C3", "=Scratch!A1:A6");
+    expect(e.get(t, "C3")).toBe(3);
+    e.insertRows(t, 1, 2);
+    expect(e.get(t, "C5")).toBe(5);
+    e.moveRows(t, 5, 1, 1);
+    expect(e.get(t, "C1")).toBe(1);
+  });
+});

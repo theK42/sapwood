@@ -110,14 +110,6 @@ function complexParts(t: string): [number, number] | null {
 }
 const show = (v: Theirs) => (isErr(v) ? v.code : typeof v === "object" && v !== null ? v.code : JSON.stringify(v));
 
-/** Argument positions where these take one value (for disputed). */
-const SCALAR_ARGS: Record<string, number[]> = {
-  DB: [0, 1, 2, 3, 4], DDB: [0, 1, 2, 3, 4], SYD: [0, 1, 2, 3], DOLLARDE: [0, 1], FVSCHEDULE: [0], MIRR: [1, 2], IRR: [1],
-  ACCRINT: [0, 1, 2, 3, 4, 5, 6, 7], XNPV: [0], XIRR: [2], DISC: [0, 1, 2, 3, 4], PRICEDISC: [0, 1, 2, 3, 4], TBILLEQ: [0, 1, 2], TBILLPRICE: [0, 1, 2],
-  TBILLYIELD: [0, 1, 2], COUPDAYS: [0, 1, 2, 3], UNIQUE: [1, 2], COUNTIF: [1], SUMIF: [1], AVERAGEIF: [1], COMBINA: [0, 1], BESSELI: [0, 1], "BINOM.DIST.RANGE": [0, 1, 2, 3],
-  BETADIST: [0, 1, 2, 3, 4], "HYPGEOM.DIST": [0, 1, 2, 3, 4], HYPGEOMDIST: [0, 1, 2, 3], SERIESSUM: [0, 1, 2], "Z.TEST": [1, 2], ZTEST: [1, 2],
-};
-
 /** IronCalc doesn't have it, or the result is an array (which can't spill here). */
 const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 
@@ -146,6 +138,7 @@ export function runOracle(o: Options): Map<string, Call[]> {
   const wb = new Workbook();
   const s = wb.addSheet("Sheet1", "root", "scratch");
   const e = new Engine(wb);
+  e.intersection = "first"; // as IronCalc shows it: a spill's first cell (engine.ts)
   const m = new Model("oracle", "en", "UTC", "en");
   e.batch(() => {
     Object.values(DATA).forEach((vs, c) => vs.forEach((v, r) => v !== "" && (e.setAt(s, r + 1, c + 1, v), m.setUserInput(0, r + 1, c + 1, v))));
@@ -189,7 +182,6 @@ export function disputed(c: Call): string | null {
   if (/^=ACCRINT\(/.test(c.f) && /,1(,(TRUE|1))?\)$/.test(c.f) && c.kind === "wrong") return "actual/actual: Excel divides by each coupon period's days, IronCalc by the year's";
   if (/^=ACCRINT\((0(\.\d+)?|0),/.test(c.f) && c.theirs === "#NUM!") return "an issue date of 0: Excel takes it (it is 0 January 1900)";
   if (/^=FVSCHEDULE\(/.test(c.f) && c.ours === "#VALUE!") return "Excel: a schedule with text in it is #VALUE!";
-  if (/^=IS[A-Z]+\([A-F]\d:[A-F]\d\)$/.test(c.f)) return "a range where Excel takes one value";
   if (/^=SUBTOTAL\([^,]+,.*("|TRUE|FALSE|,-?[\d.]+\)|,-?[\d.]+,)/.test(c.f)) return "Excel's SUBTOTAL takes references, not typed-in values";
   if (/^=CUM(IPMT|PRINC)\([^,]+,[^,]+,[^,]+,\d+\.\d/.test(c.f)) return "a fractional start period";
   if (/^=FIXED\([^,]+,-\d+\.\d/.test(c.f)) return "Excel truncates decimals; IronCalc floors a negative fraction";
@@ -214,14 +206,11 @@ export function disputed(c: Call): string | null {
   const bessel = /^=BESSELI\(([^,]+),/.exec(c.f);
   if (bessel && Math.abs(Number(bessel[1])) >= 30) return "IronCalc's approximation drifts for large x (checked against the exact series)";
   if (/^=F\.?TEST\(/.test(c.f) && Number(c.theirs) > 1) return "IronCalc gives a probability over 1";
-  // A range where Excel takes one value: IronCalc reads the formula's own row of it (implicit
-  // intersection); Sapwood reads its first cell. An engine-wide difference, not the function's.
-  // The call itself: the whole formula, or inside an array function's fingerprint.
-  for (const m of c.f.matchAll(/([A-Z][A-Z0-9.]*)\(([^()]*)\)/g)) {
-    const at = SCALAR_ARGS[m[1]!];
-    const args = m[2]!.split(",");
-    if (at?.some((i) => args[i]?.includes(":"))) return "a range where Excel takes one value";
-  }
+  // A range where one value goes: Excel 365 spills one result per cell (the oracle reads the
+  // first, as Sapwood's "first" intersection does), but IronCalc doesn't spill these.
+  if (/^=IS[A-Z]+\([A-F]\d:[A-F]\d\)$/.test(c.f)) return "a range in an IS function: IronCalc doesn't spill it";
+  if (/^=COUNTIFS\(/.test(c.f) && c.f.slice(9, -1).split(",").some((a, i) => i % 2 === 1 && a.includes(":"))) return "a range as a COUNTIFS criterion: IronCalc doesn't spill it";
+  if (/UNIQUE\([^,()]+,[^()]*:/.test(c.f)) return "a range as UNIQUE's by_col or exactly_once: IronCalc doesn't spill it";
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";
   return null;

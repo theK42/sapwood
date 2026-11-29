@@ -2,6 +2,18 @@
 
 Sapwood's formulas offer 413 of Excel's functions, plus its own (`ENTITY`, `ENTITIES`, `REFS`). Names are Excel's, including the dotted ones (`STDEV.S`, `T.DIST.2T`) and the older ones they replaced (`STDEV`, `TINV`). Case doesn't matter.
 
+## A range where one value goes
+
+A range given where a function or operator takes one value, as in `=ISNUMBER(C2:C50)` or `=C2:C50 * 2`, reads the range's cell in the formula's own row: implicit intersection, as in Google Sheets and Excel before 365. So a column-wide formula like `=C2:C50 * 2` on each row reads that row's C.
+
+- **A row-shaped range** (`A20:H20`) gives the cell in the formula's own column.
+- **A block** gives the cell in both the formula's row and its column.
+- **No such cell** is `#VALUE!`, like `=A1:A6` written in row 10.
+- **Rows and columns are matched by number**, even on another sheet.
+- **Arrays a function makes** (`INDEX(A1:B6, 0, 1)`, `UNIQUE(...)`) give their first value. Sapwood has no spilled arrays.
+
+Excel 365 spills these into one result per cell instead. Functions that take a range whole (`SUM`, `COUNTIF`'s range, `VLOOKUP`'s table, the D functions' database) are unaffected.
+
 ## Where they come from
 
 - **Our own** ([functions.ts](../packages/core/src/formula/functions.ts)): the aggregates, logic, text, lookups (`COUNTIF`, `SUMIF`, `AVERAGEIF`, `INDEX`, `LOOKUP`, `SUBTOTAL`), and anything that needs references or evaluates lazily (`IF`, `CHOOSE`, `SWITCH`, `IFERROR`).
@@ -30,7 +42,6 @@ Sapwood's formulas offer 413 of Excel's functions, plus its own (`ENTITY`, `ENTI
 - **Omitted arguments** (`PV(r, n, p, , 0)`) don't parse yet.
 - **Too lenient:** about 80 functions, mostly distributions, return a number for some inputs that Excel rejects with `#NUM!`.
 - **Precision:** `BESSELJ`, `BESSELK`, `BESSELY`, `GAMMA`, and the t and F functions agree with Excel to about 8 significant digits, not 15.
-- **A range where one value goes** (`ISNUMBER(A1:A6)`, `COUNTIF(range, A1:A6)`) reads the range's first cell. Excel reads the cell in the formula's own row (implicit intersection).
 - **The database functions** (`DSUM`, `DMIN`, ...) don't follow Excel for criteria ranges that aren't laid out as a header row with conditions under it.
 
 ## How they're checked
@@ -40,6 +51,7 @@ Sapwood's formulas offer 413 of Excel's functions, plus its own (`ENTITY`, `ENTI
 - **[oracle.ts](../packages/core/src/formula/oracle.ts)** runs the same seeded random calls through both engines, over a sheet that mixes numbers, blanks, text and TRUE/FALSE.
 - **[library.oracle.test.ts](../packages/core/src/formula/library.oracle.test.ts)** fails if any function gives a wrong answer for numbers, or an error where IronCalc has a value.
 - **Pools:** numbers only; dates; complex numbers; money (rates, prices, cash flows and their dates); and anything (ranges with blanks, text and TRUE/FALSE). Functions that make arrays are compared by a fingerprint: three of their cells and their shape.
+- **Ranges where one value goes:** IronCalc spills them, as Excel 365 does, and a test cell shows the first value, so the oracle runs Sapwood with the same first-cell reading (`Engine.intersection`). engine.test.ts checks the real intersection.
 - **IronCalc isn't always right.** Where it departs from Excel's documentation, the case is listed with its reason in `disputed()`. For example, it ignores TRUE and `"10"` typed into `STDEV.S`, which Excel counts, and its `ACCRINT` on actual/actual divides by the year's days, not each coupon period's.
 - **[library.test.ts](../packages/core/src/formula/library.test.ts)** has hand-checked cases, mostly the examples in Excel's documentation.
 

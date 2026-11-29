@@ -27,6 +27,12 @@ export type Scalar = number | string | boolean | null | FError;
 export interface ArrayValue {
   kind: "array";
   rows: Scalar[][];
+  /**
+   * For a range read by a formula in a cell: the one cell it gives where a single value goes,
+   * the one in the formula's own row (or column) as Excel picks it (implicit intersection).
+   * Computed arrays have none, and give their top-left value.
+   */
+  single?: () => Scalar;
 }
 
 export interface EntityValue {
@@ -46,7 +52,7 @@ export function column(values: Scalar[]): ArrayValue {
 
 /** Collapse to a scalar (top-left of an array; Excel's implicit intersection is out of scope). */
 export function scalar(v: Value): Scalar {
-  if (isArray(v)) return v.rows[0]?.[0] ?? null;
+  if (isArray(v)) return v.single ? v.single() : (v.rows[0]?.[0] ?? null);
   if (isEntity(v)) return err("#VALUE!");
   return v;
 }
