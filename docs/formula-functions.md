@@ -22,6 +22,18 @@ A few functions read their arguments in array mode, where operators work cell by
 
 Elsewhere, an operator given a range reads one cell of it, as below. Functions inside array mode take their arguments as they always do, so `ISNUMBER(A2:A9)` still reads one cell there.
 
+## Arguments left out
+
+An argument can be left out between commas, as in `=PV(0.1, 10, -100, , 1)`. As in Excel, what it means depends on the function:
+
+- **Most functions read it as a blank:** 0, FALSE or "". So `VLOOKUP(x, table, 2,)` matches exactly, `MATCH(x, range,)` is match type 0, and `IF(test, 1,)` is blank when false. In a list it counts: `COUNT(1,,2)` is 3, and `AND(TRUE,)` is FALSE.
+- **Excel's newer functions take the default:**
+  - `SEQUENCE(5,,10)` counts 10 to 14;
+  - `SORT(range,,-1)` sorts descending by the first column;
+  - `TAKE(A2:C9,,2)` takes every row of two columns;
+  - the same holds for `DROP`, `EXPAND`, `XLOOKUP`, `FILTER`, the `.INTL` weekends and the `.MATH` roundings.
+- **A few older functions with an optional flag or guess** take the default too: `LINEST(y, x,, TRUE)` fits with a constant, and `RATE`, `IRR` and `XIRR` start from their usual guess.
+
 ## A range where one value goes
 
 A range given where a function or operator takes one value, as in `=ISNUMBER(C2:C50)` or `=C2:C50 * 2`, reads the range's cell in the formula's own row: implicit intersection, as in Google Sheets and Excel before 365. So a column-wide formula like `=C2:C50 * 2` on each row reads that row's C.
@@ -59,7 +71,6 @@ Excel 365 spills these into one result per cell instead, as Sapwood does only in
 ## Known gaps
 
 - **Functions in array mode** take their arguments as usual: `ARRAYFORMULA(ISNUMBER(A2:A9))` reads one cell, where Sheets would give a column.
-- **Omitted arguments** (`PV(r, n, p, , 0)`) don't parse yet.
 - **Too lenient:** about 80 functions, mostly distributions, return a number for some inputs that Excel rejects with `#NUM!`.
 - **Precision:** `BESSELJ`, `BESSELK`, `BESSELY`, `GAMMA`, and the t and F functions agree with Excel to about 8 significant digits, not 15.
 - **The database functions** (`DSUM`, `DMIN`, ...) don't follow Excel for criteria ranges that aren't laid out as a header row with conditions under it.

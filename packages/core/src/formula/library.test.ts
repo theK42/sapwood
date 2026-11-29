@@ -320,6 +320,35 @@ describe("arrays and text (Excel's examples)", () => {
   ])("%s", (f, want) => expect(calc(f)).toBe(want));
 });
 
+describe("arguments left out between commas", () => {
+  const d = { ...column("A", [1, 9, 5, 7]), ...column("B", [0, 4, 2, 3]), ...column("C", [30, 10, 20, 40]) };
+  it.each([
+    // Most functions read one as a blank: 0, FALSE or "".
+    ["=VLOOKUP(5,A1:A4,1,)", 5], // FALSE: an exact match
+    ["=MATCH(7,A1:A4,)", 4], // 0: an exact match
+    ["=PV(0.1,10,-100,,1)", 675.9023816],
+    ['=CONCATENATE("a",,"b")', "ab"],
+    ["=ROUND(2.5,)", 3],
+    ["=COUNT(1,,2)", 3],
+    ["=SUMSQ(,)", 0],
+    ["=AND(TRUE,)", false],
+    ["=OR(FALSE,,TRUE)", true],
+    // The newer functions take their defaults.
+    ["=INDEX(SEQUENCE(3,,10),3,1)", 12],
+    ["=INDEX(LINEST(A1:A4,B1:B4,,TRUE),3,1)", 1], // const TRUE, then the statistics: r squared
+    ["=INDEX(SORT(C1:C4,,-1),1,1)", 40],
+    ["=ROWS(TAKE(A1:B4,,1))", 4],
+    ["=COLUMNS(TAKE(A1:B4,,1))", 1],
+    ["=NETWORKDAYS.INTL(DATE(2026,11,2),DATE(2026,11,13),,)", 10],
+    ['=XLOOKUP(99,A1:A4,C1:C4,)', "#N/A"],
+    ["=CEILING.MATH(4.5,,)", 5],
+  ])("%s", (f, want) => {
+    const v = calc(f, d);
+    if (typeof want === "number") expect(v).toBeCloseTo(want, 6);
+    else expect(v).toBe(want);
+  });
+});
+
 describe("what the range checks found", () => {
   const grid = { A1: "1", B1: "3", C1: "2", A2: "2.5", C2: "4", A3: "3", B3: "x", C3: "6" };
   it.each([

@@ -521,6 +521,19 @@ describe("wide readers computed before their inputs", () => {
   });
 });
 
+describe("arguments left out", () => {
+  it("parse between commas and show again as written", () => {
+    const { s, e } = setup();
+    e.batch(() => {
+      e.set(s, "A1", "=CONCATENATE(,\"a\",,\"b\",)");
+      e.set(s, "A2", "=SUM()");
+    });
+    expect(e.get(s, "A1")).toBe("ab");
+    expect(e.formula(s, "A1")).toBe('=CONCATENATE(, "a", , "b", )');
+    expect(code(e.get(s, "A2"))).toBe("#VALUE!"); // no arguments isn't one left out
+  });
+});
+
 describe("ROW and COLUMN", () => {
   it("return positions and follow structure changes", () => {
     const { s, e } = setup();

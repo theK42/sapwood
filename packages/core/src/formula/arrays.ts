@@ -3,7 +3,7 @@
 // here because formula.js's are wrong or missing. On a scratch sheet an array spills into the
 // cells below and to the right (engine.ts); elsewhere a cell shows its top-left value.
 
-import type { Expr } from "./bind.ts";
+import { type Expr, given } from "./bind.ts";
 import { numberList } from "./library.ts";
 import { type ArrayValue, FError, type Scalar, type Value, compare, err, isArray, isErr, scalar, toBool, toNumber, toText } from "./values.ts";
 
@@ -97,7 +97,7 @@ function regression(args: Expr[], ctx: Ctx): { y: number[]; xs: number[][]; with
   const byRow = ym.length === 1 && (ym[0]?.length ?? 0) > 1; // y across a row: observations are columns
   const y = ym.flat();
   let xs: number[][];
-  if (args[1]) {
+  if (given(args[1])) {
     const xm = matrix(ctx.eval(args[1]));
     if (isErr(xm)) return xm;
     if (byRow) {
@@ -107,8 +107,8 @@ function regression(args: Expr[], ctx: Ctx): { y: number[]; xs: number[][]; with
     else if (xm.length === 1 && xm[0]!.length === y.length) xs = xm[0]!.map((v) => [v]);
     else return err("#REF!");
   } else xs = y.map((_, t) => [t + 1]);
-  const withConst = args[2] ? toBool(ctx.eval(args[2])) : true;
-  const stats = args[3] ? toBool(ctx.eval(args[3])) : false;
+  const withConst = given(args[2]) ? toBool(ctx.eval(args[2])) : true;
+  const stats = given(args[3]) ? toBool(ctx.eval(args[3])) : false;
   if (isErr(withConst)) return withConst;
   if (isErr(stats)) return stats;
   return { y, xs, withConst, stats };
@@ -237,7 +237,7 @@ export const ARRAYS: Record<string, Fn> = {
     if (args.length < 1 || args.length > 4) return VALUE;
     const n: number[] = [];
     for (const [i, d] of [[0, 1], [1, 1], [2, 1], [3, 1]] as const) {
-      const x = args[i] ? toNumber(ctx.eval(args[i])) : d; // a blank cell is 0, not left out
+      const x = given(args[i]) ? toNumber(ctx.eval(args[i])) : d; // a blank cell is 0; left out, the default
       if (isErr(x)) return x;
       n.push(i < 2 ? Math.trunc(x) : x);
     }
@@ -268,7 +268,7 @@ export const ARRAYS: Record<string, Fn> = {
       keep.push(f === true || (typeof f === "number" && f !== 0));
     }
     const out = byRow && !(byCol && h === 1) ? a.rows.filter((_, r) => keep[r]) : a.rows.map((row) => row.filter((_, c) => keep[c]));
-    if (out.length === 0 || out[0]!.length === 0) return args[2] ? ctx.eval(args[2]) : new FError("#CALC!", "No rows match");
+    if (out.length === 0 || out[0]!.length === 0) return given(args[2]) ? ctx.eval(args[2]) : new FError("#CALC!", "No rows match");
     return array(out);
   },
 

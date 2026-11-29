@@ -3,7 +3,7 @@
 // reference-sensitive ones (SUM ignores text in ranges but coerces literals) need no
 // special casing in the evaluator.
 
-import type { Expr } from "./bind.ts";
+import { type Expr, given } from "./bind.ts";
 import { libraryFunctions } from "./library.ts";
 import { STATS } from "./stats.ts";
 import { DATES } from "./dates.ts";
@@ -303,6 +303,7 @@ export const FUNCTIONS: Record<string, Fn> = {
       const v = ctx.eval(a);
       if (isArray(v)) for (const row of v.rows) n += row.filter((x) => typeof x === "number").length;
       else if (isRefExpr(a)) n += typeof v === "number" ? 1 : 0;
+      else if (a.k === "omit") n++; // left out between commas: a 0, counted (COUNT(1,,2) is 3)
       else n += isErr(toNumber(v)) || scalar(v) === null ? 0 : 1;
     }
     return n;
@@ -464,7 +465,7 @@ export const FUNCTIONS: Record<string, Fn> = {
     return isErr(s) && s.code === "#N/A" ? ctx.eval(args[1]!) : v;
   },
   AND: (args, ctx) => {
-    let r = true;
+    let r = !args.some((a) => a.k === "omit"); // a left-out argument is FALSE, not a blank cell to skip
     for (const v of all(args, ctx)) {
       if (v === null || typeof v === "string") continue;
       const b = toBool(v);
@@ -618,7 +619,7 @@ export const FUNCTIONS: Record<string, Fn> = {
     const look = flat(asArray(ctx.eval(args[1]!)));
     const ret = flat(asArray(ctx.eval(args[2]!)));
     const i = findExact(look, key);
-    if (!i) return args[3] ? ctx.eval(args[3]) : err("#N/A");
+    if (!i) return given(args[3]) ? ctx.eval(args[3]) : err("#N/A");
     return ret[i - 1] ?? err("#REF!");
   },
 

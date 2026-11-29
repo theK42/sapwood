@@ -46,6 +46,8 @@ export type RawExpr =
   | { k: "ref"; sheet: SheetText | null; a: A1Point; spill?: true }
   | { k: "range"; sheet: SheetText | null; a: A1Point; b: A1Point }
   | { k: "name"; name: string }
+  /** An argument left out between commas, `PV(r, n, p, , 1)`: blank, or the default for some functions. */
+  | { k: "omit" }
   | { k: "call"; fn: string; args: RawExpr[] }
   | { k: "bin"; op: BinOp; l: RawExpr; r: RawExpr }
   | { k: "neg"; e: RawExpr }
@@ -329,7 +331,7 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
           const args: RawExpr[] = [];
           if (!isOp(")")) {
             for (;;) {
-              args.push(binary(0));
+              args.push(isOp(",") || isOp(")") ? { k: "omit" } : binary(0));
               if (isOp(",")) {
                 i++;
                 continue;

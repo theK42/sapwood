@@ -1652,6 +1652,8 @@ export class Engine {
       case "str":
       case "bool":
         return e.v;
+      case "omit":
+        return null; // an argument left out reads as a blank cell, as in Excel
       case "dur":
         return durationDays(e.text) ?? err("#VALUE!");
       case "err":

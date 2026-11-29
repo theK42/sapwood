@@ -97,7 +97,9 @@ function expr(x: unknown, at: At, depth: number): Expr {
       if (!ERRORS.has(o.v as string)) fail(at.in("v"), "expected an error code");
       return { k: "err", v: o.v as ErrorCode };
     case "ref":
-      return { k: "ref", sheet: str(o, "sheet", at), explicit: bool(o, "explicit", at), p: point(o.p, at.in("p")) };
+      return { k: "ref", sheet: str(o, "sheet", at), explicit: bool(o, "explicit", at), p: point(o.p, at.in("p")), ...(o.spill === true ? { spill: true as const } : {}) };
+    case "omit":
+      return { k: "omit" };
     case "range":
       return { k: "range", sheet: str(o, "sheet", at), explicit: bool(o, "explicit", at), a: point(o.a, at.in("a")), b: point(o.b, at.in("b")) };
     case "name":

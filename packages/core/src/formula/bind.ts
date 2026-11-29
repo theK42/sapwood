@@ -22,11 +22,19 @@ export type Expr =
   | { k: "ref"; sheet: SheetId; explicit: boolean; p: BoundPoint; spill?: true }
   | { k: "range"; sheet: SheetId; explicit: boolean; a: BoundPoint; b: BoundPoint }
   | { k: "name"; name: string }
+  | { k: "omit" }
   | { k: "call"; fn: string; args: Expr[] }
   | { k: "bin"; op: BinOp; l: Expr; r: Expr }
   | { k: "neg"; e: Expr }
   | { k: "pct"; e: Expr }
   | { k: "field"; e: Expr; field: string };
+
+/**
+ * Whether an argument was given: not past the end, and not left out between commas. Most
+ * functions read a left-out argument as a blank (`VLOOKUP(x, t, 2,)` matches exactly); the
+ * ones Excel gives defaults to (`SEQUENCE(5,,10)`, `LINEST(y, x,, TRUE)`) ask this.
+ */
+export const given = (e: Expr | undefined): e is Expr => e !== undefined && e.k !== "omit";
 
 export class BindError extends Error {
   override name = "BindError";
@@ -74,6 +82,7 @@ export function bind(raw: RawExpr, host: Host): Expr {
       case "bool":
       case "err":
       case "name":
+      case "omit":
         return e;
       case "ref": {
         const sheet = sheetOf(e.sheet);
@@ -123,6 +132,8 @@ function renderExpr(e: Expr, host: Host, outer: number): string {
       return e.v;
     case "name":
       return e.name;
+    case "omit":
+      return "";
     case "ref": {
       const p = renderPoint(host, e.sheet, e.p);
       return p === null ? "#REF!" : sheetPrefix(host, e.sheet, e.explicit) + p + (e.spill ? "#" : "");
@@ -260,6 +271,8 @@ function renderRaw(e: RawExpr, at: { row: number; col: number } | null, outer = 
       return e.v;
     case "name":
       return e.name;
+    case "omit":
+      return "";
     case "ref":
       return sheetText(e.sheet) + point(e.a, at) + (e.spill ? "#" : "");
     case "range":

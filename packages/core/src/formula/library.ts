@@ -191,6 +191,9 @@ function aList(e: Expr, v: Value, out: number[]): FError | null {
   out.push(typeof v === "boolean" ? (v ? 1 : 0) : v);
   return null;
 }
+/** Functions whose left-out arguments take their defaults (SORT(r,, -1) sorts by the first column), not blanks. */
+const LEFT_OUT_IS_DEFAULT = new Set(["SORT", "TAKE", "DROP", "EXPAND", "CEILING.MATH", "FLOOR.MATH", "CEILING.PRECISE", "FLOOR.PRECISE", "ISO.CEILING"]);
+
 /** Functions that read a range whole wherever it goes. */
 const RANGES_ANYWHERE = new Set(["CONCAT", "TEXTJOIN", "COUNTA", "COUNTBLANK", "AGGREGATE", "XOR"]);
 /** Other places a range is read whole (as well as ARRAY_AT, NUMBER_LISTS and PAIRED). */
@@ -231,6 +234,7 @@ export function numberList(e: Expr, v: Value): number[] | FError {
   }
   if (isEntity(v)) return err("#VALUE!");
   if (isErr(v)) return v;
+  if (e.k === "omit") return [0]; // left out between commas: 0, counted (STDEV(1,,3))
   if (e.k === "ref") return typeof v === "number" ? [v] : []; // a single cell is a range too
   if (v === null) return [];
   if (typeof v === "boolean") return [v ? 1 : 0];
@@ -317,6 +321,8 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
         const v = call[i];
         if (!has(text, i) && typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) call[i] = Number(v);
       }
+    // A left-out argument: blank, as above, except where Excel gives the function's default.
+    if (LEFT_OUT_IS_DEFAULT.has(name)) args.forEach((a, i) => a.k === "omit" && i > 0 && (call[i] = undefined)); // all but the array or value: TAKE(A2:C4,,2)
     if (extra) call.push(...extra);
     if (lists) {
       const at = lists === true ? vals.map((_, i) => i) : lists;

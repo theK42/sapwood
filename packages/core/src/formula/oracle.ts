@@ -47,6 +47,8 @@ const fingerprint = (call: string): string => {
   const at = (r: number, c: number) => `IFERROR(ROUND(INDEX(${call},${r},${c}),9),"E")`;
   return `=${at(1, 1)}&"|"&${at(1, 2)}&"|"&${at(2, 1)}&"|"&IFERROR(ROWS(${call})&"x"&COLUMNS(${call}),"E")`;
 };
+/** Numbers, and arguments left out between commas (`PV(0.1, 10, , 5)`). */
+const OMIT = ["0", "1", "2", "3", "0.5", "-1", "10", "100", "0.05", "4", "7", "A1:A6", "C1:C6", "", "", "", "", "", ""]; // 19: the generator repeats over a power of two
 const ANY = [
   ...NUMS, '"abc"', '"10"', '"a"', '">2"', '"b*"', "TRUE", "FALSE",
   "A1:A6", "B1:B6", "C1:C6", "D1:D6", "E1:E6", "F1:F6", "A1:C3", "A1", "B2", "D1",
@@ -74,7 +76,7 @@ export interface Options {
   /** Calls per function. */
   per: number;
   /** "num": numbers only, to check the arithmetic; "any": ranges, text, TRUE/FALSE too; "date": dates and counts. */
-  pool: "num" | "any" | "date" | "complex" | "fin";
+  pool: "num" | "any" | "date" | "complex" | "fin" | "omit";
   /** Only these functions (default: all of ours). */
   only?: string[];
   Model: IronCalcModel;
@@ -116,7 +118,7 @@ const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 /** Every call, compared, by function. */
 export function runOracle(o: Options): Map<string, Call[]> {
   const { Model } = o;
-  const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY }[o.pool];
+  const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT }[o.pool];
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
   const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n));
@@ -168,7 +170,7 @@ export function runOracle(o: Options): Map<string, Call[]> {
 export function disputed(c: Call): string | null {
   if (/^=(MAX|MIN|CONCAT)\(\)$/.test(c.f)) return "Excel needs at least one argument";
   if (/^=(CUMIPMT|CUMPRINC)\([^,]+,[^,]+,[^,]+,0\.\d+,/.test(c.f)) return "Excel: a start period below 1 is #NUM!";
-  if (/^=RRI\([^,]+,(0|B2),/.test(c.f)) return "a present value of 0 has no rate (0/0)";
+  if (/^=RRI\([^,]+,(0|B2|),/.test(c.f)) return "a present value of 0 has no rate (0/0)";
   // Known imprecision, not a wrong formula: both solve iteratively, or cancel catastrophically.
   if (/^=RATE\(/.test(c.f) && Math.abs(Number(c.theirs) + 1) < 1e-4) return "the only root is at -1, where the formula is undefined";
   if (/^=RATE\(-1,([^,]+),\1\)$/.test(c.f)) return "pmt = pv with nper -1: every rate is a root";
@@ -212,7 +214,20 @@ export function disputed(c: Call): string | null {
   if (/^=IS[A-Z]+\([A-F]\d:[A-F]\d\)$/.test(c.f)) return "a range in an IS function: IronCalc doesn't spill it";
   if (/^=COUNTIFS\(/.test(c.f) && c.f.slice(9, -1).split(",").some((a, i) => i % 2 === 1 && a.includes(":"))) return "a range as a COUNTIFS criterion: IronCalc doesn't spill it";
   if (/SEQUENCE\([^()]*:/.test(c.f)) return "a range as a SEQUENCE count: IronCalc doesn't spill it";
-  if (/UNIQUE\([^,()]+,[^()]*:/.test(c.f)) return "a range as UNIQUE's by_col or exactly_once: IronCalc doesn't spill it";
+  if (/UNIQUE\([^,()]*,[^()]*:/.test(c.f)) return "a range as UNIQUE's by_col or exactly_once: IronCalc doesn't spill it";
+  // Arguments left out between commas (`F(1,,2)`).
+  const leftOut = /\(,|,,|,\)/.test(c.f);
+  if (leftOut && /^=(AND|OR|AVERAGE|COUNT|STDEV|VAR|AVEDEV|DEVSQ|GEOMEAN|HARMEAN|KURT|SKEW|MEDIAN|MODE|SUMSQ)/.test(c.f))
+    return "a left-out argument: Excel counts it (as 0, or FALSE), as =COUNT(1,,2) is 3; IronCalc skips it";
+  if (leftOut && /^=(CEILING\.MATH|FLOOR\.MATH|CEILING\.PRECISE|FLOOR\.PRECISE|ISO\.CEILING)\(/.test(c.f))
+    return "a left-out optional argument: Excel's newer functions take its default (TAKE(A2:C4,,2) in Excel's documentation); IronCalc reads 0 everywhere";
+  if (/FREQUENCY\(,/.test(c.f)) return "FREQUENCY with its data left out: nothing Excel documents";
+  if (/^=NPV\(-1,/.test(c.f)) return "a rate of -100%: every value divides by 0";
+  if (leftOut && /^=SWITCH\(/.test(c.f)) return "SWITCH with left-out values: a blank equals a blank";
+  if (/^=(SUMIFS|AVERAGEIFS|MAXIFS|MINIFS)\(/.test(c.f) && c.f.slice(c.f.indexOf("(") + 1, -1).split(",").some((a, i) => i > 1 && i % 2 === 0 && a.includes(":")))
+    return "a range as a criterion: IronCalc doesn't spill it";
+  if (/^=SWITCH\([A-F]\d:/.test(c.f)) return "a range as SWITCH's value: IronCalc doesn't spill it";
+  if (/^=IMPOWER\((0|"0"|),(0|)\)$/.test(c.f)) return "0 to the power 0: Excel's POWER(0,0) is #NUM!, and IMPOWER follows it";
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";
   return null;

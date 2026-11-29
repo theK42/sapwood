@@ -3,7 +3,7 @@
 // fractional prices (DOLLARDE), and securities on dates (ACCRINT, DISC, PRICEDISC, TBILL*,
 // COUPDAYS). Dates are serial numbers, in UTC (time.ts). Each follows Excel's documentation.
 
-import type { Expr } from "./bind.ts";
+import { type Expr, given } from "./bind.ts";
 import { numberList } from "./library.ts";
 import { dateSerial, serialMs } from "./time.ts";
 import { type FError, type Value, err, isArray, isErr, scalar, toBool, toNumber } from "./values.ts";
@@ -15,11 +15,15 @@ const NUM = err("#NUM!");
 const VALUE = err("#VALUE!");
 const result = (x: number): Value => (Number.isFinite(x) ? x : NUM);
 
-/** The arguments as numbers, between min and max of them; or the first error. */
+/** The arguments as numbers, between min and max of them; or the first error. A left-out optional one is undefined, so it takes its default; a required one is blank (0). */
 function nums(args: Expr[], ctx: Ctx, min: number, max: number): number[] | FError {
   if (args.length < min || args.length > max) return VALUE;
   const out: number[] = [];
-  for (const a of args) {
+  for (const [i, a] of args.entries()) {
+    if (!given(a) && i >= min) {
+      out.push(undefined as unknown as number);
+      continue;
+    }
     const v = scalar(ctx.eval(a));
     const n = typeof v === "string" ? (dateSerial(v) ?? toNumber(v)) : toNumber(v);
     if (isErr(n)) return n;
@@ -168,7 +172,7 @@ export const FINANCE: Record<string, Fn> = {
     if (args.length < 1 || args.length > 2) return VALUE;
     const vs = flows(args[0]!, ctx);
     if (isErr(vs)) return vs;
-    const g = args[1] ? toNumber(ctx.eval(args[1])) : 0.1;
+    const g = given(args[1]) ? toNumber(ctx.eval(args[1])) : 0.1;
     if (isErr(g)) return g;
     if (!vs.some((v) => v > 0) || !vs.some((v) => v < 0)) return NUM;
     const f = (r: number) => vs.reduce((s, v, i) => s + v / (1 + r) ** i, 0);
@@ -251,7 +255,7 @@ export const FINANCE: Record<string, Fn> = {
     const ds = cells(ctx.eval(args[1]!));
     if (isErr(vs)) return vs;
     if (isErr(ds)) return ds;
-    const g = args[2] ? toNumber(ctx.eval(args[2])) : 0.1;
+    const g = given(args[2]) ? toNumber(ctx.eval(args[2])) : 0.1;
     if (isErr(g)) return g;
     if (vs.length !== ds.length || !vs.some((v) => v > 0) || !vs.some((v) => v < 0)) return NUM;
     const d0 = Math.floor(ds[0]!);

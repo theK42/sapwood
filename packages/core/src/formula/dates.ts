@@ -3,7 +3,7 @@
 // the same formula could give a different day on another machine, and exports must not.
 // Each follows Excel's documentation; the oracle test checks them against IronCalc.
 
-import type { Expr } from "./bind.ts";
+import { type Expr, given } from "./bind.ts";
 import { dateSerial, serialMs } from "./time.ts";
 import { type FError, type Value, err, isArray, isErr, scalar, toNumber, toText } from "./values.ts";
 
@@ -111,7 +111,7 @@ function networkdays(args: Expr[], ctx: Ctx, intl: boolean): Value {
   const b = serialArg(args[1]!, ctx);
   if (isErr(a)) return a;
   if (isErr(b)) return b;
-  const we = weekend(intl && args[2] ? ctx.eval(args[2]) : undefined);
+  const we = weekend(intl && given(args[2]) ? ctx.eval(args[2]) : undefined);
   if (isErr(we)) return we;
   const hol = holidays(args[intl ? 3 : 2], ctx);
   if (isErr(hol)) return hol;
@@ -128,7 +128,7 @@ function workday(args: Expr[], ctx: Ctx, intl: boolean): Value {
   const days = toNumber(ctx.eval(args[1]!));
   if (isErr(start)) return start;
   if (isErr(days)) return days;
-  const we = weekend(intl && args[2] ? ctx.eval(args[2]) : undefined);
+  const we = weekend(intl && given(args[2]) ? ctx.eval(args[2]) : undefined);
   if (isErr(we)) return we;
   const hol = holidays(args[intl ? 3 : 2], ctx);
   if (isErr(hol)) return hol;
