@@ -6,8 +6,9 @@
 //
 // Left out on purpose:
 // - Volatile functions (NOW, TODAY, RAND, RANDBETWEEN): an export must be the same every time.
-// - Dates and times: Sapwood keeps them as ISO text, and formula.js as JS Dates. Until that's
-//   settled (serial numbers or text), DATE, YEAR, EDATE and the rest aren't offered.
+// - Dates and times: formula.js's are JS Dates in the machine's time zone. dates.ts has its own,
+//   on UTC serial numbers. The financial functions that take dates (XNPV, ACCRINT, ...) are
+//   left out until they're checked the same way.
 // - What functions.ts has, which takes references and evaluates lazily as Excel does.
 
 import * as F from "@formulajs/formulajs";
@@ -32,7 +33,7 @@ for (const e of Object.values(ERRORS)) {
 FROM_FJ.set("#GETTING_DATA", "#N/A");
 FROM_FJ.set("#CALC!", "#VALUE!");
 
-/** Dates and times, not offered until Sapwood's dates have a formula form. */
+/** formula.js's dates and times: dates.ts has its own, and the financial ones that take dates wait. */
 const DATES = new Set([
   "DATE", "DATEDIF", "DATEVALUE", "DAY", "DAYS", "DAYS360", "EDATE", "EOMONTH", "HOUR", "ISOWEEKNUM",
   "MINUTE", "MONTH", "NETWORKDAYS", "NETWORKDAYS.INTL", "NETWORKDAYSINTL", "SECOND", "TIME", "TIMEVALUE",

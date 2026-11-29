@@ -1,4 +1,5 @@
 import type { ErrorCode } from "./parse.ts";
+import { dateSerial } from "./time.ts";
 
 export class FError {
   readonly code: ErrorCode;
@@ -59,7 +60,9 @@ export function toNumber(v: Value): number | FError {
     const t = s.trim();
     if (t === "") return err("#VALUE!");
     const n = Number(t);
-    return Number.isFinite(n) ? n : err("#VALUE!");
+    if (Number.isFinite(n)) return n;
+    // Date text reads as its serial in arithmetic, as in Excel: ="2026-11-14" + 7.
+    return dateSerial(t) ?? err("#VALUE!");
   }
   return s;
 }
@@ -108,7 +111,12 @@ export function compare(a: Scalar, b: Scalar): number | FError {
     const y = (b as string).toLowerCase();
     return x < y ? -1 : x > y ? 1 : 0;
   }
-  return a === b ? 0 : (a as number) < (b as number) ? -1 : 1;
+  if (a === b) return 0;
+  const x = a as number;
+  const y = b as number;
+  // As Excel: numbers that agree to 15 significant digits are equal, so 10s + 20s = 30s.
+  if (Math.abs(x - y) <= 1e-15 * Math.max(Math.abs(x), Math.abs(y))) return 0;
+  return x < y ? -1 : 1;
 }
 
 /** Display form of a value, as a grid cell would show it. */

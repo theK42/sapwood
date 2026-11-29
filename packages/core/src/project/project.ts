@@ -120,6 +120,13 @@ export class Project {
       const t = this.schema.types.get(name);
       return t !== undefined && !t.def.singleton;
     });
+    // How a field's literals read in formulas (DESIGN §5.3): dates and durations as numbers,
+    // text-like fields as typed. Read from the schema as it is, so schema edits need only a recalc.
+    this.engine.setFieldKinds((type, field) => {
+      const k = this.schema.types.get(type)?.fieldByName.get(field)?.def.type.kind;
+      if (k === "datetime" || k === "duration") return k;
+      return k === "string" || k === "enum" || k === "ref" || k === "list" || k === "struct" || k === "union" || k === "json" ? "text" : "other";
+    });
   }
 
   /** A project showing a document. The engine is built from it, and everything recalculates. */

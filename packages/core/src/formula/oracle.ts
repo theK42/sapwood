@@ -23,6 +23,12 @@ const DATA: Record<string, string[]> = {
   F: ["5", "", "", "8", "", "1"],
 };
 const NUMS = ["0", "1", "2", "3", "4", "0.5", "-1", "-2.5", "10", "0.25", "100", "1000", "7", "1.5", "0.05", "12", "5"];
+/** Dates (serials from 2023 to 2028, some with a time of day) and the counts date functions take. */
+const DATES = [
+  "45000", "45291.75", "46340", "45351", "46022.5", "45657", "46081.25", "45716", "46798", "45309",
+  "1", "2", "3", "7", "12", "13", "-1", "0", "30", "31", "-14", "11", "16", "21",
+  '"Y"', '"M"', '"D"', '"MD"', '"YM"', '"YD"', '"0000011"', '"1000001"',
+];
 const ANY = [
   ...NUMS, '"abc"', '"10"', '"a"', '">2"', '"b*"', "TRUE", "FALSE",
   "A1:A6", "B1:B6", "C1:C6", "D1:D6", "E1:E6", "F1:F6", "A1:C3", "A1", "B2", "D1",
@@ -49,8 +55,8 @@ export interface Call {
 export interface Options {
   /** Calls per function. */
   per: number;
-  /** "num": numbers only, to check the arithmetic; "any": ranges, text, TRUE/FALSE too. */
-  pool: "num" | "any";
+  /** "num": numbers only, to check the arithmetic; "any": ranges, text, TRUE/FALSE too; "date": dates and counts. */
+  pool: "num" | "any" | "date";
   /** Only these functions (default: all of ours). */
   only?: string[];
   Model: IronCalcModel;
@@ -74,7 +80,7 @@ const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 /** Every call, compared, by function. */
 export function runOracle(o: Options): Map<string, Call[]> {
   const { Model } = o;
-  const pool = o.pool === "num" ? NUMS : ANY;
+  const pool = o.pool === "num" ? NUMS : o.pool === "date" ? DATES : ANY;
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
   const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n));
@@ -127,6 +133,10 @@ export function disputed(c: Call): string | null {
   // Known imprecision, not a wrong formula: both solve iteratively, or cancel catastrophically.
   if (/^=RATE\(/.test(c.f) && Math.abs(Number(c.ours) + 1) < 1e-4 && Math.abs(Number(c.theirs) + 1) < 1e-4) return "both converge near -1";
   if (/^=PPMT\(100,/.test(c.f)) return "a 10000% rate cancels to nothing";
+  // Excel's serials count a 29 February 1900 that never was; ours match from 1 March 1900 (serial 61).
+  const dateArgs = /^=(DAYS360|YEARFRAC|DATEDIF|DAYS|NETWORKDAYS|NETWORKDAYS\.INTL|WORKDAY|WORKDAY\.INTL|WEEKDAY|WEEKNUM|ISOWEEKNUM|YEAR|MONTH|DAY|EDATE|EOMONTH)\(([^,)]*)(?:,([^,)]*))?/.exec(c.f);
+  if (dateArgs && [dateArgs[2], dateArgs[3]].some((x) => x !== undefined && Number(x) < 61)) return "before 1 March 1900, Excel's serials are off by Excel's own leap-day bug";
+  if (/^=WORKDAY(\.INTL)?\([^,]+,-\d+\.\d/.test(c.f)) return "Excel truncates a fractional day count; IronCalc floors it";
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";
   return null;

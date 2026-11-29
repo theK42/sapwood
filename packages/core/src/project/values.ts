@@ -7,6 +7,7 @@
 // Parsing checks the shape only: "is this an int?". Constraints such as min, max and
 // whether a ref's target exists are validation's job.
 
+import { durationSeconds, isoMs, isoText, serialMs } from "../formula/time.ts";
 import { FError, formatNumber, isErr, type Scalar } from "../formula/values.ts";
 import type { FieldDef, FieldType } from "../schema/model.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
@@ -194,64 +195,24 @@ function enumMember(schema: ResolvedSchema, name: string, v: Scalar): Parsed {
 
 // ------------------------------------------------------------ time (UTC everywhere, §5.3)
 
-const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i;
-
 /** Parse an ISO 8601 date or date-time; no offset means UTC. Returns the UTC ISO string. */
 export function datetime(text: string): Parsed {
-  const m = DATE_RE.exec(text.trim());
-  if (!m) return fail(`"${text}" isn't a date: write 2026-11-14, 2026-11-14 18:00, or with an offset (+02:00)`);
-  const [, y, mo, d, h = "0", mi = "0", s = "0", frac, off] = m;
-  const n = (x: string) => Number(x);
-  let ms = Date.UTC(n(y!), n(mo!) - 1, n(d!), n(h), n(mi), n(s), frac ? Math.round(Number(frac) * 1000) : 0);
-  const check = new Date(ms);
-  if (check.getUTCFullYear() !== n(y!) || check.getUTCMonth() !== n(mo!) - 1 || check.getUTCDate() !== n(d!) || n(h) > 23 || n(mi) > 59 || n(s) > 59)
-    return fail(`"${text}" isn't a real date`);
-  if (off && off.toUpperCase() !== "Z") {
-    const sign = off[0] === "-" ? -1 : 1;
-    const digits = off.slice(1).replace(":", "");
-    ms -= sign * (n(digits.slice(0, 2)) * 60 + n(digits.slice(2))) * 60_000;
+  if (!/^\s*\d{4}-\d{2}-\d{2}/.test(text) || isoMs(text) === null) {
+    const looks = /^(\d{4})-(\d{2})-(\d{2})/.test(text.trim());
+    return fail(looks ? `"${text}" isn't a real date` : `"${text}" isn't a date: write 2026-11-14, 2026-11-14 18:00, or with an offset (+02:00)`);
   }
-  return ok(isoFromMs(ms));
+  return ok(isoText(isoMs(text)!));
 }
-
-const EPOCH_1900 = Date.UTC(1899, 11, 30); // spreadsheet serial day 0
 
 /** A spreadsheet serial number (days since 1899-12-30) as a UTC ISO string. */
 export function serialToIso(days: number): string {
-  return isoFromMs(EPOCH_1900 + Math.round(days * 86_400_000));
+  return isoText(serialMs(days));
 }
-
-/** A UTC ISO string as a spreadsheet serial number, for formulas (§5.3). */
-export function isoToSerial(iso: string): number {
-  return (Date.parse(iso) - EPOCH_1900) / 86_400_000;
-}
-
-function isoFromMs(ms: number): string {
-  const iso = new Date(ms).toISOString(); // 2026-11-14T18:00:00.000Z
-  return iso.endsWith(".000Z") ? iso.slice(0, -5) + "Z" : iso;
-}
-
-const UNIT_SECONDS: Record<string, number> = { w: 604800, d: 86400, h: 3600, m: 60, s: 1, ms: 0.001 };
-const ISO_DURATION = /^P(?:(\d+(?:\.\d+)?)W)?(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i;
 
 /** Parse `1d 2h 30m`, `90s`, `1.5h`, `250ms` or ISO 8601 `PT1H30M` into seconds. */
 export function duration(text: string): Parsed {
-  const t = text.trim();
-  const iso = ISO_DURATION.exec(t);
-  if (iso && t.length > 1 && !/T$/i.test(t)) {
-    const [, w = "0", d = "0", h = "0", m = "0", s = "0"] = iso;
-    return ok(round(Number(w) * 604800 + Number(d) * 86400 + Number(h) * 3600 + Number(m) * 60 + Number(s)));
-  }
-  const parts = t.toLowerCase().match(/[+-]?\d+(?:\.\d+)?\s*(?:ms|w|d|h|m|s)/g);
-  if (parts && parts.join("").replace(/\s/g, "") === t.toLowerCase().replace(/\s/g, "")) {
-    let total = 0;
-    for (const p of parts) {
-      const [, num, unit] = /([+-]?\d+(?:\.\d+)?)\s*(ms|w|d|h|m|s)/.exec(p)!;
-      total += Number(num) * UNIT_SECONDS[unit!]!;
-    }
-    return ok(round(total));
-  }
-  return fail(`"${text}" isn't a duration: write 90s, 5m, 1d 2h 30m or PT1H30M`);
+  const s = durationSeconds(text);
+  return s === null ? fail(`"${text}" isn't a duration: write 90s, 5m, 1d 2h 30m or PT1H30M`) : ok(s);
 }
 
 // ------------------------------------------------------------ helpers

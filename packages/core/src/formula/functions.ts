@@ -6,6 +6,7 @@
 import type { Expr } from "./bind.ts";
 import { libraryFunctions } from "./library.ts";
 import { STATS } from "./stats.ts";
+import { DATES } from "./dates.ts";
 import {
   type ArrayValue, type EntityValue, type FError, type Scalar, type Value,
   column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
@@ -62,6 +63,18 @@ function all(args: Expr[], ctx: Ctx): Scalar[] {
 
 function asArray(v: Value): ArrayValue {
   return isArray(v) ? v : { kind: "array", rows: [[scalar(v)]] };
+}
+
+function roundToStep(args: Expr[], ctx: Ctx, f: (x: number) => number): Value {
+  const xs = nums2(args, ctx);
+  if (isErr(xs)) return xs;
+  const [x, step] = xs;
+  if (x === 0) return 0;
+  if (step === 0) return f === Math.ceil ? 0 : err("#DIV/0!"); // as Excel: CEILING(x, 0) is 0, FLOOR(x, 0) an error
+  if (x > 0 && step < 0) return err("#NUM!");
+  // A negative x with a negative step rounds away from zero as a positive one would.
+  const r = x < 0 && step < 0 ? -f(-x / -step) * -step : f(x / step) * step;
+  return Number(r.toPrecision(15));
 }
 
 /** Two arguments as numbers, or the first error. */
@@ -291,6 +304,9 @@ export const FUNCTIONS: Record<string, Fn> = {
     const [x, y] = xy;
     return x === 0 && y === 0 ? err("#DIV/0!") : Math.atan2(y, x);
   },
+  /** FLOOR(x, step) and CEILING(x, step): Excel's legacy forms. Zero rounds to 0; a negative step needs a negative x. */
+  FLOOR: (args, ctx) => roundToStep(args, ctx, Math.floor),
+  CEILING: (args, ctx) => roundToStep(args, ctx, Math.ceil),
   TANH: num1(Math.tanh),
   COTH: num1((x) => (x === 0 ? NaN : 1 / Math.tanh(x))),
   FISHERINV: num1(Math.tanh),
@@ -601,7 +617,7 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
 };
 
-Object.assign(FUNCTIONS, STATS);
+Object.assign(FUNCTIONS, STATS, DATES);
 
 /** The rest of Excel's, from formula.js (library.ts): what FUNCTIONS doesn't have. */
 export const LIBRARY: Record<string, Fn> = libraryFunctions(new Set(Object.keys(FUNCTIONS)));

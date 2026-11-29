@@ -8,7 +8,7 @@
 import {
   ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, display, fieldColumns, isErr, numberToCol, OpError, Sapwood, sheetLayout, validate,
   type FieldColumns,
-  moveFormula, type ColId, type Edit, type FieldDef, type FieldType, type Format, type Issue, type Op, type Project, type RowClass, type RowId, type SheetId,
+  moveFormula, showDate, showDuration, type ColId, type Edit, type FieldDef, type FieldType, type Format, type Issue, type Op, type Project, type RowClass, type RowId, type SheetId,
 } from "@thek42/sapwood-core";
 import { inPanel, summary, type CellField } from "./panel.ts";
 import { refTarget, type RefTarget } from "./suggest.ts";
@@ -175,7 +175,10 @@ export class SheetGrid {
     const format = this.project.format(this.sheet, r, c);
     if (input === "" && !issue && !format) return EMPTY;
     const { value, formula } = this.project.engine.cellById(this.sheet, r, c);
-    const view: CellView = { text: shown(value), input, formula, number: typeof value === "number", error: isErr(value), format, issue };
+    // A formula's date or duration shows as one (2026-11-14, 1h 5m 30s), not as its serial number.
+    const time = formula && typeof value === "number" ? this.project.engine.timeKind(this.sheet, r, c) : null;
+    const text = time === "date" ? showDate(value as number) : time === "duration" ? showDuration(value as number) : shown(value);
+    const view: CellView = { text, input, formula, number: typeof value === "number", error: isErr(value), format, issue };
     const f = this.fieldAt(row, col);
     if (f && inPanel(f.type)) {
       view.panel = true;

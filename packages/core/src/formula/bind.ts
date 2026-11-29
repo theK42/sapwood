@@ -14,6 +14,7 @@ export interface BoundPoint {
 
 export type Expr =
   | { k: "num"; v: number }
+  | { k: "dur"; text: string }
   | { k: "str"; v: string }
   | { k: "bool"; v: boolean }
   | { k: "err"; v: ErrorCode }
@@ -67,6 +68,7 @@ export function bind(raw: RawExpr, host: Host): Expr {
   const go = (e: RawExpr): Expr => {
     switch (e.k) {
       case "num":
+      case "dur":
       case "str":
       case "bool":
       case "err":
@@ -109,6 +111,8 @@ function renderExpr(e: Expr, host: Host, outer: number): string {
   switch (e.k) {
     case "num":
       return String(e.v);
+    case "dur":
+      return e.text;
     case "str":
       return `"${e.v.replaceAll('"', '""')}"`;
     case "bool":
@@ -244,6 +248,8 @@ function renderRaw(e: RawExpr, at: { row: number; col: number } | null, outer = 
   switch (e.k) {
     case "num":
       return String(e.v);
+    case "dur":
+      return e.text;
     case "str":
       return `"${e.v.replaceAll('"', '""')}"`;
     case "bool":

@@ -35,6 +35,8 @@ export type BinOp = "+" | "-" | "*" | "/" | "^" | "&" | "=" | "<>" | "<" | ">" |
 
 export type RawExpr =
   | { k: "num"; v: number }
+  /** A duration literal (`30s`, `1h 5m`), as written: Sapwood's own (time.ts). */
+  | { k: "dur"; text: string }
   | { k: "str"; v: string }
   | { k: "bool"; v: boolean }
   | { k: "err"; v: ErrorCode }
@@ -60,12 +62,16 @@ export class FormulaSyntaxError extends Error {
 
 type Tok =
   | { t: "num"; v: number; p: number }
+  | { t: "dur"; text: string; p: number }
   | { t: "str"; v: string; p: number }
   | { t: "sheet"; v: string; p: number } // 'quoted name' (only valid before `!`)
   | { t: "ident"; v: string; p: number }
   | { t: "err"; v: ErrorCode; p: number }
   | { t: "op"; v: string; p: number }
   | { t: "eof"; p: number };
+
+/** One piece of a duration literal: a number with its unit attached (`30s`, `1.5h`). */
+const DUR_PIECE = /(?:\d+(?:\.\d+)?|\.\d+)(?:ms|w|d|h|m|s)(?![A-Za-z_])/iy;
 
 const OPS = ["<=", ">=", "<>", "+", "-", "*", "/", "^", "&", "=", "<", ">", "%", "(", ")", ",", ":", "!", "."];
 
@@ -80,6 +86,22 @@ function lex(src: string): Tok[] {
     }
     const p = i;
     if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(src[i + 1] ?? ""))) {
+      // A duration: numbers with units right after them, `30s`, `1h5m`, `1h 5m 30s`.
+      let j = i;
+      DUR_PIECE.lastIndex = j;
+      if (DUR_PIECE.test(src)) {
+        j = DUR_PIECE.lastIndex;
+        for (;;) {
+          let k = j;
+          while (src[k] === " ") k++;
+          DUR_PIECE.lastIndex = k;
+          if (!DUR_PIECE.test(src)) break;
+          j = DUR_PIECE.lastIndex;
+        }
+        out.push({ t: "dur", text: src.slice(i, j), p });
+        i = j;
+        continue;
+      }
       const m = /^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(i))!;
       out.push({ t: "num", v: Number(m[0]), p });
       i += m[0].length;
@@ -274,6 +296,9 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
         if (!rule && isOp(":", toks[i + 1])) return reference(null); // 3:5
         i++;
         return { k: "num", v: tok.v };
+      case "dur":
+        i++;
+        return { k: "dur", text: tok.text };
       case "str":
         i++;
         return { k: "str", v: tok.v };

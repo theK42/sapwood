@@ -6,6 +6,7 @@
 // Schema ops aren't taken here: schema changes come as YAML (Sapwood.applySchema), which
 // checks them as a schema.
 
+import { durationSeconds } from "../formula/time.ts";
 import type { Content } from "../formula/content.ts";
 import type { BoundPoint, Expr } from "../formula/bind.ts";
 import { ERROR_CODES, type BinOp, type ErrorCode } from "../formula/parse.ts";
@@ -84,6 +85,9 @@ function expr(x: unknown, at: At, depth: number): Expr {
     case "num":
       if (typeof o.v !== "number" || !Number.isFinite(o.v)) fail(at.in("v"), "expected a finite number");
       return { k: "num", v: o.v };
+    case "dur":
+      if (typeof o.text !== "string" || durationSeconds(o.text) === null) fail(at.in("text"), "expected a duration, such as 1h 5m");
+      return { k: "dur", text: o.text as string };
     case "str":
       if (typeof o.v !== "string") fail(at.in("v"), "expected a string");
       return { k: "str", v: o.v };

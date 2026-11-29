@@ -185,8 +185,8 @@ describe("names and argument counts", () => {
   it("is #VALUE! for too few or too many arguments", () => {
     for (const f of ["=SUM()", "=COUNT()", "=PI(1)", "=REPT()", "=CEILING()", "=ROWS()", "=COLUMNS()", "=ISBLANK()"]) expect(calc(f)).toBe("#VALUE!");
   });
-  it("leaves out dates, volatile functions and those held back", () => {
-    for (const f of ["=TODAY()", "=RAND()", "=DATE(2024,1,1)", "=YEAR(1)", '=IMSUM("1","2")', "=MMULT(1,1)", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
+  it("leaves out volatile functions, financial ones with dates, and those held back", () => {
+    for (const f of ["=TODAY()", "=RAND()", "=XNPV(0.1,1,1)", '=IMSUM("1","2")', "=MMULT(1,1)", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
   });
   it("offers hundreds", () => {
     expect(functionNames().length).toBeGreaterThan(300);

@@ -22,6 +22,8 @@ import type { Content } from "./content.ts";
 import { callFunction, type Ctx } from "./functions.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "./model.ts";
 import { colToNumber, FormulaSyntaxError, parseFormula } from "./parse.ts";
+import { DATE_RESULTS, DURATION_RESULTS } from "./dates.ts";
+import { dateSerial, durationDays, type TimeKind } from "./time.ts";
 import {
   type ArrayValue, type EntityValue, type Scalar, type Value,
   compare, err, FError, isEntity, isErr, scalar, toNumber, toText,
@@ -45,6 +47,28 @@ interface RangeDep {
 }
 
 type State = "fresh" | "stale" | "computing";
+
+/**
+ * How a field's literal cells read in formulas (DESIGN §5.3): dates and durations as numbers;
+ * text-like fields (string, enum, ref, JSON) as typed, so "2d" in a string field stays text;
+ * anything else as an untyped cell would.
+ */
+export type FieldKind = "datetime" | "duration" | "text" | "other";
+
+/** Functions whose result is like their first argument (or the first one that's a date or duration). */
+const LIKE_ARGS = new Set([
+  "SUM", "MIN", "MAX", "AVERAGE", "MEDIAN", "MODE.SNGL", "MODE", "ABS", "ROUND", "ROUNDUP", "ROUNDDOWN", "MROUND", "CEILING", "FLOOR",
+  "CEILING.MATH", "FLOOR.MATH", "TRUNC", "INT", "LARGE", "SMALL", "PERCENTILE", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE",
+  "QUARTILE.INC", "QUARTILE.EXC", "TRIMMEAN", "INDEX", "MINIFS", "MAXIFS", "MINA", "MAXA", "AVERAGEA", "SUMIFS", "AVERAGEIFS",
+]);
+/** Functions whose result is one of some of their arguments, by position (from 1, the rest of them). */
+const PICKS: Record<string, number[] | { from: number; step: number }> = {
+  IF: [1, 2], IFERROR: [0, 1], IFNA: [0, 1], IFS: { from: 1, step: 2 }, CHOOSE: { from: 1, step: 1 }, SWITCH: { from: 2, step: 2 },
+  VLOOKUP: [1], HLOOKUP: [1], XLOOKUP: [2, 3], LOOKUP: [2, 1], SUMIF: [2, 0], AVERAGEIF: [2, 0],
+};
+
+/** Text that may be a date or a duration (they start with a digit, a sign, a point or P): the rest is skipped quickly. */
+const MAY_BE_TIME = /^\s*[\d.+\-Pp]/;
 
 interface Cell {
   key: Key;
@@ -166,6 +190,14 @@ export class Engine {
 
   constructor(wb: Workbook) {
     this.wb = wb;
+  }
+
+  private fieldKind: (type: string, field: string) => FieldKind = () => "other";
+
+  /** Set how each field's literal cells read in formulas (FieldKind); everything recalculates. */
+  setFieldKinds(kind: (type: string, field: string) => FieldKind): void {
+    this.fieldKind = kind;
+    this.recalcAll();
   }
 
   /** Set which column-A names are entity types (see `entityType`), and re-read every row. */
@@ -515,10 +547,11 @@ export class Engine {
     const byCol = new Map<ColId, string[]>();
     for (const [f, c] of fields) if (c !== null) byCol.set(c, [...(byCol.get(c) ?? []), f]);
     cols.set(type, byCol);
-    // Formulas reading these entities' fields must re-resolve their columns.
+    // Formulas reading these entities' fields must re-resolve their columns; and their
+    // literals may read differently (a date column moved).
     for (const row of this.typeRows.get(type) ?? []) {
       const rec = this.rowEnt.get(row)!;
-      if (rec.sheet === sheet) this.pending.push(...(this.entWatch.get(rec.id.toLowerCase()) ?? []));
+      if (rec.sheet === sheet) this.pending.push(...(this.entWatch.get(rec.id.toLowerCase()) ?? []), ...this.timeLiterals(sheet, row));
     }
     this.pending.push(...(this.typeWatch.get(type) ?? []));
     if (this.batchDepth === 0) this.flush();
@@ -1002,7 +1035,169 @@ export class Engine {
     if (c.state === "computing") return new FError("#CYCLE!", "Circular reference");
     if (c.state === "stale") return this.notReady(c);
     if (c.usesIndex && this.scope.collect) this.scope.collect.usesIndex = true;
-    return c.value;
+    return this.seen(c);
+  }
+
+  /** How a literal cell's column reads it (FieldKind); "infer" off any typed field. */
+  private literalKind(c: Cell): FieldKind | "infer" {
+    const s = this.wb.sheet(c.sheet);
+    if (s.kind !== "data") return "infer";
+    const pos = s.cols.posOf(c.col);
+    if (pos === 1) return "text"; // a type's name, or a comment
+    const rec = this.rowEnt.get(c.row);
+    if (!rec || rec.sheet !== c.sheet) return "infer";
+    if (pos === 2) return "text"; // an ID
+    const field = this.layoutCols.get(c.sheet)?.get(rec.type)?.get(c.col)?.[0];
+    return field === undefined ? "infer" : this.fieldKind(rec.type, field);
+  }
+
+  /** What a formula reading a literal cell sees: a date or a duration as a number, else the value. */
+  private seen(c: Cell): Scalar {
+    const v = c.value;
+    if (typeof v !== "string" || c.formula || c.invalidText || !MAY_BE_TIME.test(v)) return v;
+    return this.timeOf(c, v)?.n ?? v;
+  }
+
+  /** A literal's date or duration, if its column reads it as one. */
+  private timeOf(c: Cell, v: string): { n: number; kind: TimeKind } | null {
+    const k = this.literalKind(c);
+    if (k === "text") return null;
+    if (k !== "duration") {
+      const d = dateSerial(v);
+      if (d !== null) return { n: d, kind: "date" };
+    }
+    if (k !== "datetime") {
+      const d = durationDays(v);
+      if (d !== null) return { n: d, kind: "duration" };
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------ dates and durations, shown
+
+  /**
+   * Whether a cell's number is a date or a duration, to show it as one (time.ts): from its
+   * field's type, the literal typed, or what its formula makes, as Excel infers a format:
+   * `=DATE(...)` and `=start + 7` are dates, `=end - start` and `=cooldown * 2` durations.
+   */
+  timeKind(sheet: SheetId, row: RowId, col: ColId): TimeKind | null {
+    const c = this.cells.get(keyOf(sheet, row, col));
+    return c ? this.cellTimeKind(c, new Set()) : null;
+  }
+
+  private cellTimeKind(c: Cell, visiting: Set<Key>): TimeKind | null {
+    if (!c.formula) return typeof c.value === "string" && MAY_BE_TIME.test(c.value) ? (this.timeOf(c, c.value)?.kind ?? null) : null;
+    if (typeof c.value !== "number") return null;
+    const k = this.literalKind(c);
+    if (k === "datetime") return "date";
+    if (k === "duration") return "duration";
+    if (k === "text" || visiting.has(c.key)) return null;
+    visiting.add(c.key);
+    return this.exprTimeKind(c.formula, visiting);
+  }
+
+  private exprTimeKind(e: Expr, visiting: Set<Key>): TimeKind | null {
+    const of = (x: Expr | undefined) => (x ? this.exprTimeKind(x, visiting) : null);
+    switch (e.k) {
+      case "dur":
+        return "duration";
+      case "ref": {
+        const c = this.cells.get(keyOf(e.sheet, e.p.row!, e.p.col!));
+        return c ? this.cellTimeKind(c, visiting) : null;
+      }
+      case "range":
+        return this.rangeTimeKind(e, visiting);
+      case "neg":
+      case "pct":
+        return of(e.e);
+      case "field":
+        return this.fieldTimeKind(e.field);
+      case "bin": {
+        const l = of(e.l);
+        const r = of(e.r);
+        switch (e.op) {
+          case "+":
+            if (l === "date" || r === "date") return l === r ? null : "date";
+            return l ?? r;
+          case "-":
+            if (l === "date") return r === "date" ? "duration" : "date";
+            if (r === "date") return null;
+            return l ?? r;
+          case "*":
+            return (l === "duration") !== (r === "duration") && l !== "date" && r !== "date" ? "duration" : null;
+          case "/":
+            return l === "duration" && r === null ? "duration" : null;
+          default:
+            return null;
+        }
+      }
+      case "call": {
+        if (DATE_RESULTS.has(e.fn)) return "date";
+        if (DURATION_RESULTS.has(e.fn)) return "duration";
+        if (LIKE_ARGS.has(e.fn)) {
+          for (const a of e.args) {
+            const k = of(a);
+            if (k) return k;
+          }
+          return null;
+        }
+        const pick = PICKS[e.fn];
+        if (!pick) return null;
+        const at = Array.isArray(pick) ? pick : e.args.map((_, i) => i).filter((i) => i >= pick.from && (i - pick.from) % pick.step === 0);
+        for (const i of at) {
+          const k = of(e.args[i]);
+          if (k) return k;
+        }
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** The first cells of a range that are dates or durations say what it holds. */
+  private rangeTimeKind(e: Extract<Expr, { k: "range" }>, visiting: Set<Key>): TimeKind | null {
+    if (!this.wb.sheets.has(e.sheet)) return null;
+    const s = this.wb.sheet(e.sheet);
+    const rows = e.a.row === null || e.b.row === null ? { from: 1, to: s.rows.length } : s.rows.span(e.a.row, e.b.row);
+    const cols = e.a.col === null || e.b.col === null ? { from: 1, to: s.cols.length } : s.cols.span(e.a.col, e.b.col);
+    if (!rows || !cols) return null;
+    const g = this.grid.get(e.sheet);
+    let looked = 0;
+    for (let c = cols.from; c <= cols.to && looked < 20; c++) {
+      const colMap = g?.get(s.cols.idAt(c));
+      if (!colMap) continue;
+      for (let r = rows.from; r <= rows.to && looked < 20; r++) {
+        const cell = colMap.get(s.rows.idAt(r));
+        if (!cell || cell.value === null) continue;
+        looked++;
+        const k = this.cellTimeKind(cell, visiting);
+        if (k) return k;
+      }
+    }
+    return null;
+  }
+
+  /** A field read by name (`ENTITY(x).start`): a date or duration if it is one in the types that have it. */
+  private fieldTimeKind(field: string): TimeKind | null {
+    for (const bySheet of this.layouts.values())
+      for (const [type, fields] of bySheet) {
+        if (!fields.has(field)) continue;
+        const k = this.fieldKind(type, field);
+        if (k === "datetime") return "date";
+        if (k === "duration") return "duration";
+      }
+    return null;
+  }
+
+  /** Keys of the literal cells in a row that may read as a date or duration: they change with the row's type. */
+  private timeLiterals(sheet: SheetId, row: RowId): Key[] {
+    const out: Key[] = [];
+    for (const colMap of this.grid.get(sheet)?.values() ?? []) {
+      const c = colMap.get(row);
+      if (c && !c.formula && typeof c.value === "string" && MAY_BE_TIME.test(c.value)) out.push(c.key);
+    }
+    return out;
   }
 
   private checkReach(sheet: SheetId): FError | null {
@@ -1090,7 +1285,7 @@ export class Engine {
     }
     if (cell.state === "computing") return new FError("#CYCLE!", "Circular reference");
     if (cell.usesIndex) this.rangeUsesIndex = true;
-    return cell.value;
+    return this.seen(cell);
   }
 
   private readonly ctx: Ctx = {
@@ -1149,6 +1344,8 @@ export class Engine {
       case "str":
       case "bool":
         return e.v;
+      case "dur":
+        return durationDays(e.text) ?? err("#VALUE!");
       case "err":
         return err(e.v);
       case "ref":
@@ -1292,6 +1489,8 @@ export class Engine {
       const old = this.rowEnt.get(row) ?? null;
       const now = this.readEntityRow(sheet, row);
       if (old?.id === now?.id && old?.type === now?.type) continue;
+      // Its type decides how its literals read (literalKind).
+      if (old?.type !== now?.type && !this.rebuilding) affected.push(...this.timeLiterals(sheet, row));
       // Only the ID changed: the type's order stands, so its cached list is patched in place.
       const cached = old && now && old.type === now.type ? this.byType.get(old.type) : undefined;
       const at = cached ? cached.indexOf(old!) : -1;
@@ -1342,6 +1541,7 @@ export class Engine {
     // last rebuild, is part of the signature.
     const before = new Map([...this.entities].map(([k, l]) => [k, this.entitySig(l) + (this.dupWinner.get(k) ?? "")]));
     const typesBefore = new Map([...this.typeRows.keys()].map((t) => [t, this.typeIds(t).join("\n")]));
+    const typeBefore = new Map([...this.rowEnt].map(([r, rec]) => [r, rec.type]));
     this.entities = new Map();
     this.dupIds = new Set();
     this.rowEnt = new Map();
@@ -1354,13 +1554,19 @@ export class Engine {
       this.systemCols.set(s.id, [live[0], live[1]]);
       for (const row of s.rows.liveIds()) all.push([row, s.id]);
     }
-    this.updateEntityRows(all);
+    this.rebuilding = true;
+    try {
+      this.updateEntityRows(all);
+    } finally {
+      this.rebuilding = false;
+    }
     this.dupWinner = new Map();
     for (const [k, l] of this.entities) if (l.length > 1) this.dupWinner.set(k, `>${this.firstInDocument(l).row}`);
     const affected: Key[] = [];
     for (const id of new Set([...before.keys(), ...this.entities.keys()])) {
       if (before.get(id) !== this.entitySig(this.entities.get(id)) + (this.dupWinner.get(id) ?? "")) affected.push(...(this.entWatch.get(id) ?? []));
     }
+    for (const [row, sheet] of all) if (typeBefore.get(row) !== this.rowEnt.get(row)?.type) affected.push(...this.timeLiterals(sheet, row));
     for (const t of new Set([...typesBefore.keys(), ...this.typeRows.keys()])) {
       if (typesBefore.get(t) !== (this.typeRows.has(t) ? this.typeIds(t).join("\n") : undefined)) {
         affected.push(...(this.typeWatch.get(t) ?? []));
@@ -1368,6 +1574,8 @@ export class Engine {
     }
     return affected;
   }
+
+  private rebuilding = false;
 
   private entitySig(l: EntityRec[] | undefined): string {
     return (l ?? []).map((r) => `${r.id}|${r.type}|${r.sheet}|${r.row}|${this.wb.sheets.get(r.sheet)?.pack}`).join(";");
