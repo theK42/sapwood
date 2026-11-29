@@ -321,6 +321,60 @@ describe("arrays and text (Excel's examples)", () => {
   ])("%s", (f, want) => expect(calc(f)).toBe(want));
 });
 
+describe("functions in array mode, cell by cell (worked out as Excel does it)", () => {
+  // As the oracle's sheet: numbers, a blank, text and TRUE; text keys; dates.
+  const d = {
+    ...column("A", [1, 2.5, 3, 4, 10, -2]),
+    ...column("C", [2, 4, 6, 8, 10, 12]),
+    ...column("D", ["a", "b", "c", "a", "b", "c"]),
+    ...column("E", [0.1, 0.2, 0.3, 0.25, 0.15, 0.05]),
+    B1: "3", B3: "x", B4: "TRUE", B5: "7", B6: "1",
+  };
+  it.each([
+    ["=SUMPRODUCT(ISNUMBER(B1:B6)*1)", 3],
+    ["=SUMPRODUCT(ISTEXT(B1:B6)*1)", 1],
+    ["=SUMPRODUCT(ISBLANK(B1:B6)*1)", 1],
+    ["=SUMPRODUCT(--NOT(ISNUMBER(B1:B6)))", 3],
+    ["=SUMPRODUCT(--ISERROR(B1:B6*1))", 1],
+    ["=SUMPRODUCT(IF(ISNUMBER(B1:B6),B1:B6,0))", 11],
+    ["=SUMPRODUCT(IF(A1:A6>{2,3},1,0))", 6], // 6 by 2
+    ["=SUMPRODUCT(ROUND(E1:E6*10,0))", 12],
+    ["=SUMPRODUCT(MOD(C1:C6,4))", 6],
+    ['=SUMPRODUCT(--(TEXT(A1:A6,"0")="3"))', 2],
+    ["=SUMPRODUCT(N(+A1:A6))", 18.5],
+    ['=SUMPRODUCT(ISNUMBER(SEARCH("b",D1:D6))*1)', 2],
+    ['=SUMPRODUCT(SWITCH(D1:D6,"a",1,"b",2,0))', 6],
+    ["=SUMPRODUCT(IFS(A1:A6>3,1,TRUE,0))", 2],
+    ["=SUMPRODUCT(COUNTIF(D1:D6,D1:D6))", 12],
+    ["=SUMPRODUCT(1/COUNTIF(D1:D6,D1:D6))", 3], // how many different
+    ["=SUMPRODUCT(VLOOKUP(D1:D3,D1:E6,2,FALSE))", 0.6],
+    ["=SUMPRODUCT(MATCH(D1:D6,D1:D6,0))", 12],
+    ["=SUMPRODUCT(XLOOKUP(D1:D3,D1:D6,C1:C6))", 12],
+    ["=SUMPRODUCT(INDEX(C1:C6,{1,3,5}))", 18],
+    ["=SUMPRODUCT(CHOOSE({1,2},A1:A6,C1:C6))", 60.5], // A beside C
+    ["=SUMPRODUCT(MAX(A1:A6))", 10], // a range where a range goes: as it was
+    ["=SUMPRODUCT(AND(A1:A6>0))", 0],
+    ["=ROWS(FILTER(A1:A6,ISNUMBER(B1:B6)))", 3],
+    ["=SUM(FILTER(C1:C6,ISODD(C1:C6/2)))", 18],
+    ["=SUM(BYROW(A1:C2,LAMBDA(r,SUM(ISNUMBER(r)*1))))", 5], // 3 numbers, then 2 (B2 is blank)
+    ["=SUM(ARRAYFORMULA(LEN(D1:D6)&\"\"))", 0], // SUM skips text
+    ["=ROWS(ARRAYFORMULA(ISNUMBER(B1:B6)))", 6],
+    ["=INDEX(ARRAYFORMULA(ISNUMBER(B1:B6)),3,1)", false],
+    ["=INDEX(ARRAYFORMULA(IF({1,0;0,1},\"y\",\"n\")),2,2)", "y"],
+    ["=INDEX(ARRAYFORMULA(MID(\"abc\",{1;2;3},1)),3,1)", "c"],
+    ['=INDEX(ARRAYFORMULA(MID("abcd",{1;2;3},{1;2})),2,1)', "bc"],
+    ['=INDEX(ARRAYFORMULA(MID("abcd",{1;2;3},{1;2})),3,1)', "#N/A"], // past the shorter one's edge
+  ])("%s", (f, want) => {
+    const v = calc(f, d);
+    if (typeof want === "number") expect(v).toBeCloseTo(want, 9);
+    else expect(v).toBe(want);
+  });
+  it("outside array mode, a range where one value goes still reads one cell", () => {
+    expect(calc("=ISNUMBER(B3:B4)", d)).toBe(false); // B3 is "x": the first cell, on a scratch sheet here
+    expect(calc("=SUMPRODUCT(ISNUMBER(B1:B6))", d)).toBe(0); // TRUE/FALSE aren't summed, as in Excel
+  });
+});
+
 describe("LET and LAMBDA", () => {
   it.each([
     ["=LET(x,5,SUM(x,1))", 6],

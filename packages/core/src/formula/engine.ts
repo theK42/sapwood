@@ -1732,14 +1732,70 @@ export class Engine {
       case "": // a value called: LAMBDA(x, x+1)(5)
         return args.length === 0 ? err("#VALUE!") : this.invoke(this.eval(args[0]!), args.slice(1).map((a) => this.binding(a)));
     }
-    if (this.env === null) return callFunction(fn, args, this.ctx);
-    // A name LET gave a LAMBDA, called; other names a function gets are what they stand for.
-    const b = this.lookup(fn);
-    if (b) {
-      const f = this.read(b);
-      if (isLambda(f)) return this.invoke(f, args.map((a) => this.binding(a)));
+    if (this.env !== null) {
+      // A name LET gave a LAMBDA, called; other names a function gets are what they stand for.
+      const b = this.lookup(fn);
+      if (b) {
+        const f = this.read(b);
+        if (isLambda(f)) return this.invoke(f, args.map((a) => this.binding(a)));
+      }
+      args = args.map((a) => (a.k === "name" ? (this.lookup(a.name)?.ref ?? a) : a));
     }
-    return callFunction(fn, args.map((a) => (a.k === "name" ? (this.lookup(a.name)?.ref ?? a) : a)), this.ctx);
+    return this.lift > 0 ? this.lifting(fn, args) : callFunction(fn, args, this.ctx);
+  }
+
+  /**
+   * A function called in array mode. Where it reads one value of an array argument (a range or
+   * array at ISNUMBER's value, VLOOKUP's lookup value: `scalar` and the adapter both go through
+   * the array's `single`), it runs once for each cell instead, as in Excel 365:
+   * `ISNUMBER(A2:A9)` is a column of TRUE/FALSE. The arrays it reads that way set the result's
+   * size, a single row or column stretching as operators do (`lifted`), and #N/A past an edge.
+   */
+  private lifting(fn: string, args: Expr[]): Value {
+    const read = new Map<Expr, Value>(); // each argument evaluated once, for every run
+    const narrowed: ArrayValue[] = [];
+    let at: [number, number] | null = null; // the cell this run is for; null for the first run
+    const cell = (a: ArrayValue): Scalar => {
+      if (at === null) {
+        if (!narrowed.includes(a)) narrowed.push(a);
+        return a.rows[0]?.[0] ?? null;
+      }
+      const r = a.rows.length === 1 ? a.rows[0]! : a.rows[at[0]];
+      const j = r?.length === 1 ? 0 : at[1];
+      return r && j < r.length ? r[j]! : err("#N/A"); // a blank stays blank
+    };
+    const ctx: Ctx = {
+      ...this.ctx,
+      eval: (e) => {
+        if (!args.includes(e)) return this.eval(e);
+        if (read.has(e)) return read.get(e)!;
+        let v = this.eval(e);
+        if (isArray(v)) {
+          const a: ArrayValue = { kind: "array", rows: v.rows };
+          a.single = () => cell(a);
+          v = a;
+        }
+        read.set(e, v);
+        return v;
+      },
+    };
+    const first = callFunction(fn, args, ctx);
+    if (narrowed.length === 0) return first;
+    // An argument it gives back whole counts too: CHOOSE({1,2}, A1:A6, C1:C6) is 6 by 2.
+    const sized = isArray(first) && [...read.values()].includes(first) ? [...narrowed, first] : narrowed;
+    const h = Math.max(...sized.map((a) => a.rows.length));
+    const w = Math.max(...sized.map((a) => a.rows[0]?.length ?? 0));
+    if (h * w <= 1) return first;
+    const rows: Scalar[][] = [];
+    for (let i = 0; i < h; i++) {
+      const row: Scalar[] = [];
+      for (let j = 0; j < w; j++) {
+        at = [i, j];
+        row.push(scalar(callFunction(fn, args, ctx)));
+      }
+      rows.push(row);
+    }
+    return { kind: "array", rows };
   }
 
   private lookup(name: string): Binding | undefined {

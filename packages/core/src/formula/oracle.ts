@@ -134,7 +134,6 @@ const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 
 /** Every call, compared, by function. */
 export function runOracle(o: Options): Map<string, Call[]> {
-  const { Model } = o;
   const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT, text: TEXTS, lambda: LAMBDAS }[o.pool];
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
@@ -153,6 +152,15 @@ export function runOracle(o: Options): Map<string, Call[]> {
     }
   }
 
+  return compareCalls(calls, o.Model);
+}
+
+/** Formulas written out, through both engines, over the same sheet (array mode, say: SUMPRODUCT(ISNUMBER(B1:B6)*1)). */
+export function compareFormulas(formulas: string[], Model: Options["Model"]): Call[] {
+  return [...compareCalls(formulas.map((f) => ({ fn: f, f })), Model, false).values()].flat();
+}
+
+function compareCalls(calls: { fn: string; f: string }[], Model: Options["Model"], skip = true): Map<string, Call[]> {
   const COL = 10; // formulas from column J down
   const wb = new Workbook();
   const s = wb.addSheet("Sheet1", "root", "scratch");
@@ -172,7 +180,7 @@ export function runOracle(o: Options): Map<string, Call[]> {
     const t = m.getCellType(0, i + 1, COL);
     const v = m.getCellValue(0, i + 1, COL);
     const b: Theirs = t === 16 ? { code: String(v) } : (v as Scalar);
-    if (typeof b === "object" && b !== null && SKIP.has(b.code)) return;
+    if (skip && typeof b === "object" && b !== null && SKIP.has(b.code)) return;
     const list = out.get(c.fn) ?? [];
     out.set(c.fn, list);
     list.push({ fn: c.fn, f: c.f, ours: show(a), theirs: show(b), kind: compare(a, b) });

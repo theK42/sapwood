@@ -21,7 +21,11 @@ A few functions read their arguments in array mode, as do LAMBDA calculations. I
 - **The arrays `MAP`, `REDUCE`, `SCAN`, `BYROW` and `BYCOL` take, and a LAMBDA's calculation:** `=MAP(A2:A9 * 2, LAMBDA(x, x + 1))`.
 - **`ARRAYFORMULA(...)`, as in Google Sheets:** `=ARRAYFORMULA(A2:A9 * 2)` spills the products.
 
-Elsewhere, an operator given a range reads one cell of it, as below. Functions inside array mode take their arguments as they always do, so `ISNUMBER(A2:A9)` still reads one cell there.
+In array mode, functions work cell by cell too, as in Excel 365. A function given a range or array where it takes one value runs once for each cell: `=SUMPRODUCT(--ISNUMBER(B2:B9))` counts the numbers, `=SUMPRODUCT(1/COUNTIF(D2:D9, D2:D9))` counts the different values, and `=ARRAYFORMULA(VLOOKUP(D2:D4, Items!A:C, 3, FALSE))` looks up three.
+- **Where a function takes a range** (`SUM`, `MAX`, `COUNTIF`'s range, `INDEX`'s array), it reads the range whole, as always.
+- **The result's size** is that of the arrays read cell by cell, with a single row or column stretching to fit, as with operators. Past a smaller array's edge, the cells are `#N/A`. `CHOOSE({1,2}, A2:A9, C2:C9)` is 8 by 2: the ranges it gives back count too.
+
+Elsewhere, an operator or function given a range where one value goes reads one cell of it, as below.
 
 ## Array constants and wildcards
 
@@ -98,7 +102,7 @@ Excel 365 spills these into one result per cell instead, as Sapwood does only in
 
 ## Known gaps
 
-- **Functions in array mode** take their arguments as usual: `ARRAYFORMULA(ISNUMBER(A2:A9))` reads one cell, where Sheets would give a column.
+- **`ROW` and `COLUMN` of a range** in array mode give its first row or column, where Excel gives one for each.
 - **Too lenient:** about 80 functions, mostly distributions, return a number for some inputs that Excel rejects with `#NUM!`.
 - **Precision:** `BESSELJ`, `BESSELK`, `BESSELY`, `GAMMA`, and the t and F functions agree with Excel to about 8 significant digits, not 15.
 - **The database functions** (`DSUM`, `DMIN`, ...) don't follow Excel for criteria ranges that aren't laid out as a header row with conditions under it.
