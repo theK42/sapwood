@@ -57,7 +57,7 @@ const NOT_TAKEN = new Set([
  * Not offered: formula.js gives wrong answers for valid input, and nothing here replaces it yet.
  * Taking one off this list means fixing it first, until the oracle test passes with it.
  */
-const NOT_YET = new Set<string>(["ACCRINT"]);
+const NOT_YET = new Set<string>();
 
 /**
  * Arguments that are lists of numbers, as Excel reads them: from a range or array only the

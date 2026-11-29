@@ -1,8 +1,7 @@
 // Excel's financial functions that formula.js gets wrong, or reads dates for in the machine's
 // time zone: depreciation (DB, DDB, SYD), cash flows (IRR, MIRR, FVSCHEDULE, XNPV, XIRR),
-// fractional prices (DOLLARDE), and securities on dates (DISC, PRICEDISC, TBILL*, COUPDAYS).
-// Dates are serial numbers, in UTC (time.ts). Each follows Excel's documentation. ACCRINT waits:
-// Excel sums its interest coupon period by coupon period, which isn't done here yet.
+// fractional prices (DOLLARDE), and securities on dates (ACCRINT, DISC, PRICEDISC, TBILL*,
+// COUPDAYS). Dates are serial numbers, in UTC (time.ts). Each follows Excel's documentation.
 
 import type { Expr } from "./bind.ts";
 import { numberList } from "./library.ts";
@@ -71,15 +70,16 @@ const daysIn = (y: number, m: number): number => new Date(Date.UTC(y, m, 0)).get
 const isLeap = (y: number): boolean => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 
 /** Days between two dates by a day-count basis (0 US 30/360, 1 actual, 2 actual, 3 actual, 4 European 30/360). */
-function daysBetween(a: number, b: number, basis: number): number {
+function daysBetween(a: number, b: number, basis: number, both = false): number {
   if (basis === 0 || basis === 4) {
     let [y1, m1, d1] = ymd(a);
     let [y2, m2, d2] = ymd(b);
     if (basis === 0) {
       const lastFeb = (y: number, m: number, d: number) => m === 2 && d === daysIn(y, 2);
-      if (lastFeb(y1, m1, d1) && lastFeb(y2, m2, d2)) d2 = 30;
+      // `both`: the end date's month end counts as the 30th too, as between two coupon dates.
+      if (lastFeb(y2, m2, d2) && (both || lastFeb(y1, m1, d1))) d2 = 30;
       if (lastFeb(y1, m1, d1)) d1 = 30;
-      if (d2 === 31 && d1 >= 30) d2 = 30;
+      if (d2 === 31 && (both || d1 >= 30)) d2 = 30;
       if (d1 === 31) d1 = 30;
     } else {
       if (d1 === 31) d1 = 30;
@@ -296,6 +296,57 @@ export const FINANCE: Record<string, Fn> = {
     const c = (price - 100) / price;
     return result((-b + Math.sqrt(b * b - 4 * a * c)) / (2 * a));
   }),
+  /**
+   * ACCRINT(issue, first_interest, settlement, rate, par, frequency, [basis], [calc_method]):
+   * par * rate / frequency * the coupon periods accrued, on the schedule first_interest sets.
+   * Excel counts the period settlement falls in by its days so far, the period issue falls in
+   * by its days from issue, and each whole period between as one, or none for calc_method
+   * FALSE. With FALSE, or settlement before first_interest, "the period settlement falls in"
+   * is the one before first_interest, however long after it settlement is.
+   */
+  ACCRINT: (args, ctx) => {
+    if (args.length < 6 || args.length > 8) return VALUE;
+    const xs = nums(args.slice(0, 7), ctx, 6, 7);
+    if (isErr(xs)) return xs;
+    let calc = true;
+    if (args[7]) {
+      const v = scalar(ctx.eval(args[7]));
+      if (v !== null) {
+        const t = toBool(v);
+        if (isErr(t)) return t;
+        calc = t;
+      }
+    }
+    const [issue, first, settlement] = xs.slice(0, 3).map(Math.floor) as [number, number, number];
+    const [rate, par] = [xs[3]!, xs[4]!];
+    const f = Math.trunc(xs[5]!);
+    const b = Math.trunc(xs[6] ?? 0);
+    if (rate <= 0 || par <= 0 || ![1, 2, 4].includes(f) || !validBasis(b) || issue >= settlement) return NUM;
+    // Coupon dates step a period at a time from first_interest, as Excel's do here: a 30th
+    // that February makes the 28th stays the 28th. Month ends stay month ends.
+    const end = ymd(first)[2] === daysIn(ymd(first)[0], ymd(first)[1]);
+    const step = (date: number, months: number): number => {
+      const [y, m, d] = ymd(date);
+      const t = m - 1 + months;
+      const ty = y + Math.floor(t / 12);
+      const tm = (((t % 12) + 12) % 12) + 1;
+      return serialOf(ty, tm, end ? daysIn(ty, tm) : Math.min(d, daysIn(ty, tm)));
+    };
+    const months = 12 / f;
+    /** A coupon period's length in days, by the basis. */
+    const length = (start: number, end: number): number =>
+      b === 1 ? end - start : b === 3 ? 365 / f : b === 2 ? daysBetween(start, end, 0) : daysBetween(start, end, b, b === 0);
+    // The period settlement falls in: [pcd, ncd).
+    let pcd = step(first, -months);
+    let ncd = first;
+    if (settlement > first && calc) for (pcd = first, ncd = step(first, months); ncd < settlement; ) [pcd, ncd] = [ncd, step(ncd, months)];
+    const whole = b === 1 ? ncd - pcd : (b === 3 ? 365 : 360) / f;
+    let total = daysBetween(Math.max(issue, pcd), settlement, b) / whole;
+    // The periods before it, back to the one issue falls in.
+    for (let hi = pcd, lo = step(pcd, -months); hi > issue; hi = lo, lo = step(lo, -months))
+      total += issue <= lo ? (calc ? 1 : 0) : daysBetween(issue, hi, b) / length(lo, hi);
+    return result((par * rate * total) / f);
+  },
   COUPDAYS: fn(3, 4, ([s, m, frequency, basis = 0]) => {
     const [st, mt, f, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(frequency!), Math.trunc(basis)];
     if (st >= mt || ![1, 2, 4].includes(f) || !validBasis(b)) return NUM;

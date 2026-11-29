@@ -185,8 +185,8 @@ describe("names and argument counts", () => {
   it("is #VALUE! for too few or too many arguments", () => {
     for (const f of ["=SUM()", "=COUNT()", "=PI(1)", "=REPT()", "=CEILING()", "=ROWS()", "=COLUMNS()", "=ISBLANK()"]) expect(calc(f)).toBe("#VALUE!");
   });
-  it("leaves out volatile functions, ACCRINT, and formula.js's own names", () => {
-    for (const f of ["=TODAY()", "=RAND()", "=ACCRINT(1,2,3,0.1,1000,2)", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
+  it("leaves out volatile functions and formula.js's own names", () => {
+    for (const f of ["=TODAY()", "=RAND()", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
   });
   it("offers hundreds", () => {
     expect(functionNames().length).toBeGreaterThan(300);
@@ -237,6 +237,15 @@ describe("money (Excel's examples)", () => {
     ["=DISC(DATE(2018,7,1),DATE(2048,1,1),97.975,100,1)", 0.000682],
     ["=TBILLEQ(DATE(2008,3,31),DATE(2008,6,1),0.0914)", 0.094151],
     ["=TBILLPRICE(DATE(2008,3,31),DATE(2008,6,1),0.09)", 98.45],
+    // ACCRINT: Excel's examples, then period by period on actual/actual with month-end coupons.
+    ["=ACCRINT(39508,39691,39569,0.1,1000,2,0)", 16.666666667],
+    ["=ACCRINT(DATE(2008,3,5),39691,39569,0.1,1000,2,0,FALSE)", 15.555555556],
+    ["=ACCRINT(DATE(2008,4,5),39691,39569,0.1,1000,2,0,TRUE)", 7.222222222],
+    ["=ACCRINT(DATE(2000,1,1),DATE(2000,7,1),DATE(2002,3,1),0.1,1000,2,0)", 216.666666667],
+    ["=ACCRINT(DATE(2000,1,31),DATE(2000,8,31),DATE(2001,3,15),0.1,1000,2,1,TRUE)", 112.043119924],
+    ["=ACCRINT(DATE(2000,1,31),DATE(2000,8,31),DATE(2001,3,15),0.1,1000,2,1,FALSE)", 111.227902532],
+    // 50 * (142/182 for the period issue falls in + 3 whole periods + 59/181 to settlement)
+    ["=ACCRINT(DATE(2000,2,10),DATE(2000,7,1),DATE(2002,3,1),0.1,1000,2,1)", 205.309331552],
     ["=TBILLYIELD(DATE(2008,3,31),DATE(2008,6,1),98.45)", 0.091417],
     ["=COUPDAYS(DATE(2011,1,25),DATE(2011,11,15),2,1)", 181],
   ])("%s", (f, want) => expect(calc(f)).toBeCloseTo(want, 2));

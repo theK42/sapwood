@@ -113,7 +113,7 @@ const show = (v: Theirs) => (isErr(v) ? v.code : typeof v === "object" && v !== 
 /** Argument positions where these take one value (for disputed). */
 const SCALAR_ARGS: Record<string, number[]> = {
   DB: [0, 1, 2, 3, 4], DDB: [0, 1, 2, 3, 4], SYD: [0, 1, 2, 3], DOLLARDE: [0, 1], FVSCHEDULE: [0], MIRR: [1, 2], IRR: [1],
-  XNPV: [0], XIRR: [2], DISC: [0, 1, 2, 3, 4], PRICEDISC: [0, 1, 2, 3, 4], TBILLEQ: [0, 1, 2], TBILLPRICE: [0, 1, 2],
+  ACCRINT: [0, 1, 2, 3, 4, 5, 6, 7], XNPV: [0], XIRR: [2], DISC: [0, 1, 2, 3, 4], PRICEDISC: [0, 1, 2, 3, 4], TBILLEQ: [0, 1, 2], TBILLPRICE: [0, 1, 2],
   TBILLYIELD: [0, 1, 2], COUPDAYS: [0, 1, 2, 3], UNIQUE: [1, 2], COUNTIF: [1], SUMIF: [1], AVERAGEIF: [1], COMBINA: [0, 1], BESSELI: [0, 1], "BINOM.DIST.RANGE": [0, 1, 2, 3],
   BETADIST: [0, 1, 2, 3, 4], "HYPGEOM.DIST": [0, 1, 2, 3, 4], HYPGEOMDIST: [0, 1, 2, 3], SERIESSUM: [0, 1, 2], "Z.TEST": [1, 2], ZTEST: [1, 2],
 };
@@ -186,6 +186,8 @@ export function disputed(c: Call): string | null {
     const m = /^=LOOKUP\([^,]+,(A|B|D|E|F)1:\1\d/.exec(c.f);
     if (m) return "LOOKUP in an unsorted list: Excel doesn't say what it finds";
   }
+  if (/^=ACCRINT\(/.test(c.f) && /,1(,(TRUE|1))?\)$/.test(c.f) && c.kind === "wrong") return "actual/actual: Excel divides by each coupon period's days, IronCalc by the year's";
+  if (/^=ACCRINT\((0(\.\d+)?|0),/.test(c.f) && c.theirs === "#NUM!") return "an issue date of 0: Excel takes it (it is 0 January 1900)";
   if (/^=FVSCHEDULE\(/.test(c.f) && c.ours === "#VALUE!") return "Excel: a schedule with text in it is #VALUE!";
   if (/^=IS[A-Z]+\([A-F]\d:[A-F]\d\)$/.test(c.f)) return "a range where Excel takes one value";
   if (/^=SUBTOTAL\([^,]+,.*("|TRUE|FALSE|,-?[\d.]+\)|,-?[\d.]+,)/.test(c.f)) return "Excel's SUBTOTAL takes references, not typed-in values";
