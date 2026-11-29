@@ -13,6 +13,7 @@ import { ARRAYS } from "./arrays.ts";
 import { numberToCol } from "./parse.ts";
 import { TEXT } from "./text.ts";
 import { LAMBDAS } from "./lambda.ts";
+import { applyFormat, applyTextFormat } from "./numfmt.ts";
 import {
   type ArrayValue, type EntityValue, FError, type Scalar, type Value,
   column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
@@ -686,6 +687,27 @@ export const FUNCTIONS: Record<string, Fn> = {
       s += t;
     }
     return s;
+  },
+  /**
+   * TEXT(value, format_text): a number in one of Excel's formats (numfmt.ts): "#,##0.00",
+   * "yyyy-mm-dd", "0%", "# ?/?". Numeric text is the number; other text goes in the format's
+   * text section (@), or as it is.
+   */
+  TEXT: (args, ctx) => {
+    const bad = arity(args, 2);
+    if (bad) return bad;
+    const v = scalar(ctx.eval(args[0]!));
+    const f = toText(scalar(ctx.eval(args[1]!)));
+    if (isErr(v)) return v;
+    if (isErr(f)) return f;
+    if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+    let x: number | string = v ?? 0;
+    if (typeof x === "string") {
+      const n = x.trim() === "" ? null : toNumber(x);
+      if (n === null || isErr(n)) return applyTextFormat(x, f);
+      x = n;
+    }
+    return applyFormat(x, f) ?? new FError("#VALUE!", "A date before 1899-12-30");
   },
   /** CONCATENATE(text1, ...): one value each, unlike CONCAT (a range where one goes is its row's cell). */
   CONCATENATE: (args, ctx) => {

@@ -225,7 +225,7 @@ export function disputed(c: Call): string | null {
   if ((theirErr || c.kind === "wrong") && !isToolPak(fn) && args.some((a) => a === "TRUE" || /^"-?[\d.]+"$/.test(a))) return 'a TRUE or "10" typed in: Excel reads them as 1 and 10; IronCalc rejects or skips them';
   if (theirErr && isToolPak(fn) && args.some((a) => a === '"10"')) return 'numeric text typed in: the ToolPak functions read "10" as 10';
   if (theirErr && args.includes("B2") && BLANK_IS_ZERO.has(fn)) return "a blank cell is 0 (or \"\") here, as in Excel";
-  if (theirErr && fn === "TEXT" && args[1] !== undefined && !args[1].startsWith('"')) return "TEXT with a number for a format (TEXT(1.5, 3)): to revisit with TEXT's formats";
+  if (theirErr && fn === "TEXT" && args[1] !== undefined && !args[1].startsWith('"')) return "TEXT with a number for a format (TEXT(1.5, 3)): its digits are literal text";
   if (theirErr && /^(PMT|IPMT|PPMT)$/.test(fn) && Number(args[0]) <= -1) return "a rate of -1: Excel's formula gives 0, not an error";
   if (theirErr && fn === "ACCRINT" && Number(args[1]) < Number(args[0])) return "first_interest before issue: Excel doesn't reject it";
   if (theirErr && fn === "SERIESSUM" && args[0] === "0") return "SERIESSUM at x = 0 is 0 for positive powers";
@@ -238,13 +238,14 @@ export function disputed(c: Call): string | null {
   if (fn.startsWith("IM") && /E[+-]\d/.test(c.ours)) return "Excel writes very large and small parts with an exponent (1E+100), IronCalc in full";
   if (theirErr && /^COMBINA?$/.test(fn) && c.ours === "1") return "COMBIN(n, n) is 1, however large n: IronCalc's factorials overflow";
   if (/^(AND|OR|XOR)$/.test(fn) && c.ours === "#VALUE!" && /"(?!TRUE"|FALSE")[^"]*"/i.test(c.f)) return "text typed into AND, OR or XOR is #VALUE! in Excel; IronCalc skips it";
-  if (fn === "TEXT" && args[1] !== undefined && (/[ymdhs]/i.test(args[1]) || theirErr)) return "TEXT's formats: a known gap";
+  if (fn === "TEXT" && args[1] !== undefined && (/[ymdhs]/i.test(args[1]) || theirErr)) return "TEXT's formats: IronCalc's lack fractions and engineering notation, and round 2.5 to 2 (Excel: 3)";
   if (theirErr && /^(VARA|VARPA|STDEVA|STDEVPA)$/.test(fn) && args.some((a) => /^D\d$/.test(a))) return "the A functions count text in a cell as 0";
   if (fn === "IMPOWER" && /^(0|B2)$/.test(args[0] ?? "") && /^(0|B2)$/.test(args[1] ?? "")) return "IMPOWER(0, 0): 0^0, #NUM! as Excel's documentation of IMPOWER leaves it";
   if (theirErr && /^(IPMT|PPMT|PMT|FV|PV)$/.test(fn) && (Number(args[0]) > 1000 || !Number.isFinite((1 + Number(args[0])) ** Number(args[/^(IPMT|PPMT)$/.test(fn) ? 2 : 1])))) return "a rate in the thousands: IronCalc overflows where the answer is finite";
   if (theirErr && /^(NETWORKDAYS|WORKDAY)(\.INTL)?$/.test(fn) && args.some((a) => Number(a) >= 0 && Number(a) < 1)) return "date 0: 1899-12-30 here, as in Google Sheets; IronCalc takes no date before 1";
   if (theirErr && fn === "FIND" && /^=FIND\("",/.test(c.f)) return "Excel: FIND of empty text is the start position";
   if (theirErr && fn === "NUMBERVALUE" && /^=NUMBERVALUE\(("")?[,)]/.test(c.f)) return "Excel: NUMBERVALUE of empty text is 0";
+  if (fn === "TEXT" && /^"(TRUE|FALSE)"$/.test(c.ours) && /^(true|false)$/i.test(c.theirs)) return "TEXT gives text, \"TRUE\" or \"FALSE\"; IronCalc the value itself";
   if (theirErr && fn === "SHEET" && args[0] === "B2") return "SHEET of a cell is its sheet's number";
   if (/^=(MAX|MIN|CONCAT)\(\)$/.test(c.f)) return "Excel needs at least one argument";
   if (/^=(CUMIPMT|CUMPRINC)\([^,]+,[^,]+,[^,]+,0\.\d+,/.test(c.f)) return "Excel: a start period below 1 is #NUM!";

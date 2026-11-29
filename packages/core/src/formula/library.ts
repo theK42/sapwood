@@ -397,11 +397,6 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
       const s = isArray(v) ? null : v;
       if (isErr(s) && !TO_FJ.has(s.code)) return s;
     }
-    // TEXT of text or TRUE/FALSE is that, unformatted (formula.js makes TRUE a 1).
-    if (name === "TEXT" && (typeof vals[0] === "boolean" || typeof vals[0] === "string")) {
-      const v = vals[0];
-      return typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : v;
-    }
     if (A_LISTS.has(name)) {
       const xs: number[] = [];
       for (let i = 0; i < args.length; i++) {

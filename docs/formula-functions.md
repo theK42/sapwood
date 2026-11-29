@@ -111,9 +111,35 @@ Excel 365 spills these into one result per cell instead, as Sapwood does only in
 ## Known gaps
 
 - **`ROW` and `COLUMN` of a range** in array mode give its first row or column, where Excel gives one for each.
-- **`TEXT`** knows only a few formats (`0.00`, `#,##0`, `0%`): no dates or times (`"yyyy-mm-dd"`, `"h:mm"`), sections (`"0;(0)"`), padding (`"000"`), scientific notation or fractions.
 - **An argument left out in the middle** of the older statistics and ToolPak functions (`GCD(7,)`, `MROUND(2,)`) reads as 0. Excel's documentation doesn't say what it does there.
 - **The database functions** (`DSUM`, `DMIN`, ...) don't follow Excel for criteria ranges that aren't laid out as a header row with conditions under it.
+
+## TEXT's formats
+
+`TEXT(value, format)` takes Excel's number formats ([numfmt.ts](../packages/core/src/formula/numfmt.ts)):
+- **Numbers:**
+  - `0`, `#` and `?` placeholders, and a thousands separator (`#,##0.00`);
+  - commas after the digits that divide by 1,000 (`0.0,,` is millions), and `%`;
+  - scientific notation (`0.00E+00`, and `##0.0E+0` in steps of three);
+  - fractions (`# ?/?` closest with one digit, `?/8` in eighths).
+
+  Rounding is half away from zero, in decimal, as in Excel: `TEXT(2.5, "0")` is 3 and `TEXT(1.005, "0.00")` is 1.01.
+- **Dates and times:**
+  - `yyyy`, `yy`, `m` to `mmmmm`, `d` to `dddd`;
+  - `h`, `m` (minutes, next to `h` or `s`) and `s`, with `.00` for parts of a second;
+  - `AM/PM` and `A/P`, and elapsed time (`[h]:mm`).
+
+  The time is rounded to the smallest unit shown. Dates count from 1899-12-30, as everywhere here, and up to 9999-12-31.
+- **Sections:**
+  - positive; negative; zero; text (`#,##0;(#,##0);"-"`), the negative section without its minus sign;
+  - conditions (`[>=1000]0,"k";0`);
+  - `General` and `@`.
+- **Text:**
+  - in quotes or after `\`;
+  - `_x` as a space, and `*x` as nothing;
+  - `[$€-407]` as its symbol, and colours ignored.
+
+A text value goes into the format's text section (`;;;"Name: "@`), or stays as it is; numeric text is formatted as its number.
 
 ## Inputs Excel rejects
 
