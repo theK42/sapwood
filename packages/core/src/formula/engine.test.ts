@@ -623,6 +623,72 @@ describe("implicit intersection", () => {
   });
 });
 
+describe("RAND, fixed by its cell", () => {
+  it("is the same on every recalculation, and stays with its cell as rows move", () => {
+    const { s, e } = setup();
+    e.batch(() => {
+      e.set(s, "A1", "=RAND()");
+      e.set(s, "A2", "=RAND()");
+      e.set(s, "A3", "=RAND()-RAND()");
+      e.set(s, "B1", "=RANDBETWEEN(1,6)");
+      e.set(s, "C1", "1");
+      e.set(s, "D1", "=C1+RAND()");
+    });
+    const a1 = e.get(s, "A1") as number;
+    expect(a1).toBeGreaterThanOrEqual(0);
+    expect(a1).toBeLessThan(1);
+    expect(e.get(s, "A2")).not.toBe(a1); // another cell, another number
+    expect(e.get(s, "A3")).not.toBe(0); // and another call in the same formula
+    const b1 = e.get(s, "B1") as number;
+    expect(Number.isInteger(b1) && b1 >= 1 && b1 <= 6).toBe(true);
+    const d1 = e.get(s, "D1") as number;
+    e.set(s, "C1", "2"); // D1 recalculates: the same number again
+    expect(e.get(s, "D1")).toBe(d1 + 1);
+    e.insertRows(s, 1, 3); // A1 is A4 now
+    expect(e.get(s, "A4")).toBe(a1);
+    expect(e.get(s, "B4")).toBe(b1);
+  });
+  it("the same in a workbook rebuilt from the same cells", () => {
+    const one = setup();
+    one.e.set(one.s, "A1", "=RANDBETWEEN(1,1000000)");
+    const two = setup();
+    two.e.set(two.s, "A1", "=RANDBETWEEN(1,1000000)");
+    expect(two.e.get(two.s, "A1")).toBe(one.e.get(one.s, "A1"));
+  });
+  it("RANDARRAY spills, and the ranges are checked", () => {
+    const { s, e } = setup();
+    e.batch(() => {
+      e.set(s, "H10", "end"); // rows and columns to spill into
+      e.set(s, "A1", "=RANDARRAY(3,2,1,6,TRUE)");
+      e.set(s, "D1", "=RANDBETWEEN(6,1)");
+      e.set(s, "D2", "=RANDARRAY(0,2)");
+    });
+    for (const a of ["A1", "B1", "A2", "B2", "A3", "B3"]) {
+      const v = e.get(s, a) as number;
+      expect(Number.isInteger(v) && v >= 1 && v <= 6).toBe(true);
+    }
+    expect(code(e.get(s, "D1"))).toBe("#NUM!");
+    expect(code(e.get(s, "D2"))).toBe("#CALC!");
+  });
+  it("NOW, TODAY and the rest say why they aren't offered", () => {
+    const { s, e } = setup();
+    e.batch(() => {
+      e.set(s, "A1", "=NOW()");
+      e.set(s, "A2", '=INDIRECT("B1")');
+      e.set(s, "A3", "=GROUPBY(B1:B2,C1:C2,SUM)");
+      e.set(s, "A4", "=SUMM(1)");
+    });
+    const why = (a: string) => {
+      const v = e.get(s, a);
+      return isErr(v) ? `${v.code} ${v.detail}` : String(v);
+    };
+    expect(why("A1")).toContain("#NAME? NOW isn't offered: a formula gives the same result every time");
+    expect(why("A2")).toContain("INDIRECT isn't offered: a reference made from text");
+    expect(why("A3")).toBe("#NAME? GROUPBY isn't offered yet");
+    expect(why("A4")).toBe("#NAME? There's no function SUMM");
+  });
+});
+
 describe("formula and sheet info", () => {
   it("FORMULATEXT and ISFORMULA read a cell's formula, as it shows there", () => {
     const { wb, s, e } = setup();

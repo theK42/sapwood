@@ -38,6 +38,12 @@ export interface Ctx {
   entityField(id: string, field: string): Value;
   /** Every entity of a type the formula can reach, in document order: their IDs, or one field of each. */
   entitiesOfType(type: string, field: string | null): Scalar[] | FError;
+  /**
+   * A number in [0, 1) for RAND and the like, fixed by the formula's cell (its IDs, which stay
+   * as rows and columns move) and by how many it has asked for so far, so every recalculation and
+   * export gives the same ones. An error outside a cell.
+   */
+  random(): number | FError;
   /** The formula in a reference's (top-left) cell, as the grid shows it; null if it holds none. */
   formulaText(e: Expr): string | null | FError;
   /**
@@ -709,6 +715,50 @@ export const FUNCTIONS: Record<string, Fn> = {
     }
     return applyFormat(x, f) ?? new FError("#VALUE!", "A date before 1899-12-30");
   },
+  /** RAND(): a number from 0 up to 1, the same every time for its cell (Ctx.random). */
+  RAND: (args, ctx) => (args.length === 0 ? ctx.random() : err("#VALUE!")),
+  /** RANDBETWEEN(bottom, top): a whole number from bottom to top, fixed for its cell, as RAND. */
+  RANDBETWEEN: (args, ctx) => {
+    const ns = nums2(args, ctx);
+    if (isErr(ns)) return ns;
+    const lo = Math.ceil(ns[0]);
+    const hi = Math.floor(ns[1]);
+    if (lo > hi) return err("#NUM!");
+    const r = ctx.random();
+    return isErr(r) ? r : lo + Math.floor(r * (hi - lo + 1));
+  },
+  /**
+   * RANDARRAY([rows], [columns], [min], [max], [whole_number]): an array of them (1 by 1, from
+   * 0 to 1, by default), fixed for its cell, as RAND.
+   */
+  RANDARRAY: (args, ctx) => {
+    if (args.length > 5) return err("#VALUE!");
+    const d = [1, 1, 0, 1, 0];
+    const n: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const a = args[i];
+      const x = given(a) ? toNumber(ctx.eval(a)) : d[i]!;
+      if (isErr(x)) return x;
+      n.push(x);
+    }
+    const [rows, cols, min, max, whole] = [Math.trunc(n[0]!), Math.trunc(n[1]!), n[2]!, n[3]!, n[4] !== 0];
+    if (rows < 0 || cols < 0 || min > max) return err("#VALUE!");
+    if (rows === 0 || cols === 0) return new FError("#CALC!", "An empty array");
+    if (rows * cols > 1_000_000) return err("#NUM!");
+    const [lo, hi] = whole ? [Math.ceil(min), Math.floor(max)] : [min, max];
+    if (whole && lo > hi) return err("#VALUE!");
+    const out: Scalar[][] = [];
+    for (let r = 0; r < rows; r++) {
+      const row: Scalar[] = [];
+      for (let c = 0; c < cols; c++) {
+        const x = ctx.random();
+        if (isErr(x)) return x;
+        row.push(whole ? lo + Math.floor(x * (hi - lo + 1)) : lo + x * (hi - lo));
+      }
+      out.push(row);
+    }
+    return { kind: "array", rows: out };
+  },
   /** CONCATENATE(text1, ...): one value each, unlike CONCAT (a range where one goes is its row's cell). */
   CONCATENATE: (args, ctx) => {
     let s = "";
@@ -991,6 +1041,26 @@ const ARITY: Record<string, [number, number]> = {
 
 export { isToolPak };
 
+/** Functions left out on purpose, and why: their #NAME? says so, where a misspelt name says there's no such function. */
+const NOT_OFFERED: Record<string, string> = {};
+const because = (names: string[], why: string) => {
+  for (const n of names) NOT_OFFERED[n] = `${n} isn't offered${why}`;
+};
+because(["NOW", "TODAY"], ": a formula gives the same result every time, so exports are reproducible. Type the date, or DATE(year, month, day)");
+because(["INDIRECT", "OFFSET"], ": a reference made from text or counts can't follow rows and columns as they move. Use INDEX, or a range");
+because(
+  ["QUERY", "IMPORTRANGE", "IMPORTXML", "IMPORTHTML", "IMPORTDATA", "IMPORTFEED", "GOOGLEFINANCE", "GOOGLETRANSLATE", "DETECTLANGUAGE", "IMAGE", "SPARKLINE"],
+  ": it's Google Sheets', and reaches outside the sheet",
+);
+because(
+  ["WEBSERVICE", "FILTERXML", "RTD", "CALL", "REGISTER.ID", "STOCKHISTORY", "CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEVALUE", "PY"],
+  ": it reaches outside the workbook",
+);
+because(
+  ["GROUPBY", "PIVOTBY", "FORECAST.ETS", "FORECAST.ETS.CONFINT", "FORECAST.ETS.SEASONALITY", "FORECAST.ETS.STAT", "ODDFPRICE", "ODDFYIELD", "ODDLPRICE", "ODDLYIELD", "AMORDEGRC", "AMORLINC", "CELL", "INFO"],
+  " yet",
+);
+
 export function callFunction(name: string, args: Expr[], ctx: Ctx): Value {
   const n = Object.hasOwn(ARITY, name) ? ARITY[name]! : null;
   if (n && (args.length < n[0] || args.length > n[1])) return err("#VALUE!");
@@ -999,5 +1069,5 @@ export function callFunction(name: string, args: Expr[], ctx: Ctx): Value {
   // (ACCRINT's calc_method is TRUE/FALSE.)
   if (f && isToolPak(name) && args.some((a, i) => !(name === "ACCRINT" && i === 7) && typeof ctx.eval(a) === "boolean"))
     return new FError("#VALUE!", `${name} doesn't take TRUE or FALSE`);
-  return f ? f(args, ctx) : err("#NAME?");
+  return f ? f(args, ctx) : new FError("#NAME?", NOT_OFFERED[name] ?? `There's no function ${name}`);
 }

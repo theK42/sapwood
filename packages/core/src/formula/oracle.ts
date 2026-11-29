@@ -155,7 +155,7 @@ export function runOracle(o: Options): Map<string, Call[]> {
   const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT, text: TEXTS, lambda: LAMBDAS }[o.pool];
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
-  const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n) && !(BIG.has(o.pool) && SIZED.has(n)));
+  const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS", "RAND", "RANDBETWEEN", "RANDARRAY"].includes(n) && !(BIG.has(o.pool) && SIZED.has(n)));
 
   // Calls with as many arguments as the function takes (up to 5); one with one too many.
   const calls: { fn: string; f: string }[] = [];

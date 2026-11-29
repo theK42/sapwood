@@ -188,7 +188,8 @@ describe("names and argument counts", () => {
     for (const f of ["=SUM()", "=COUNT()", "=PI(1)", "=REPT()", "=CEILING()", "=ROWS()", "=COLUMNS()", "=ISBLANK()"]) expect(calc(f)).toBe("#VALUE!");
   });
   it("leaves out volatile functions and formula.js's own names", () => {
-    for (const f of ["=TODAY()", "=RAND()", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
+    for (const f of ["=TODAY()", "=NOW()", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
+    expect(typeof calc("=RAND()")).toBe("number"); // seeded by its cell (engine.test.ts)
   });
   it("offers hundreds", () => {
     expect(functionNames().length).toBeGreaterThan(300);

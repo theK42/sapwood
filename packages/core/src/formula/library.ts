@@ -41,7 +41,7 @@ const DATES = new Set([
   // Financial functions whose arguments are dates.
   "ACCRINT", "COUPDAYS", "DISC", "PRICEDISC", "TBILLEQ", "TBILLPRICE", "TBILLYIELD", "XIRR", "XNPV",
 ]);
-const VOLATILE = new Set(["NOW", "TODAY", "RAND", "RANDBETWEEN"]);
+const VOLATILE = new Set(["NOW", "TODAY", "RAND", "RANDBETWEEN"]); // RAND and RANDBETWEEN are our own, seeded by the cell (functions.ts)
 /**
  * formula.js's own that are wrong in ways not worth adapting, or that need references, or
  * lazy evaluation: functions.ts has (or will have) its own.

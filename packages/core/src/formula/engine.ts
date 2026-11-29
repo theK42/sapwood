@@ -36,6 +36,23 @@ const fieldKey = (type: string, field: string): string => `${type}\u0000${field}
 // Constant cells share these rather than each holding empty sets.
 const NONE: ReadonlySet<never> = new Set();
 const NO_RANGES: readonly RangeDep[] = [];
+/**
+ * A number in [0, 1) from a string, the same on every machine: cyrb53's hash, its 53 bits as a
+ * fraction. RAND's numbers, fixed by their cell (Ctx.random).
+ */
+function seeded(s: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (2097152 * (h2 >>> 0) + (h1 >>> 11)) / 2 ** 53;
+}
+
 /** How deep LAMBDAs may call each other (one passed to itself recurses). */
 const LAMBDA_DEPTH = 1000;
 /** The most cells one formula's array may spill into. */
@@ -1027,6 +1044,7 @@ export class Engine {
       const collect: Collect = { deps: new Set(), ranges: [], ents: new Set(), types: new Set(), fields: new Set(), usesIndex: false };
       const hostPack = this.wb.sheet(c.sheet).pack;
       this.scope = { owner: k, hostSheet: c.sheet, reachFrom: hostPack, ruleEntity: null, collect };
+      this.randoms = 0;
       c.state = "computing";
       evaluations++;
       this.noteChanged(k, c.sheet, c.row);
@@ -1601,6 +1619,8 @@ export class Engine {
   private env: Env | null = null;
   /** How deep LAMBDA calls are nested. */
   private depth = 0;
+  /** How many numbers RAND and the like have asked for in the formula being evaluated (Ctx.random). */
+  private randoms = 0;
 
   private readonly ctx: Ctx = {
     eval: (e) => this.eval(e),
@@ -1628,6 +1648,11 @@ export class Engine {
       const [r0, r1] = ids(r.from, rows, s.rows);
       const [c0, c1] = ids(c.from, cols, s.cols);
       return this.readRange({ k: "range", sheet: e.sheet, explicit: true, a: { row: r0!, col: c0!, rowAbs: false, colAbs: false }, b: { row: r1!, col: c1!, rowAbs: false, colAbs: false } });
+    },
+    random: () => {
+      const k = this.scope.owner;
+      if (k === null) return new FError("#VALUE!", "RAND needs a cell: its numbers are fixed by the cell they're in");
+      return seeded(`${k}#${this.randoms++}`);
     },
     formulaText: (e) => {
       if (e.k !== "ref" && e.k !== "range") return new FError("#N/A", "FORMULATEXT takes a cell reference");
