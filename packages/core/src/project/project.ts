@@ -184,28 +184,46 @@ export class Project {
 
   /**
    * Apply ops: to the document, then to the workbook and engine. Atomic: if one fails,
-   * the ones before it are undone and the error is rethrown. Returns the inverse.
+   * the ones before it are undone and the error is rethrown. That holds for the
+   * recalculation the ops cause too. Returns the inverse.
    */
   apply(ops: readonly Op[]): Op[] {
     const done: Op[][] = [];
     const schema = this.doc.schema;
-    this.engine.batch(() => {
-      try {
-        for (const op of ops)
-          for (const plain of expand(this.doc, op)) {
-            done.push(applyPlain(this.doc, plain));
-            this.mirror(plain);
-          }
-      } catch (e) {
-        for (const op of undoAll(done)) {
-          applyPlain(this.doc, op);
-          this.mirror(op);
-        }
-        throw e;
-      } finally {
-        if (this.doc.schema !== schema) this.schemaChanged();
+    let undone = false;
+    const undo = (): void => {
+      undone = true;
+      for (const op of undoAll(done)) {
+        applyPlain(this.doc, op);
+        this.mirror(op);
       }
-    });
+    };
+    try {
+      this.engine.batch(() => {
+        try {
+          for (const op of ops)
+            for (const plain of expand(this.doc, op)) {
+              done.push(applyPlain(this.doc, plain));
+              this.mirror(plain);
+            }
+        } catch (e) {
+          undo();
+          throw e;
+        } finally {
+          if (this.doc.schema !== schema) this.schemaChanged();
+        }
+      });
+    } catch (e) {
+      // The recalculation that ends the batch threw, after every op went in: take them back
+      // out, so the document is as it was and the caller sees this error, not a later one.
+      if (!undone)
+        this.engine.batch(() => {
+          const now = this.doc.schema;
+          undo();
+          if (this.doc.schema !== now) this.schemaChanged();
+        });
+      throw e;
+    }
     return undoAll(done);
   }
 
