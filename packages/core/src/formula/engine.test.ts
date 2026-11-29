@@ -623,6 +623,74 @@ describe("implicit intersection", () => {
   });
 });
 
+describe("formula and sheet info", () => {
+  it("FORMULATEXT and ISFORMULA read a cell's formula, as it shows there", () => {
+    const { wb, s, e } = setup();
+    const t = wb.addSheet("Items", "root", "scratch");
+    e.batch(() => {
+      e.set(s, "A1", "=1+1");
+      e.set(s, "A2", "5");
+      e.set(t, "B3", "=SUM(A1:A2)");
+      e.set(s, "C1", "=FORMULATEXT(A1)");
+      e.set(s, "C2", "=FORMULATEXT(A2)");
+      e.set(s, "C3", "=FORMULATEXT(Items!B3)");
+      e.set(s, "C4", "=ISFORMULA(A1)&ISFORMULA(A2)&ISFORMULA(A9)");
+      e.set(s, "C5", "=FORMULATEXT(C5)"); // its own: no cycle, as in Excel
+      e.set(s, "C6", "=FORMULATEXT(A1:A2)"); // the top-left cell
+      e.set(s, "C7", "=FORMULATEXT(5)");
+    });
+    expect(e.get(s, "C1")).toBe("=1+1");
+    expect(code(e.get(s, "C2"))).toBe("#N/A");
+    expect(e.get(s, "C3")).toBe("=SUM(A1:A2)"); // as written on Items
+    expect(e.get(s, "C4")).toBe("TRUEFALSEFALSE");
+    expect(e.get(s, "C5")).toBe("=FORMULATEXT(C5)");
+    expect(e.get(s, "C6")).toBe("=1+1");
+    expect(code(e.get(s, "C7"))).toBe("#N/A");
+    e.set(s, "A1", "=4/2"); // the same value, another formula
+    expect(e.get(s, "C1")).toBe("=4/2");
+  });
+
+  it("ISREF and AREAS", () => {
+    const { s, e } = setup();
+    e.batch(() => {
+      e.set(s, "A1", "=ISREF(B2)&ISREF(B2:C3)&ISREF(5)&ISREF(\"B2\")&LET(r,B2:C3,ISREF(r))");
+      e.set(s, "A2", "=AREAS(B2:C3)");
+      e.set(s, "A3", "=AREAS(5)");
+    });
+    expect(e.get(s, "A1")).toBe("TRUETRUEFALSEFALSETRUE");
+    expect(e.get(s, "A2")).toBe(1);
+    expect(code(e.get(s, "A3"))).toBe("#VALUE!");
+  });
+
+  it("SHEET and SHEETS count the sheets a formula's pack reaches, and follow changes", () => {
+    const { wb, s, e } = setup();
+    wb.addSheet("Items", "root", "scratch");
+    wb.addPack("DLC", "root");
+    const dlc = wb.addSheet("More", "DLC", "scratch");
+    e.batch(() => {
+      e.set(s, "A1", "=SHEETS()");
+      e.set(s, "A2", "=SHEET()");
+      e.set(s, "A3", '=SHEET("Items")');
+      e.set(s, "A4", "=SHEET(Items!C9)");
+      e.set(s, "A5", '=SHEET("Nope")');
+      e.set(s, "A6", '=SHEET("DLC/More")');
+      e.set(s, "A7", "=SHEETS(Items!A1:B2)");
+      e.set(dlc, "A1", "=SHEETS()");
+      e.set(dlc, "A2", "=SHEET()");
+      e.set(dlc, "A3", '=SHEET("Items")');
+    });
+    expect([e.get(s, "A1"), e.get(s, "A2"), e.get(s, "A3"), e.get(s, "A4")]).toEqual([2, 1, 2, 2]); // the DLC's sheet isn't counted
+    expect(code(e.get(s, "A5"))).toBe("#N/A");
+    expect(code(e.get(s, "A6"))).toBe("#REACH!");
+    expect(e.get(s, "A7")).toBe(1);
+    expect([e.get(dlc, "A1"), e.get(dlc, "A2"), e.get(dlc, "A3")]).toEqual([3, 3, 2]); // root's sheets come first
+    wb.addSheet("Extra", "root", "scratch");
+    e.sheetsChanged();
+    expect(e.get(s, "A1")).toBe(3);
+    expect(e.get(dlc, "A2")).toBe(4);
+  });
+});
+
 describe("spilling, on scratch sheets", () => {
   /** A1:A6 with repeats; rows to 10 and columns to H, to spill into. */
   function data() {

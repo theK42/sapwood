@@ -275,6 +275,8 @@ export function disputed(c: Call): string | null {
   if (/^=IFERROR\(ROUND\(INDEX\(SCAN\([^,]+,A1:C3,/.test(c.f) && c.theirs === '"E|E|E|E"') return "SCAN over blank and text cells: IronCalc fails the whole array; Excel carries the error on from where it starts";
   if (c.theirs.replaceAll("-0|", "0|") === c.ours) return "-0: the same number";
   if (/^=(REDUCE|SCAN)\([^,]*,[^,]*\)$/.test(c.f)) return "REDUCE and SCAN without their LAMBDA: Excel's #VALUE!; IronCalc gives the initial value";
+  if (/^=AREAS\(([^:]*|"[^"]*")\)$/.test(c.f) && !/^=AREAS\([A-Z]+\d+\)$/.test(c.f)) return "AREAS of a value: Excel takes only a reference";
+  if (/^=SHEET\([A-Z]+\d+:[A-Z]+\d+\)$/.test(c.f)) return "SHEET of a range: Excel gives its sheet's number, as of a cell";
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";
   return null;

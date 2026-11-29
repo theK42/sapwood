@@ -253,6 +253,7 @@ export class Project {
       case "createSheet": {
         this.wb.addSheet(op.name, op.pack, op.sheetKind, op.sheet);
         if (op.after !== undefined) this.syncOrder();
+        e.sheetsChanged();
         const c = op.contents;
         if (c) {
           // Back as it was: rows and columns, layouts, every cell (as edits, so formulas that
@@ -275,13 +276,14 @@ export class Project {
         e.dropSheet(op.sheet);
         this.wb.sheets.delete(op.sheet);
         this.reads.delete(op.sheet);
-        return;
+        return e.sheetsChanged();
       case "orderSheet":
       case "orderPack":
-        return this.syncOrder();
+        this.syncOrder();
+        return e.sheetsChanged();
       case "renameSheet":
         this.wb.sheet(op.sheet).name = op.name;
-        return;
+        return e.sheetsChanged();
       case "setSheetPack":
         this.reads.delete(op.sheet); // entities carry their pack
         return e.setSheetPack(op.sheet, op.pack);
@@ -298,7 +300,7 @@ export class Project {
         return;
       case "renamePack":
         this.wb.packs.get(op.pack)!.name = op.name;
-        return;
+        return e.sheetsChanged(); // SHEET("Pack/Sheet")
       case "setPackParent":
         return e.setPackParent(op.pack, op.parent);
       case "addSchema":

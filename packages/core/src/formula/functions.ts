@@ -14,7 +14,7 @@ import { numberToCol } from "./parse.ts";
 import { TEXT } from "./text.ts";
 import { LAMBDAS } from "./lambda.ts";
 import {
-  type ArrayValue, type EntityValue, type FError, type Scalar, type Value,
+  type ArrayValue, type EntityValue, FError, type Scalar, type Value,
   column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
 } from "./values.ts";
 
@@ -37,6 +37,14 @@ export interface Ctx {
   entityField(id: string, field: string): Value;
   /** Every entity of a type the formula can reach, in document order: their IDs, or one field of each. */
   entitiesOfType(type: string, field: string | null): Scalar[] | FError;
+  /** The formula in a reference's (top-left) cell, as the grid shows it; null if it holds none. */
+  formulaText(e: Expr): string | null | FError;
+  /**
+   * SHEET and SHEETS: a sheet's number (a reference's, one named in text, or the formula's own
+   * when `e` is undefined; 0 if it has none) among the sheets the formula can reach, and how many
+   * of those there are.
+   */
+  sheetNumber(e: Expr | undefined): { index: number; count: number } | FError;
   /** 1-based position of a reference, or of the formula's own cell when `e` is undefined. */
   position(e: Expr | undefined): { row: number; col: number } | FError;
 }
@@ -621,6 +629,51 @@ export const FUNCTIONS: Record<string, Fn> = {
     if (start < 1 || n < 0) return err("#VALUE!");
     const from = Math.trunc(start) - 1;
     return s.slice(from, from + Math.trunc(n));
+  },
+
+  // ---------------------------------------------------------- formula and sheet info
+  /** FORMULATEXT(reference): the cell's formula as text; #N/A if it holds none. */
+  FORMULATEXT: (args, ctx) => {
+    if (args.length !== 1) return err("#VALUE!");
+    const t = ctx.formulaText(args[0]!);
+    return t === null ? new FError("#N/A", "The cell holds no formula") : t;
+  },
+  /** ISFORMULA(reference): whether the cell holds a formula. */
+  ISFORMULA: (args, ctx) => {
+    if (args.length !== 1) return err("#VALUE!");
+    const a = args[0]!;
+    if (a.k !== "ref" && a.k !== "range") return new FError("#VALUE!", "ISFORMULA takes a cell reference");
+    const t = ctx.formulaText(a);
+    return isErr(t) ? t : t !== null;
+  },
+  /** ISREF(value): whether it's a reference to cells (A1, B2:C9, or a LET name for one). */
+  ISREF: (args) => (args.length === 1 ? args[0]!.k === "ref" || args[0]!.k === "range" : err("#VALUE!")),
+  /** AREAS(reference): how many areas it has. A reference here is always one area. */
+  AREAS: (args) => {
+    if (args.length !== 1) return err("#VALUE!");
+    return args[0]!.k === "ref" || args[0]!.k === "range" ? 1 : new FError("#VALUE!", "AREAS takes a reference");
+  },
+  /**
+   * SHEET([value]): the number of a reference's sheet, of a sheet named in text ("Items", or
+   * "DLC/Items"), or of the formula's own, counting the sheets its pack can reach.
+   */
+  SHEET: (args, ctx) => {
+    if (args.length > 1) return err("#VALUE!");
+    const r = ctx.sheetNumber(given(args[0]) ? args[0] : undefined);
+    if (isErr(r)) return r;
+    return r.index === 0 ? new FError("#N/A", "There's no sheet here") : r.index;
+  },
+  /** SHEETS([reference]): how many sheets the formula's pack can reach; 1 for a reference. */
+  SHEETS: (args, ctx) => {
+    if (args.length > 1) return err("#VALUE!");
+    const a = args[0];
+    if (given(a)) {
+      if (a.k !== "ref" && a.k !== "range") return new FError("#VALUE!", "SHEETS takes a reference");
+      const r = ctx.sheetNumber(a);
+      return isErr(r) ? r : 1;
+    }
+    const r = ctx.sheetNumber(undefined);
+    return isErr(r) ? r : r.count;
   },
 
   // ---------------------------------------------------------- lookup

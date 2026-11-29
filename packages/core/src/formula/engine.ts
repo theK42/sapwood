@@ -213,6 +213,8 @@ export class Engine {
   private spillRoom = new Map<Key, { rows: number; cols: number }>();
   /** Formulas that called ROW() or COLUMN(), or picked a range's cell by where they are. */
   private positional = new Set<Key>();
+  /** Formulas with SHEET or SHEETS: they read again when sheets come, go or move (sheetsChanged). */
+  private sheetReaders = new Set<Key>();
   private scope: EvalScope = { owner: null, hostSheet: null, reachFrom: null, ruleEntity: null, collect: null };
 
   /** Number of formula evaluations in the last recalc (retries included). */
@@ -551,6 +553,12 @@ export class Engine {
     this.layouts.delete(sheet);
     this.layoutCols.delete(sheet);
     this.entitiesDirty = true;
+  }
+
+  /** Sheets or packs were added, removed, renamed or reordered: SHEET and SHEETS read again. */
+  sheetsChanged(): void {
+    for (const k of this.sheetReaders) if (this.cells.get(k)?.formula) this.pending.push(k);
+    if (this.batchDepth === 0) this.flush();
   }
 
   /** Everything recalculates: a sheet or pack was renamed or moved, so names and reach may differ. */
@@ -1620,6 +1628,47 @@ export class Engine {
       const [r0, r1] = ids(r.from, rows, s.rows);
       const [c0, c1] = ids(c.from, cols, s.cols);
       return this.readRange({ k: "range", sheet: e.sheet, explicit: true, a: { row: r0!, col: c0!, rowAbs: false, colAbs: false }, b: { row: r1!, col: c1!, rowAbs: false, colAbs: false } });
+    },
+    formulaText: (e) => {
+      if (e.k !== "ref" && e.k !== "range") return new FError("#N/A", "FORMULATEXT takes a cell reference");
+      const reach = this.checkReach(e.sheet);
+      if (reach) return reach;
+      if (!this.wb.sheets.has(e.sheet)) return err("#REF!");
+      const s = this.wb.sheet(e.sheet);
+      const p = e.k === "ref" ? e.p : e.a;
+      const row = p.row ?? s.rows.liveIds()[0];
+      const col = p.col ?? s.cols.liveIds()[0];
+      if (row === undefined || col === undefined || s.rows.isDead(row) || s.cols.isDead(col)) return err("#REF!");
+      const k = keyOf(e.sheet, row, col);
+      this.scope.collect?.deps.add(k); // its formula changing tells this one; its value isn't read
+      const c = this.cells.get(k);
+      if (!c) return null;
+      return c.invalidText ?? (c.formula ? render(c.formula, { wb: this.wb, sheet: c.sheet }) : null);
+    },
+    sheetNumber: (e) => {
+      if (this.scope.owner) this.sheetReaders.add(this.scope.owner);
+      const from = this.scope.reachFrom;
+      // The sheets it can reach, the root's first and on down its packs, each pack's in order.
+      const depth = (s: { pack: PackId }) => this.wb.ancestors(s.pack).length;
+      const sheets = [...this.wb.sheets.values()].filter((s) => from === null || this.wb.canReach(from, s.pack));
+      sheets.sort((a, b) => depth(a) - depth(b));
+      let target: SheetId | null = null;
+      if (e === undefined) target = this.scope.hostSheet;
+      else if (e.k === "ref" || e.k === "range") {
+        const reach = this.checkReach(e.sheet);
+        if (reach) return reach;
+        target = e.sheet;
+      } else {
+        const t = toText(this.eval(e));
+        if (isErr(t)) return t;
+        const slash = t.lastIndexOf("/");
+        const found = this.wb.resolveSheet(from ?? this.wb.root, slash < 0 ? null : t.slice(0, slash), slash < 0 ? t : t.slice(slash + 1));
+        if (!found) return new FError("#N/A", `No sheet '${t}'`);
+        const reach = this.checkReach(found.id);
+        if (reach) return reach;
+        target = found.id;
+      }
+      return { index: sheets.findIndex((s) => s.id === target) + 1, count: sheets.length };
     },
     position: (e) => {
       // Position functions must re-run after any row or column change on their sheet.

@@ -49,6 +49,25 @@ const small = () =>
     ],
   });
 
+describe("SHEET and SHEETS follow the sheets", () => {
+  it("as they're created, renamed, ordered and deleted", () => {
+    const s = small();
+    s.set("w1", { damage: { $formula: "=SHEETS()*10+SHEET(\"Ammo\")" } });
+    const now = () => (s.get("w1").damage as { $value: unknown }).$value;
+    expect(now()).toBe(22);
+    s.createSheet("Notes");
+    expect(now()).toBe(32);
+    s.orderSheet("Ammo", null);
+    expect(now()).toBe(31);
+    s.renameSheet("Ammo", "Bullets");
+    expect(now()).toBe(null); // SHEET("Ammo"): no such sheet now (an error reads as null here)
+    s.undo();
+    expect(now()).toBe(31);
+    s.deleteSheet("Notes");
+    expect(now()).toBe(21);
+  });
+});
+
 /** small, plus a Config block (with a split struct) on a third sheet, and a qualified row. */
 const sing = () =>
   Sapwood.load(SMALL, {
