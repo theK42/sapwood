@@ -5,6 +5,9 @@
 
 export const LIBRARY_ARITY: Readonly<Record<string, readonly [number, number]>> = {
   "AGGREGATE": [3, 255],
+  // Written in Sapwood (not formula.js), and asked of IronCalc the same way.
+  "UNIQUE": [1, 3], "ERROR.TYPE": [1, 1], "XNPV": [3, 3], "XIRR": [2, 3], "ACCRINT": [6, 8], "COUPDAYS": [3, 4],
+  "DISC": [4, 5], "PRICEDISC": [4, 5], "TBILLEQ": [3, 3], "TBILLPRICE": [3, 3], "TBILLYIELD": [3, 3],
   "ACOS": [1, 1],
   "ACOSH": [1, 1],
   "ACOT": [1, 1],

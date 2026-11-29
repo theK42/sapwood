@@ -7,6 +7,9 @@ import type { Expr } from "./bind.ts";
 import { libraryFunctions } from "./library.ts";
 import { STATS } from "./stats.ts";
 import { DATES } from "./dates.ts";
+import { COMPLEX } from "./complex.ts";
+import { FINANCE } from "./finance.ts";
+import { ARRAYS } from "./arrays.ts";
 import {
   type ArrayValue, type EntityValue, type FError, type Scalar, type Value,
   column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
@@ -75,6 +78,28 @@ function roundToStep(args: Expr[], ctx: Ctx, f: (x: number) => number): Value {
   // A negative x with a negative step rounds away from zero as a positive one would.
   const r = x < 0 && step < 0 ? -f(-x / -step) * -step : f(x / step) * step;
   return Number(r.toPrecision(15));
+}
+
+/**
+ * SUMIF and AVERAGEIF: the cells of a range that meet a criterion, and the cells of the values
+ * range in the same places (it takes the criteria range's shape, from its own top-left cell).
+ */
+function ifs(args: Expr[], ctx: Ctx, how: "sum" | "average"): Value {
+  const bad = arity(args, 2, 3);
+  if (bad) return bad;
+  const range = asArray(ctx.eval(args[0]!));
+  const test = criterion(scalar(ctx.eval(args[1]!)));
+  const values = args[2] ? asArray(ctx.eval(args[2])) : range;
+  let total = 0;
+  let n = 0;
+  range.rows.forEach((row, r) =>
+    row.forEach((x, c) => {
+      const v = values.rows[r]?.[c];
+      if (test(x) && typeof v === "number") (total += v), n++;
+    }),
+  );
+  if (how === "sum") return total;
+  return n ? total / n : err("#DIV/0!");
 }
 
 /** Two arguments as numbers, or the first error. */
@@ -279,23 +304,12 @@ export const FUNCTIONS: Record<string, Fn> = {
   COUNTIF: (args, ctx) => {
     const bad = arity(args, 2);
     if (bad) return bad;
-    const range = flat(asArray(ctx.eval(args[0]!)));
+    const range = asArray(ctx.eval(args[0]!)).rows.flat(); // every cell, however many columns
     const test = criterion(scalar(ctx.eval(args[1]!)));
     return range.filter(test).length;
   },
-  SUMIF: (args, ctx) => {
-    const bad = arity(args, 2, 3);
-    if (bad) return bad;
-    const range = flat(asArray(ctx.eval(args[0]!)));
-    const test = criterion(scalar(ctx.eval(args[1]!)));
-    const sums = args[2] ? flat(asArray(ctx.eval(args[2]))) : range;
-    let total = 0;
-    for (let i = 0; i < range.length; i++) {
-      const s = sums[i];
-      if (test(range[i]!) && typeof s === "number") total += s;
-    }
-    return total;
-  },
+  SUMIF: (args, ctx) => ifs(args, ctx, "sum"),
+  AVERAGEIF: (args, ctx) => ifs(args, ctx, "average"),
   ABS: num1(Math.abs),
   /** ATAN2(x, y): the angle of the point (x, y). formula.js has x and y the other way round. */
   ATAN2: (args, ctx) => {
@@ -394,6 +408,19 @@ export const FUNCTIONS: Record<string, Fn> = {
     }
     return err("#N/A");
   },
+  /**
+   * SUBTOTAL(function, ref1, ...): AVERAGE (1), COUNT, COUNTA, MAX, MIN, PRODUCT, STDEV.S, STDEV.P,
+   * SUM, VAR.S, VAR.P (11), of the references. 101 to 111 are the same: there are no hidden rows.
+   */
+  SUBTOTAL: (args, ctx) => {
+    if (args.length < 2) return err("#VALUE!");
+    const n = toNumber(ctx.eval(args[0]!));
+    if (isErr(n)) return n;
+    const k = Math.trunc(n) % 100;
+    const name = ["AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV.S", "STDEV.P", "SUM", "VAR.S", "VAR.P"][k - 1];
+    if (!name || (Math.trunc(n) > 11 && Math.trunc(n) < 101) || Math.trunc(n) > 111) return err("#VALUE!");
+    return callFunction(name, args.slice(1), ctx);
+  },
   /** CHOOSE(i, a, b, ...): only the one chosen is evaluated. */
   CHOOSE: (args, ctx) => {
     if (args.length < 2) return err("#VALUE!");
@@ -478,6 +505,8 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
   CONCATENATE: (args, ctx) => FUNCTIONS.CONCAT!(args, ctx),
   LEN: text1((s) => s.length),
+  /** PROPER: each letter after something that isn't a letter in capitals, the rest in lower case ("1+i" is "1+I"). */
+  PROPER: text1((s) => s.toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase())),
   UPPER: text1((s) => s.toUpperCase()),
   LOWER: text1((s) => s.toLowerCase()),
   TRIM: text1((s) => s.trim().replace(/ +/g, " ")),
@@ -521,8 +550,15 @@ export const FUNCTIONS: Record<string, Fn> = {
     const p = ctx.position(args[0]);
     return isErr(p) ? p : p.col;
   },
-  ROWS: (args, ctx) => asArray(ctx.eval(args[0]!)).rows.length,
-  COLUMNS: (args, ctx) => asArray(ctx.eval(args[0]!)).rows[0]?.length ?? 0,
+  ROWS: (args, ctx) => {
+    const v = ctx.eval(args[0]!);
+    return isErr(v) ? v : asArray(v).rows.length;
+  },
+  COLUMNS: (args, ctx) => {
+    const v = ctx.eval(args[0]!);
+    return isErr(v) ? v : (asArray(v).rows[0]?.length ?? 0);
+  },
+  /** INDEX(array, row, [col]): a cell; row 0 is a whole column, col 0 a whole row (as arrays). */
   INDEX: (args, ctx) => {
     const bad = arity(args, 2, 3);
     if (bad) return bad;
@@ -531,7 +567,14 @@ export const FUNCTIONS: Record<string, Fn> = {
     let c = args[2] ? toNumber(ctx.eval(args[2])) : 1;
     if (isErr(r)) return r;
     if (isErr(c)) return c;
+    r = Math.trunc(r);
+    c = Math.trunc(c);
     if (a.rows.length === 1 && !args[2]) [r, c] = [1, r]; // INDEX(row_vector, n)
+    else if ((a.rows[0]?.length ?? 0) === 1 && c === 0) c = 1; // a column has one cell per row
+    if (r < 0 || c < 0) return err("#VALUE!");
+    if (r === 0 && c === 0) return a;
+    if (r === 0) return a.rows.every((row) => c <= row.length) ? { kind: "array", rows: a.rows.map((row) => [row[c - 1] ?? null]) } : err("#REF!");
+    if (c === 0) return a.rows[r - 1] ? { kind: "array", rows: [a.rows[r - 1]!] } : err("#REF!");
     const v = a.rows[r - 1]?.[c - 1];
     return v === undefined ? err("#REF!") : v;
   },
@@ -617,7 +660,7 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
 };
 
-Object.assign(FUNCTIONS, STATS, DATES);
+Object.assign(FUNCTIONS, STATS, DATES, COMPLEX, FINANCE, ARRAYS);
 
 /** The rest of Excel's, from formula.js (library.ts): what FUNCTIONS doesn't have. */
 export const LIBRARY: Record<string, Fn> = libraryFunctions(new Set(Object.keys(FUNCTIONS)));

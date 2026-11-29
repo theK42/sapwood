@@ -185,10 +185,157 @@ describe("names and argument counts", () => {
   it("is #VALUE! for too few or too many arguments", () => {
     for (const f of ["=SUM()", "=COUNT()", "=PI(1)", "=REPT()", "=CEILING()", "=ROWS()", "=COLUMNS()", "=ISBLANK()"]) expect(calc(f)).toBe("#VALUE!");
   });
-  it("leaves out volatile functions, financial ones with dates, and those held back", () => {
-    for (const f of ["=TODAY()", "=RAND()", "=XNPV(0.1,1,1)", '=IMSUM("1","2")', "=MMULT(1,1)", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
+  it("leaves out volatile functions, ACCRINT, and formula.js's own names", () => {
+    for (const f of ["=TODAY()", "=RAND()", "=ACCRINT(1,2,3,0.1,1000,2)", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
   });
   it("offers hundreds", () => {
     expect(functionNames().length).toBeGreaterThan(300);
+  });
+});
+
+describe("complex numbers (Excel's examples)", () => {
+  it.each([
+    ['=IMSUM("3+4i","5-3i")', "8+i"],
+    ['=IMPRODUCT("3+4i","5-3i")', "27+11i"],
+    ['=IMDIV("-238+240i","10+24i")', "5+12i"],
+    ['=IMSUB("13+4i","5+3i")', "8+i"],
+    ['=IMCONJUGATE("3+4i")', "3-4i"],
+    ['=IMSQRT("1+i")', "1.09868411346781+0.455089860562227i"],
+    ['=IMLN("3+4i")', "1.6094379124341+0.927295218001612i"],
+    ['=IMEXP("1+i")', "1.46869393991589+2.28735528717884i"],
+    ["=COMPLEX(3,4)", "3+4i"],
+    ['=COMPLEX(3,4,"j")', "3+4j"],
+    ["=COMPLEX(0,1)", "i"],
+    ["=COMPLEX(1,-1)", "1-i"],
+    ['=IMSUM("1+j","2j")', "1+3j"],
+    ['=IMSUM("1+j","1+i")', "#VALUE!"],
+    ['=IMREAL("6-9i")', 6],
+    ['=IMAGINARY("3+4i")', 4],
+    ['=IMABS("5+12i")', 13],
+    ['=IMSUM("x")', "#NUM!"],
+  ])("%s", (f, want) => expect(calc(f)).toBe(want));
+  it("IMPOWER keeps Excel's 15 digits", () => {
+    const [re, im] = (calc('=IMPOWER("2+3i",3)') as string).replace(/i$/, "").split(/(?=[+-])/).map(Number);
+    expect(re).toBeCloseTo(-46, 12);
+    expect(im).toBeCloseTo(9, 12);
+  });
+});
+
+describe("money (Excel's examples)", () => {
+  it.each([
+    ["=DB(1000000,100000,6,1,7)", 186083.33],
+    ["=DB(1000000,100000,6,2,7)", 259639.42],
+    ["=DB(1000000,100000,6,7,7)", 15845.1],
+    ["=DDB(2400,300,10*365,1)", 1.32],
+    ["=DDB(2400,300,10,1,2)", 480],
+    ["=DDB(2400,300,10,10)", 22.12],
+    ["=SYD(30000,7500,10,1)", 4090.91],
+    ["=SYD(30000,7500,10,10)", 409.09],
+    ["=DOLLARDE(1.02,16)", 1.125],
+    ["=DOLLARDE(1.1,32)", 1.3125],
+    ["=PRICEDISC(DATE(2008,2,16),DATE(2008,3,1),0.0525,100,2)", 99.79583],
+    ["=DISC(DATE(2018,7,1),DATE(2048,1,1),97.975,100,1)", 0.000682],
+    ["=TBILLEQ(DATE(2008,3,31),DATE(2008,6,1),0.0914)", 0.094151],
+    ["=TBILLPRICE(DATE(2008,3,31),DATE(2008,6,1),0.09)", 98.45],
+    ["=TBILLYIELD(DATE(2008,3,31),DATE(2008,6,1),98.45)", 0.091417],
+    ["=COUPDAYS(DATE(2011,1,25),DATE(2011,11,15),2,1)", 181],
+  ])("%s", (f, want) => expect(calc(f)).toBeCloseTo(want, 2));
+  it("cash flows", () => {
+    const irr = column("A", [-70000, 12000, 15000, 18000, 21000, 26000]);
+    expect(calc("=IRR(A1:A5)", irr)).toBeCloseTo(-0.0212, 4);
+    expect(calc("=IRR(A1:A6)", irr)).toBeCloseTo(0.0866, 4);
+    expect(calc("=MIRR(A1:A6,0.1,0.12)", column("A", [-120000, 39000, 30000, 21000, 37000, 46000]))).toBeCloseTo(0.1261, 4);
+    expect(calc("=FVSCHEDULE(1,A1:A3)", column("A", [0.09, 0.11, 0.1]))).toBeCloseTo(1.33089, 7);
+    const x = { ...column("A", [-10000, 2750, 4250, 3250, 2750]), ...column("B", ["2008-01-01", "2008-03-01", "2008-10-30", "2009-02-15", "2009-04-01"]) };
+    expect(calc("=XNPV(0.09,A1:A5,B1:B5)", x)).toBeCloseTo(2086.65, 2);
+    expect(calc("=XIRR(A1:A5,B1:B5)", x)).toBeCloseTo(0.373362535, 7);
+  });
+});
+
+describe("more statistics (Excel's examples)", () => {
+  it.each([
+    ["=COMBINA(4,3)", 20],
+    ["=COMBINA(10,3)", 220],
+    ["=MULTINOMIAL(2,3,4)", 1260],
+    ["=BINOM.DIST.RANGE(60,0.75,48)", 0.083974967],
+    ["=BINOM.DIST.RANGE(60,0.75,45,50)", 0.523629793],
+    ["=BETADIST(2,8,10,1,3)", 0.6854706],
+    ["=HYPGEOM.DIST(1,4,8,20,TRUE)", 0.4654],
+    ["=HYPGEOM.DIST(1,4,8,20,FALSE)", 0.3633],
+    ["=HYPGEOMDIST(1,4,8,20)", 0.3633],
+    ["=BESSELI(1.5,1)", 0.981666428],
+  ])("%s", (f, want) => expect(calc(f)).toBeCloseTo(want, 4));
+  it("on ranges", () => {
+    expect(calc("=SERIESSUM(PI()/4,0,2,A1:A4)", column("A", [1, -1 / 2, 1 / 24, -1 / 720]))).toBeCloseTo(0.70710321, 8);
+    expect(calc("=F.TEST(A1:A5,B1:B5)", { ...column("A", [6, 7, 9, 15, 21]), ...column("B", [20, 28, 31, 38, 40]) })).toBeCloseTo(0.64831785, 8);
+    const z = column("A", [3, 6, 7, 8, 6, 5, 4, 2, 1, 9]);
+    expect(calc("=Z.TEST(A1:A10,4)", z)).toBeCloseTo(0.090574, 6);
+    expect(calc("=Z.TEST(A1:A10,6)", z)).toBeCloseTo(0.863043, 6);
+  });
+});
+
+describe("arrays and text (Excel's examples)", () => {
+  it("MMULT, FREQUENCY, CHOOSECOLS and UNIQUE give arrays, to read with INDEX", () => {
+    const m = { A1: "1", B1: "3", A2: "7", B2: "2", C1: "2", D1: "0", C2: "0", D2: "2" };
+    expect([calc("=INDEX(MMULT(A1:B2,C1:D2),1,2)", m), calc("=INDEX(MMULT(A1:B2,C1:D2),2,1)", m), calc("=ROWS(MMULT(A1:B2,C1:D2))", m)]).toEqual([6, 14, 2]);
+    const f = { ...column("A", [79, 85, 78, 85, 50, 81, 95, 88, 97]), ...column("B", [70, 79, 89]) };
+    expect([1, 2, 3, 4].map((i) => calc(`=INDEX(FREQUENCY(A1:A9,B1:B3),${i})`, f))).toEqual([1, 2, 4, 2]);
+    expect(calc("=INDEX(CHOOSECOLS(A1:B2,-1),2)", m)).toBe(2);
+    expect(calc("=ROWS(UNIQUE(A1:A4))", column("A", ["a", "b", "A", "c"]))).toBe(3);
+    expect(calc("=ROWS(UNIQUE(A1:A4,FALSE,TRUE))", column("A", ["a", "b", "A", "c"]))).toBe(2);
+  });
+  it("LINEST and LOGEST fit lines and curves", () => {
+    const d = { ...column("A", [1, 9, 5, 7]), ...column("B", [0, 4, 2, 3]) };
+    expect(calc("=INDEX(LINEST(A1:A4,B1:B4),1)", d)).toBeCloseTo(2, 12);
+    expect(calc("=INDEX(LINEST(A1:A4,B1:B4),2)", d)).toBeCloseTo(1, 12);
+    expect(calc("=INDEX(LINEST(A1:A4,B1:B4,TRUE,TRUE),3,1)", d)).toBeCloseTo(1, 12); // r squared
+    const g = { ...column("A", [33100, 47300, 69000, 102000, 150000, 220000]), ...column("B", [11, 12, 13, 14, 15, 16]) };
+    expect(calc("=INDEX(LOGEST(A1:A6,B1:B6),1)", g)).toBeCloseTo(1.463275628, 8);
+    expect(calc("=INDEX(LOGEST(A1:A6,B1:B6),2)", g)).toBeCloseTo(495.3047702, 6);
+  });
+  it.each([
+    ["=DOLLAR(1234.567,2)", "$1,234.57"],
+    ["=DOLLAR(-1234.567,-2)", "($1,200)"],
+    ["=DOLLAR(-0.123,4)", "($0.1230)"],
+    ["=FIXED(1234.567,1)", "1,234.6"],
+    ["=FIXED(1234.567,-1)", "1,230"],
+    ["=FIXED(-1234.567,-1,TRUE)", "-1230"],
+    ["=FIXED(44.332)", "44.33"],
+    ["=FIXED(2.675,2)", "2.68"],
+    ['=NUMBERVALUE("2.500,27",",",".")', 2500.27],
+    ['=NUMBERVALUE("3.5%")', 0.035],
+    ["=ERROR.TYPE(1/0)", 2],
+    ["=ERROR.TYPE(NA())", 7],
+    ["=ERROR.TYPE(1)", "#N/A"],
+  ])("%s", (f, want) => expect(calc(f)).toBe(want));
+});
+
+describe("what the range checks found", () => {
+  const grid = { A1: "1", B1: "3", C1: "2", A2: "2.5", C2: "4", A3: "3", B3: "x", C3: "6" };
+  it.each([
+    ["=COUNTIF(A1:C3,2)", 1], // every column of the range, not just the first
+    ['=COUNTIF(A1:C3,">2")', 5],
+    ["=SUMIF(A1:C3,\">2\")", 18.5],
+    ["=AVERAGEIF(A1:C3,\">2\")", 3.7],
+    ["=AVERAGEIF(A1:A3,\">2\",C1:C3)", 5],
+    ["=INDEX(A1:C3,2,0)", 2.5], // a whole row: its first cell shows
+    ["=SUM(INDEX(A1:C3,0,3))", 12], // a whole column
+    ["=INDEX(A1:A3,3,0)", 3],
+    ["=SUBTOTAL(1,A1:C3)", 21.5 / 7],
+    ["=SUBTOTAL(9,A1:C3)", 21.5],
+    ["=SUBTOTAL(109,A1:C3)", 21.5],
+    ["=RATE(4*12,-200,8000)", 0.00770147],
+    ['=GAMMALN.PRECISE("4.5")', 2.453736571],
+  ])("%s", (f, want) => expect(calc(f, grid)).toBeCloseTo(want, 6));
+  it.each([
+    ['=PROPER("this is a TITLE")', "This Is A Title"],
+    ['=PROPER("2-way street")', "2-Way Street"],
+    ['=PROPER("1+i")', "1+I"],
+    ['=REPT("ab","2.5")', "abab"],
+    ["=BIN2DEC(Z8)", 0], // a blank
+  ])("%s", (f, want) => expect(calc(f)).toBe(want));
+  it("CHISQ.TEST, Excel's example", () => {
+    const cells = { A1: "58", B1: "35", A2: "11", B2: "25", A3: "10", B3: "23", C1: "45.35", D1: "47.65", C2: "17.56", D2: "18.44", C3: "16.09", D3: "16.91" };
+    expect(calc("=CHISQ.TEST(A1:B3,C1:D3)", cells)).toBeCloseTo(0.0003082, 7);
   });
 });

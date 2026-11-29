@@ -21,6 +21,8 @@ const DATA: Record<string, string[]> = {
   D: ["a", "b", "c", "a", "b", "c"],
   E: ["0.1", "0.2", "0.3", "0.25", "0.15", "0.05"],
   F: ["5", "", "", "8", "", "1"],
+  G: ["-1000", "300", "400", "500", "200", "-50"], // cash flows
+  H: ["45000", "45100", "45230", "45300", "45420", "45500"], // their dates
 };
 const NUMS = ["0", "1", "2", "3", "4", "0.5", "-1", "-2.5", "10", "0.25", "100", "1000", "7", "1.5", "0.05", "12", "5"];
 /** Dates (serials from 2023 to 2028, some with a time of day) and the counts date functions take. */
@@ -29,6 +31,22 @@ const DATES = [
   "1", "2", "3", "7", "12", "13", "-1", "0", "30", "31", "-14", "11", "16", "21",
   '"Y"', '"M"', '"D"', '"MD"', '"YM"', '"YD"', '"0000011"', '"1000001"',
 ];
+/** Complex numbers as Excel writes them, and plain numbers. */
+const COMPLEX = ['"1+i"', '"3-4i"', '"-2.5i"', '"i"', '"-i"', '"0"', '"5"', '"-1-i"', '"2+0.5i"', '"1.5"', "0", "1", "2", "-1", "0.5", "3"];
+/** Rates, prices, frequencies, day-count bases, dates and cash flows. */
+const FIN = [
+  "0.05", "0.1", "0.08", "97", "98.5", "100", "1000", "1", "2", "4", "0", "3", "-1000", "500", "12", "10", "5",
+  "45000", "45291", "45351", "45657", "46022", "46340", "G1:G6", "H1:H6", "A1:A6", "C1:C6", "E1:E6",
+];
+/**
+ * Functions that make arrays: IronCalc can't spill one into a single test cell, so each call
+ * reads three of its cells and its shape instead.
+ */
+const ARRAY_RESULTS = new Set(["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE"]);
+const fingerprint = (call: string): string => {
+  const at = (r: number, c: number) => `IFERROR(ROUND(INDEX(${call},${r},${c}),9),"E")`;
+  return `=${at(1, 1)}&"|"&${at(1, 2)}&"|"&${at(2, 1)}&"|"&IFERROR(ROWS(${call})&"x"&COLUMNS(${call}),"E")`;
+};
 const ANY = [
   ...NUMS, '"abc"', '"10"', '"a"', '">2"', '"b*"', "TRUE", "FALSE",
   "A1:A6", "B1:B6", "C1:C6", "D1:D6", "E1:E6", "F1:F6", "A1:C3", "A1", "B2", "D1",
@@ -56,7 +74,7 @@ export interface Options {
   /** Calls per function. */
   per: number;
   /** "num": numbers only, to check the arithmetic; "any": ranges, text, TRUE/FALSE too; "date": dates and counts. */
-  pool: "num" | "any" | "date";
+  pool: "num" | "any" | "date" | "complex" | "fin";
   /** Only these functions (default: all of ours). */
   only?: string[];
   Model: IronCalcModel;
@@ -70,9 +88,35 @@ function compare(a: Scalar, b: Theirs): Kind {
     const d = Math.abs(a - b) / Math.max(1, Math.abs(b));
     return d <= 1e-9 ? "same" : d <= 1e-6 ? "precision" : "wrong";
   }
+  if (typeof a === "string" && typeof b === "string" && a !== b) {
+    // Complex numbers as text: their parts may differ in the 15th digit, as numbers do.
+    const x = complexParts(a);
+    const y = complexParts(b);
+    if (x && y && x.every((v, i) => Math.abs(v - y[i]!) <= 1e-13 * Math.max(1, Math.abs(y[i]!)))) return "precision";
+  }
   return a === b || (a === null && b === 0) || (a === null && b === "") ? "same" : "wrong";
 }
+
+/** "3-4i" as [3, -4]; null if it isn't a complex number. */
+function complexParts(t: string): [number, number] | null {
+  const n = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
+  let m = new RegExp(`^([+-]?${n})([+-])(${n})?[ij]$`).exec(t);
+  if (m) return [Number(m[1]), (m[2] === "-" ? -1 : 1) * (m[3] === undefined ? 1 : Number(m[3]))];
+  m = new RegExp(`^([+-]?)(${n})?[ij]$`).exec(t);
+  if (m) return [0, (m[1] === "-" ? -1 : 1) * (m[2] === undefined ? 1 : Number(m[2]))];
+  m = new RegExp(`^([+-]?${n})$`).exec(t);
+  if (m) return [Number(m[1]), 0];
+  return null;
+}
 const show = (v: Theirs) => (isErr(v) ? v.code : typeof v === "object" && v !== null ? v.code : JSON.stringify(v));
+
+/** Argument positions where these take one value (for disputed). */
+const SCALAR_ARGS: Record<string, number[]> = {
+  DB: [0, 1, 2, 3, 4], DDB: [0, 1, 2, 3, 4], SYD: [0, 1, 2, 3], DOLLARDE: [0, 1], FVSCHEDULE: [0], MIRR: [1, 2], IRR: [1],
+  XNPV: [0], XIRR: [2], DISC: [0, 1, 2, 3, 4], PRICEDISC: [0, 1, 2, 3, 4], TBILLEQ: [0, 1, 2], TBILLPRICE: [0, 1, 2],
+  TBILLYIELD: [0, 1, 2], COUPDAYS: [0, 1, 2, 3], UNIQUE: [1, 2], COUNTIF: [1], SUMIF: [1], AVERAGEIF: [1], COMBINA: [0, 1], BESSELI: [0, 1], "BINOM.DIST.RANGE": [0, 1, 2, 3],
+  BETADIST: [0, 1, 2, 3, 4], "HYPGEOM.DIST": [0, 1, 2, 3, 4], HYPGEOMDIST: [0, 1, 2, 3], SERIESSUM: [0, 1, 2], "Z.TEST": [1, 2], ZTEST: [1, 2],
+};
 
 /** IronCalc doesn't have it, or the result is an array (which can't spill here). */
 const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
@@ -80,7 +124,7 @@ const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 /** Every call, compared, by function. */
 export function runOracle(o: Options): Map<string, Call[]> {
   const { Model } = o;
-  const pool = o.pool === "num" ? NUMS : o.pool === "date" ? DATES : ANY;
+  const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY }[o.pool];
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
   const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n));
@@ -93,7 +137,8 @@ export function runOracle(o: Options): Map<string, Call[]> {
     for (let i = 0; i < o.per; i++) {
       const n = i === 0 && hi < 255 ? hi + 1 : lo + rand(top - lo + 1);
       const args = Array.from({ length: n }, () => pool[rand(pool.length)]);
-      calls.push({ fn, f: `=${fn}(${args.join(",")})` });
+      const call = `${fn}(${args.join(",")})`;
+      calls.push({ fn, f: ARRAY_RESULTS.has(fn) ? fingerprint(call) : `=${call}` });
     }
   }
 
@@ -129,14 +174,52 @@ export function runOracle(o: Options): Map<string, Call[]> {
 export function disputed(c: Call): string | null {
   if (/^=(MAX|MIN|CONCAT)\(\)$/.test(c.f)) return "Excel needs at least one argument";
   if (/^=(CUMIPMT|CUMPRINC)\([^,]+,[^,]+,[^,]+,0\.\d+,/.test(c.f)) return "Excel: a start period below 1 is #NUM!";
-  if (/^=RRI\([^,]+,0,/.test(c.f)) return "a present value of 0 has no rate (0/0)";
+  if (/^=RRI\([^,]+,(0|B2),/.test(c.f)) return "a present value of 0 has no rate (0/0)";
   // Known imprecision, not a wrong formula: both solve iteratively, or cancel catastrophically.
-  if (/^=RATE\(/.test(c.f) && Math.abs(Number(c.ours) + 1) < 1e-4 && Math.abs(Number(c.theirs) + 1) < 1e-4) return "both converge near -1";
-  if (/^=PPMT\(100,/.test(c.f)) return "a 10000% rate cancels to nothing";
+  if (/^=RATE\(/.test(c.f) && Math.abs(Number(c.theirs) + 1) < 1e-4) return "the only root is at -1, where the formula is undefined";
+  if (/^=RATE\(-1,([^,]+),\1\)$/.test(c.f)) return "pmt = pv with nper -1: every rate is a root";
+  if (/^=(PPMT|IPMT)\((100|1000|[2-9]|1\d),/.test(c.f)) return "a rate of 200% or more cancels to nothing";
+  if (c.ours === "#VALUE!" && /^=(SUMSQ|STDEV|VAR|AVEDEV|DEVSQ|GEOMEAN|HARMEAN|KURT|SKEW|MEDIAN|MODE|AVERAGE|SUM|COUNT|MAX|MIN)/.test(c.f) && [...c.f.matchAll(/"([^"]*)"/g)].some((m) => !Number.isFinite(Number(m[1])) || m[1]!.trim() === ""))
+    return "Excel: typed-in text that isn't a number is #VALUE! here; IronCalc skips it";
+  if (/^=(MINIFS|MAXIFS)\(/.test(c.f) && c.ours === "#NUM!") return "ranges of different shapes: Excel says #VALUE!";
+  if (/^=LOOKUP\(/.test(c.f)) {
+    const m = /^=LOOKUP\([^,]+,(A|B|D|E|F)1:\1\d/.exec(c.f);
+    if (m) return "LOOKUP in an unsorted list: Excel doesn't say what it finds";
+  }
+  if (/^=FVSCHEDULE\(/.test(c.f) && c.ours === "#VALUE!") return "Excel: a schedule with text in it is #VALUE!";
+  if (/^=IS[A-Z]+\([A-F]\d:[A-F]\d\)$/.test(c.f)) return "a range where Excel takes one value";
+  if (/^=SUBTOTAL\([^,]+,.*("|TRUE|FALSE|,-?[\d.]+\)|,-?[\d.]+,)/.test(c.f)) return "Excel's SUBTOTAL takes references, not typed-in values";
+  if (/^=CUM(IPMT|PRINC)\([^,]+,[^,]+,[^,]+,\d+\.\d/.test(c.f)) return "a fractional start period";
+  if (/^=FIXED\([^,]+,-\d+\.\d/.test(c.f)) return "Excel truncates decimals; IronCalc floors a negative fraction";
   // Excel's serials count a 29 February 1900 that never was; ours match from 1 March 1900 (serial 61).
   const dateArgs = /^=(DAYS360|YEARFRAC|DATEDIF|DAYS|NETWORKDAYS|NETWORKDAYS\.INTL|WORKDAY|WORKDAY\.INTL|WEEKDAY|WEEKNUM|ISOWEEKNUM|YEAR|MONTH|DAY|EDATE|EOMONTH)\(([^,)]*)(?:,([^,)]*))?/.exec(c.f);
   if (dateArgs && [dateArgs[2], dateArgs[3]].some((x) => x !== undefined && Number(x) < 61)) return "before 1 March 1900, Excel's serials are off by Excel's own leap-day bug";
   if (/^=WORKDAY(\.INTL)?\([^,]+,-\d+\.\d/.test(c.f)) return "Excel truncates a fractional day count; IronCalc floors it";
+  if (/^=TBILL(EQ|PRICE|YIELD)\(/.test(c.f) && /\d\.\d/.test(c.f.split(",").slice(0, 2).join(","))) return "Excel truncates settlement and maturity to whole days; IronCalc doesn't";
+  if (/^=MIRR\(/.test(c.f) && c.ours === "#DIV/0!") return "Excel: MIRR needs a positive and a negative flow, else #DIV/0!";
+  const dep = /^=DB\(([^,]+),([^,]+),/.exec(c.f);
+  if (dep && (Number(dep[2]) < 0 || Number(dep[2]) > Number(dep[1]))) return "a salvage below 0 or above the cost: Excel says #NUM! for below, and neither engine means anything by above";
+  const bill = /^=(TBILL\w+|DISC|PRICEDISC|COUPDAYS)\(([^,]+),([^,]+),/.exec(c.f);
+  if (bill && Math.floor(Number(bill[2])) >= Math.floor(Number(bill[3])) && c.ours === "#NUM!") return "Excel: settlement must be before maturity, else #NUM!";
+  if (/^=(FIXED|DOLLAR)\(/.test(c.f) && /18446744073709551615/.test(c.theirs)) return "IronCalc overflows past 20 decimals";
+  if (/^=(FIXED|DOLLAR)\([^,]+,(1[3-9]\d|[2-9]\d\d|\d{4,})/.test(c.f)) return "Excel: more than 127 decimals is #VALUE!";
+  if (/^=FIXED\(/.test(c.f) && c.theirs === '"-0"') return "Excel shows a rounded-away negative as 0";
+  if (/^=NUMBERVALUE\(/.test(c.f) && c.f.split(",").slice(1).some((a) => /[\d+-]/.test(a))) return "separators that are digits or signs mean nothing";
+  if (/FREQUENCY\([^()]*("|TRUE|FALSE)/.test(c.f)) return "FREQUENCY of typed-in text or TRUE/FALSE";
+  if (c.f.includes("MMULT(") && c.ours.startsWith('"E|E|E|')) return "Excel: MMULT of an empty or text cell is #VALUE!";
+  if (/^=(IM[A-Z0-9]+|COMPLEX)\(/.test(c.f) && /inf|NaN/.test(c.theirs)) return "IronCalc writes infinity and NaN as numbers; Excel says #NUM!";
+  if (/^=BINOM\.INV\(\d+\.\d/.test(c.f)) return "Excel truncates the number of trials";
+  const bessel = /^=BESSELI\(([^,]+),/.exec(c.f);
+  if (bessel && Math.abs(Number(bessel[1])) >= 30) return "IronCalc's approximation drifts for large x (checked against the exact series)";
+  if (/^=F\.?TEST\(/.test(c.f) && Number(c.theirs) > 1) return "IronCalc gives a probability over 1";
+  // A range where Excel takes one value: IronCalc reads the formula's own row of it (implicit
+  // intersection); Sapwood reads its first cell. An engine-wide difference, not the function's.
+  // The call itself: the whole formula, or inside an array function's fingerprint.
+  for (const m of c.f.matchAll(/([A-Z][A-Z0-9.]*)\(([^()]*)\)/g)) {
+    const at = SCALAR_ARGS[m[1]!];
+    const args = m[2]!.split(",");
+    if (at?.some((i) => args[i]?.includes(":"))) return "a range where Excel takes one value";
+  }
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";
   return null;

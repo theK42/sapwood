@@ -15,7 +15,7 @@ const per = Number(process.argv[2] ?? 60);
 const only = process.argv.slice(3).map((s) => s.toUpperCase());
 const SHOW = Number(process.env.SHOW ?? 2);
 
-const results = runOracle({ per, pool: process.env.POOL === "num" || process.env.POOL === "date" ? process.env.POOL : "any", only, Model });
+const results = runOracle({ per, pool: (["num", "date", "complex", "fin"].includes(process.env.POOL ?? "") ? process.env.POOL : "any") as "any", only, Model });
 const verdict = { good: [] as string[], precision: [] as string[], lenient: [] as string[], bad: [] as string[] };
 for (const [fn, calls] of [...results].sort()) {
   const by = (k: Kind) => calls.filter((c) => c.kind === k && !(k === "wrong" || k === "strict" ? disputed(c) : false));

@@ -1,0 +1,323 @@
+// Excel's financial functions that formula.js gets wrong, or reads dates for in the machine's
+// time zone: depreciation (DB, DDB, SYD), cash flows (IRR, MIRR, FVSCHEDULE, XNPV, XIRR),
+// fractional prices (DOLLARDE), and securities on dates (DISC, PRICEDISC, TBILL*, COUPDAYS).
+// Dates are serial numbers, in UTC (time.ts). Each follows Excel's documentation. ACCRINT waits:
+// Excel sums its interest coupon period by coupon period, which isn't done here yet.
+
+import type { Expr } from "./bind.ts";
+import { numberList } from "./library.ts";
+import { dateSerial, serialMs } from "./time.ts";
+import { type FError, type Value, err, isArray, isErr, scalar, toBool, toNumber } from "./values.ts";
+
+type Ctx = { eval(e: Expr): Value };
+type Fn = (args: Expr[], ctx: Ctx) => Value;
+
+const NUM = err("#NUM!");
+const VALUE = err("#VALUE!");
+const result = (x: number): Value => (Number.isFinite(x) ? x : NUM);
+
+/** The arguments as numbers, between min and max of them; or the first error. */
+function nums(args: Expr[], ctx: Ctx, min: number, max: number): number[] | FError {
+  if (args.length < min || args.length > max) return VALUE;
+  const out: number[] = [];
+  for (const a of args) {
+    const v = scalar(ctx.eval(a));
+    const n = typeof v === "string" ? (dateSerial(v) ?? toNumber(v)) : toNumber(v);
+    if (isErr(n)) return n;
+    out.push(n);
+  }
+  return out;
+}
+
+const fn = (min: number, max: number, f: (xs: number[]) => Value): Fn => (args, ctx) => {
+  const xs = nums(args, ctx, min, max);
+  return isErr(xs) ? xs : f(xs);
+};
+
+/** Solve f(x) = 0 by Newton's method from a guess, as Excel's IRR and XIRR do (20 steps of 1e-10, then bisection). */
+function solve(f: (x: number) => number, df: (x: number) => number, guess: number): number | null {
+  let x = guess;
+  for (let i = 0; i < 100; i++) {
+    const y = f(x);
+    const d = df(x);
+    if (!Number.isFinite(y) || !Number.isFinite(d) || d === 0) break;
+    const next = x - y / d;
+    if (Math.abs(next - x) < 1e-12 * Math.max(1, Math.abs(x))) return next > -1 ? next : null;
+    x = next;
+    if (x <= -1) x = (x - y / d + -0.999999) / 2;
+  }
+  // Newton wandered off: bisect between just above -1 and somewhere f changes sign.
+  let lo = -0.999999999;
+  let hi = 1;
+  while (f(lo) * f(hi) > 0 && hi < 1e6) hi *= 2;
+  if (f(lo) * f(hi) > 0) return null;
+  for (let i = 0; i < 300; i++) {
+    const mid = (lo + hi) / 2;
+    if (f(lo) * f(mid) <= 0) hi = mid;
+    else lo = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+// ---------------------------------------------------------------- day counts for securities
+
+const DAY_MS = 86_400_000;
+function ymd(serial: number): [number, number, number] {
+  const t = new Date(serialMs(Math.floor(serial)));
+  return [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()];
+}
+const serialOf = (y: number, m: number, d: number): number => Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / DAY_MS);
+const daysIn = (y: number, m: number): number => new Date(Date.UTC(y, m, 0)).getUTCDate();
+const isLeap = (y: number): boolean => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+
+/** Days between two dates by a day-count basis (0 US 30/360, 1 actual, 2 actual, 3 actual, 4 European 30/360). */
+function daysBetween(a: number, b: number, basis: number): number {
+  if (basis === 0 || basis === 4) {
+    let [y1, m1, d1] = ymd(a);
+    let [y2, m2, d2] = ymd(b);
+    if (basis === 0) {
+      const lastFeb = (y: number, m: number, d: number) => m === 2 && d === daysIn(y, 2);
+      if (lastFeb(y1, m1, d1) && lastFeb(y2, m2, d2)) d2 = 30;
+      if (lastFeb(y1, m1, d1)) d1 = 30;
+      if (d2 === 31 && d1 >= 30) d2 = 30;
+      if (d1 === 31) d1 = 30;
+    } else {
+      if (d1 === 31) d1 = 30;
+      if (d2 === 31) d2 = 30;
+    }
+    return (y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1);
+  }
+  return Math.floor(b) - Math.floor(a);
+}
+
+/** Days in a year by basis, for a span starting at `a` (actual/actual: that year's). */
+function yearDays(a: number, b: number, basis: number): number {
+  if (basis === 1) {
+    const [y1] = ymd(a);
+    const [y2] = ymd(b);
+    if (y1 === y2) return isLeap(y1) ? 366 : 365;
+    let total = 0;
+    for (let y = y1; y <= y2; y++) total += isLeap(y) ? 366 : 365;
+    return total / (y2 - y1 + 1);
+  }
+  return basis === 3 ? 365 : 360;
+}
+
+const validBasis = (b: number): boolean => Number.isInteger(b) && b >= 0 && b <= 4;
+
+/** A coupon date `k` periods (of 12/frequency months) from maturity; month ends stay month ends, as Excel's do. */
+function couponDate(maturity: number, frequency: number, k: number): number {
+  const [y, m, d] = ymd(maturity);
+  const months = m - 1 - (k * 12) / frequency;
+  const ty = y + Math.floor(months / 12);
+  const tm = (((months % 12) + 12) % 12) + 1;
+  const end = d === daysIn(y, m);
+  return serialOf(ty, tm, end ? daysIn(ty, tm) : Math.min(d, daysIn(ty, tm)));
+}
+
+/** The coupon dates around settlement: the one before (or on) it, and the one after. */
+function coupons(settlement: number, maturity: number, frequency: number): [number, number] {
+  let k = 0;
+  while (couponDate(maturity, frequency, k + 1) > settlement) k++;
+  return [couponDate(maturity, frequency, k + 1), couponDate(maturity, frequency, k)];
+}
+
+// ---------------------------------------------------------------- the functions
+
+/** The values of a cash-flow list: numbers only from ranges. */
+function flows(e: Expr, ctx: Ctx): number[] | FError {
+  return numberList(e, ctx.eval(e));
+}
+
+export const FINANCE: Record<string, Fn> = {
+  DB: fn(4, 5, ([cost, salvage, life, period, month = 12]) => {
+    month = Math.trunc(month);
+    if (cost! < 0 || salvage! < 0 || life! <= 0 || period! <= 0 || month < 1 || month > 12) return NUM;
+    if (period! > life! + (month < 12 ? 1 : 0)) return NUM;
+    if (cost === 0) return 0;
+    const rate = Math.round((1 - (salvage! / cost!) ** (1 / life!)) * 1000) / 1000;
+    let total = 0;
+    let dep = 0;
+    const last = Math.max(1, Math.trunc(period!)); // a part period is truncated, and under 1 is the first, as IronCalc has it
+    for (let p = 1; p <= last; p++) {
+      if (p === 1) dep = (cost! * rate * month) / 12;
+      else if (month < 12 && p === Math.trunc(life!) + 1) dep = ((cost! - total) * rate * (12 - month)) / 12;
+      else dep = (cost! - total) * rate;
+      total += dep;
+    }
+    return result(dep);
+  }),
+  DDB: fn(4, 5, ([cost, salvage, life, period, factor = 2]) => {
+    if (cost! < 0 || salvage! < 0 || life! <= 0 || period! <= 0 || period! > life! || factor <= 0) return NUM;
+    let rate = factor / life!;
+    const per = Math.max(1, period!); // a period under 1 is the first, as IronCalc has it
+    let old: number;
+    if (rate >= 1) {
+      rate = 1;
+      old = per === 1 ? cost! : 0;
+    } else old = cost! * (1 - rate) ** (per - 1);
+    const now = cost! * (1 - rate) ** per;
+    const dep = now < salvage! ? old - salvage! : old - now;
+    return result(Math.max(0, dep));
+  }),
+  SYD: fn(4, 4, ([cost, salvage, life, per]) => {
+    if (life! <= 0 || per! <= 0 || per! > life!) return NUM;
+    return result(((cost! - salvage!) * (life! - per! + 1) * 2) / (life! * (life! + 1)));
+  }),
+  IRR: (args, ctx) => {
+    if (args.length < 1 || args.length > 2) return VALUE;
+    const vs = flows(args[0]!, ctx);
+    if (isErr(vs)) return vs;
+    const g = args[1] ? toNumber(ctx.eval(args[1])) : 0.1;
+    if (isErr(g)) return g;
+    if (!vs.some((v) => v > 0) || !vs.some((v) => v < 0)) return NUM;
+    const f = (r: number) => vs.reduce((s, v, i) => s + v / (1 + r) ** i, 0);
+    const df = (r: number) => vs.reduce((s, v, i) => s - (i * v) / (1 + r) ** (i + 1), 0);
+    const r = solve(f, df, g);
+    return r === null ? NUM : r;
+  },
+  /** RATE(nper, pmt, pv, [fv], [type], [guess]): the rate per period, solved as IRR is. */
+  RATE: fn(3, 6, ([n, pmt, pv, fv = 0, type = 0, guess = 0.1]) => {
+    if (n === 0) return NUM;
+    const t = type !== 0 ? 1 : 0;
+    const f = (r: number) => {
+      if (Math.abs(r) < 1e-12) return pv! + pmt! * n! + fv;
+      const g = (1 + r) ** n!;
+      return pv! * g + (pmt! * (1 + r * t) * (g - 1)) / r + fv;
+    };
+    const df = (r: number) => {
+      const h = 1e-7 * Math.max(1, Math.abs(r));
+      return (f(r + h) - f(r - h)) / (2 * h);
+    };
+    const r = solve(f, df, guess);
+    return r === null || Math.abs(f(r)) > 1e-6 * Math.max(1, Math.abs(pv!), Math.abs(fv), Math.abs(pmt! * n!)) ? NUM : r;
+  }),
+  MIRR: (args, ctx) => {
+    if (args.length !== 3) return VALUE;
+    const vs = flows(args[0]!, ctx);
+    const fr = toNumber(ctx.eval(args[1]!));
+    const rr = toNumber(ctx.eval(args[2]!));
+    if (isErr(vs)) return vs;
+    if (isErr(fr)) return fr;
+    if (isErr(rr)) return rr;
+    const n = vs.length;
+    let pos = 0;
+    let neg = 0;
+    vs.forEach((v, i) => {
+      if (v > 0) pos += v * (1 + rr) ** (n - 1 - i);
+      else neg += v / (1 + fr) ** i;
+    });
+    if (pos === 0 || neg === 0 || n < 2) return err("#DIV/0!");
+    return result((-pos / neg) ** (1 / (n - 1)) - 1);
+  },
+  FVSCHEDULE: (args, ctx) => {
+    if (args.length !== 2) return VALUE;
+    const p = toNumber(ctx.eval(args[0]!));
+    if (isErr(p)) return p;
+    const v = ctx.eval(args[1]!);
+    let total = p;
+    for (const x of isArray(v) ? v.rows.flat() : [scalar(v)]) {
+      if (x === null) continue; // a blank is a rate of 0
+      const r = toNumber(x);
+      if (isErr(r)) return r;
+      total *= 1 + r;
+    }
+    return result(total);
+  },
+  DOLLARDE: fn(2, 2, ([x, fraction]) => {
+    const f = Math.trunc(fraction!);
+    if (f < 0) return NUM;
+    if (f === 0) return err("#DIV/0!");
+    const whole = Math.trunc(x!);
+    return result(whole + ((x! - whole) * 10 ** Math.ceil(Math.log10(f))) / f);
+  }),
+  XNPV: (args, ctx) => {
+    if (args.length !== 3) return VALUE;
+    const rate = toNumber(ctx.eval(args[0]!));
+    if (isErr(rate)) return rate;
+    const vs = cells(ctx.eval(args[1]!));
+    const ds = cells(ctx.eval(args[2]!));
+    if (isErr(vs)) return vs;
+    if (isErr(ds)) return ds;
+    if (vs.length !== ds.length || vs.length === 0) return NUM;
+    if (rate <= -1) return NUM;
+    const d0 = Math.floor(ds[0]!);
+    if (ds.some((d) => Math.floor(d) < d0)) return NUM;
+    return result(vs.reduce((s, v, i) => s + v / (1 + rate) ** ((Math.floor(ds[i]!) - d0) / 365), 0));
+  },
+  XIRR: (args, ctx) => {
+    if (args.length < 2 || args.length > 3) return VALUE;
+    const vs = cells(ctx.eval(args[0]!));
+    const ds = cells(ctx.eval(args[1]!));
+    if (isErr(vs)) return vs;
+    if (isErr(ds)) return ds;
+    const g = args[2] ? toNumber(ctx.eval(args[2])) : 0.1;
+    if (isErr(g)) return g;
+    if (vs.length !== ds.length || !vs.some((v) => v > 0) || !vs.some((v) => v < 0)) return NUM;
+    const d0 = Math.floor(ds[0]!);
+    if (ds.some((d) => Math.floor(d) < d0)) return NUM;
+    const t = ds.map((d) => (Math.floor(d) - d0) / 365);
+    const f = (r: number) => vs.reduce((s, v, i) => s + v / (1 + r) ** t[i]!, 0);
+    const df = (r: number) => vs.reduce((s, v, i) => s - (t[i]! * v) / (1 + r) ** (t[i]! + 1), 0);
+    const r = solve(f, df, g);
+    return r === null ? NUM : r;
+  },
+
+  // Securities. Settlement and maturity are dates, truncated to whole days.
+  DISC: fn(4, 5, ([s, m, pr, redemption, basis = 0]) => {
+    const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
+    if (pr! <= 0 || redemption! <= 0 || st >= mt || !validBasis(b)) return NUM;
+    return result(((redemption! - pr!) / redemption!) * (yearDays(st, mt, b) / daysBetween(st, mt, b)));
+  }),
+  PRICEDISC: fn(4, 5, ([s, m, discount, redemption, basis = 0]) => {
+    const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
+    if (discount! <= 0 || redemption! <= 0 || st >= mt || !validBasis(b)) return NUM;
+    return result(redemption! - discount! * redemption! * (daysBetween(st, mt, b) / yearDays(st, mt, b)));
+  }),
+  TBILLPRICE: fn(3, 3, ([s, m, discount]) => {
+    const dsm = Math.floor(m!) - Math.floor(s!);
+    if (discount! <= 0 || dsm <= 0 || dsm > 365) return NUM;
+    const p = 100 * (1 - (discount! * dsm) / 360);
+    return p <= 0 ? NUM : p;
+  }),
+  TBILLYIELD: fn(3, 3, ([s, m, pr]) => {
+    const dsm = Math.floor(m!) - Math.floor(s!);
+    if (pr! <= 0 || dsm <= 0 || dsm > 365) return NUM;
+    return result(((100 - pr!) / pr!) * (360 / dsm));
+  }),
+  TBILLEQ: fn(3, 3, ([s, m, discount]) => {
+    const dsm = Math.floor(m!) - Math.floor(s!);
+    if (discount! <= 0 || dsm <= 0 || dsm > 365) return NUM;
+    if (dsm <= 182) return result((365 * discount!) / (360 - discount! * dsm));
+    // Over half a year: the bond-equivalent yield, from the quadratic Excel documents.
+    const price = 100 * (1 - (discount! * dsm) / 360);
+    const a = dsm / 365 / 2 - 0.25;
+    const b = dsm / 365;
+    const c = (price - 100) / price;
+    return result((-b + Math.sqrt(b * b - 4 * a * c)) / (2 * a));
+  }),
+  COUPDAYS: fn(3, 4, ([s, m, frequency, basis = 0]) => {
+    const [st, mt, f, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(frequency!), Math.trunc(basis)];
+    if (st >= mt || ![1, 2, 4].includes(f) || !validBasis(b)) return NUM;
+    if (b === 1) {
+      const [prev, next] = coupons(st, mt, f);
+      return next - prev;
+    }
+    return (b === 3 ? 365 : 360) / f;
+  }),
+
+};
+
+/** The cells of a list argument as numbers (XNPV and XIRR take ranges of numbers and dates). */
+function cells(v: Value): number[] | FError {
+  const xs = isArray(v) ? v.rows.flat() : [scalar(v)];
+  const out: number[] = [];
+  for (const x of xs) {
+    if (isErr(x)) return x;
+    if (x === null) return VALUE;
+    const n = typeof x === "string" ? (dateSerial(x) ?? toNumber(x)) : toNumber(x);
+    if (isErr(n)) return n;
+    out.push(n);
+  }
+  return out;
+}

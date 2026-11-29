@@ -5,7 +5,10 @@
 
 import { Model } from "@ironcalc/nodejs";
 import { describe, expect, it } from "vitest";
+import { ARRAYS } from "./arrays.ts";
+import { COMPLEX } from "./complex.ts";
 import { DATES } from "./dates.ts";
+import { FINANCE } from "./finance.ts";
 import { disputed, runOracle } from "./oracle.ts";
 
 describe("functions against IronCalc", () => {
@@ -15,10 +18,15 @@ describe("functions against IronCalc", () => {
       for (const c of calls) if ((c.kind === "wrong" || c.kind === "strict") && !disputed(c)) bad.push(`${c.f}: ours ${c.ours}, IronCalc ${c.theirs}`);
     expect(bad).toEqual([]);
   }, 60_000);
-  it("give the same answers for dates", () => {
-    const bad: string[] = [];
-    for (const calls of runOracle({ per: 60, pool: "date", Model, only: Object.keys(DATES) }).values())
-      for (const c of calls) if ((c.kind === "wrong" || c.kind === "strict") && !disputed(c)) bad.push(`${c.f}: ours ${c.ours}, IronCalc ${c.theirs}`);
-    expect(bad).toEqual([]);
-  }, 60_000);
+  /** Calls in a pool that give a wrong answer, or an error where IronCalc has a value. */
+  const bad = (pool: "date" | "complex" | "fin" | "any", only: string[]): string[] => {
+    const out: string[] = [];
+    for (const calls of runOracle({ per: 60, pool, Model, only }).values())
+      for (const c of calls) if ((c.kind === "wrong" || c.kind === "strict") && !disputed(c)) out.push(`${c.f}: ours ${c.ours}, IronCalc ${c.theirs}`);
+    return out;
+  };
+  it("give the same answers for dates", () => expect(bad("date", Object.keys(DATES))).toEqual([]), 60_000);
+  it("give the same answers for complex numbers", () => expect(bad("complex", Object.keys(COMPLEX))).toEqual([]), 60_000);
+  it("give the same answers for money", () => expect(bad("fin", Object.keys(FINANCE))).toEqual([]), 60_000);
+  it("give the same answers for arrays and text, with ranges", () => expect(bad("any", Object.keys(ARRAYS))).toEqual([]), 60_000);
 });

@@ -1,12 +1,15 @@
 # Formula functions
 
-Sapwood's formulas offer 348 of Excel's functions, plus its own (`ENTITY`, `ENTITIES`, `REFS`). Names are Excel's, including the dotted ones (`STDEV.S`, `T.DIST.2T`) and the older ones they replaced (`STDEV`, `TINV`). Case doesn't matter.
+Sapwood's formulas offer 412 of Excel's functions, plus its own (`ENTITY`, `ENTITIES`, `REFS`). Names are Excel's, including the dotted ones (`STDEV.S`, `T.DIST.2T`) and the older ones they replaced (`STDEV`, `TINV`). Case doesn't matter.
 
 ## Where they come from
 
-- **Our own** ([functions.ts](../packages/core/src/formula/functions.ts)): the aggregates, logic, text, lookups, and anything that needs references or evaluates lazily (`IF`, `CHOOSE`, `SWITCH`, `IFERROR`).
+- **Our own** ([functions.ts](../packages/core/src/formula/functions.ts)): the aggregates, logic, text, lookups (`COUNTIF`, `SUMIF`, `AVERAGEIF`, `INDEX`, `LOOKUP`, `SUBTOTAL`), and anything that needs references or evaluates lazily (`IF`, `CHOOSE`, `SWITCH`, `IFERROR`).
 - **Dates and times** ([dates.ts](../packages/core/src/formula/dates.ts)): `DATE`, `DATEVALUE`, `TIME`, `TIMEVALUE`, `YEAR`…`SECOND`, `WEEKDAY`, `WEEKNUM`, `ISOWEEKNUM`, `EDATE`, `EOMONTH`, `DAYS`, `DAYS360`, `DATEDIF`, `YEARFRAC`, `NETWORKDAYS(.INTL)` and `WORKDAY(.INTL)`. They're written on UTC serial numbers, because formula.js's use the machine's time zone. Dates and durations in formulas, including duration literals like `=cooldown > 30s`, are described in DESIGN §5.3.
-- **Statistics written on jStat** ([stats.ts](../packages/core/src/formula/stats.ts)): the t, χ², F, Poisson and negative binomial distributions, percentiles and quartiles, `TRIMMEAN`, `MODE.SNGL` and `ERF`. formula.js got these wrong for some valid inputs.
+- **Statistics written on jStat** ([stats.ts](../packages/core/src/formula/stats.ts)): the t, χ², F, Poisson, negative binomial, hypergeometric and beta distributions, percentiles and quartiles, `TRIMMEAN`, `MODE.SNGL`, `ERF`, `CHISQ.TEST`, `F.TEST`, `Z.TEST`, `BESSELI`, `COMBINA`, `MULTINOMIAL`, `SERIESSUM` and `BINOM.DIST.RANGE`. formula.js got these wrong for some valid inputs.
+- **Complex numbers** ([complex.ts](../packages/core/src/formula/complex.ts)): `COMPLEX` and every `IM*` function, written in Excel's form (`"3-4i"`, `"1-i"`, `"2.5j"`), to 15 digits.
+- **Money** ([finance.ts](../packages/core/src/formula/finance.ts)): `RATE`, `IRR`, `MIRR`, `XNPV`, `XIRR`, `FVSCHEDULE`, `DB`, `DDB`, `SYD`, `DOLLARDE`, and the securities on dates (`DISC`, `PRICEDISC`, `TBILLEQ`, `TBILLPRICE`, `TBILLYIELD`, `COUPDAYS`), on UTC serial numbers.
+- **Arrays and some text** ([arrays.ts](../packages/core/src/formula/arrays.ts)): `MMULT`, `FREQUENCY`, `LINEST` and `LOGEST` (with their statistics), `CHOOSECOLS`, `CHOOSEROWS`, `UNIQUE`, `DOLLAR`, `FIXED`, `NUMBERVALUE` and `ERROR.TYPE`.
 - **The rest, from [formula.js](https://github.com/formulajs/formulajs)** (MIT), through an adapter ([library.ts](../packages/core/src/formula/library.ts)). formula.js is close to Excel but not exact, so the adapter applies Excel's rules on the way in:
   - **Argument counts:** from IronCalc's table, in [library-arity.ts](../packages/core/src/formula/library-arity.ts). formula.js doesn't check them, so `REPT()` would give `""` rather than an error.
   - **Lists of numbers:** from a range, blanks, text and TRUE/FALSE are skipped; typed into the arguments, they're converted. formula.js counted them as 0.
@@ -14,19 +17,12 @@ Sapwood's formulas offer 348 of Excel's functions, plus its own (`ENTITY`, `ENTI
   - **Array arguments:** a single value is a 1×1 array.
   - **Whole-number arguments:** truncated (`COMBIN(4, 1.5)` is `COMBIN(4, 1)`).
   - **TRUE/FALSE arguments:** any number counts, 0 being FALSE (a distribution's `cumulative`, a payment's `type`).
+  - **Blanks and numeric text:** a blank cell is 0 where a number goes, and `"1.5"` is 1.5.
 
 ## Not offered
 
-- **Financial functions that take dates** (`XNPV`, `XIRR`, `ACCRINT`, `COUPDAYS`, `DISC`, `PRICEDISC`, `TBILLEQ`, `TBILLPRICE`, `TBILLYIELD`). formula.js reads dates in the machine's time zone, so these wait until they're checked like the rest.
+- **`ACCRINT`.** Excel sums accrued interest coupon period by coupon period, which isn't written yet (`NOT_YET` in library.ts).
 - **Volatile functions** (`NOW`, `TODAY`, `RAND`, `RANDBETWEEN`). An export must be the same every time.
-- **Held back until fixed.** formula.js gives wrong answers for valid input in these (`NOT_YET` in library.ts):
-  - **Complex numbers:** `IM*`, `COMPLEX`.
-  - **Depreciation and cash flows:** `DB`, `DDB`, `SYD`, `IRR`, `MIRR`, `FVSCHEDULE`.
-  - **Number formatting:** `DOLLAR`, `DOLLARDE`, `FIXED`, `NUMBERVALUE`.
-  - **Combinatorics and series:** `COMBINA`, `MULTINOMIAL`, `SERIESSUM`, `BINOM.DIST.RANGE`.
-  - **Distributions and tests:** `BETADIST`, `HYPGEOM.DIST`, `HYPGEOMDIST`, `BESSELI`, `F.TEST`, `FTEST`, `Z.TEST`, `ZTEST`.
-  - **Array results:** `MMULT`, `FREQUENCY`, `LINEST`, `LOGEST`, `CHOOSECOLS`, `CHOOSEROWS`.
-- **Wrong in formula.js, not yet rewritten:** `UNIQUE` returns its input unchanged. `ERROR.TYPE` can't tell some of our errors apart.
 - **Sheets-only functions** that reach outside the sheet (`QUERY`, `IMPORTXML`, `GOOGLEFINANCE`), and Excel's `INDIRECT` and `OFFSET`.
 
 ## Known gaps
@@ -34,7 +30,9 @@ Sapwood's formulas offer 348 of Excel's functions, plus its own (`ENTITY`, `ENTI
 - **Array results** show their top-left value: a cell holds one value until spilling is built. They still work inside other functions (`SUM(SORT(...))`, `INDEX(TRANSPOSE(...), 2)`).
 - **Omitted arguments** (`PV(r, n, p, , 0)`) don't parse yet.
 - **Too lenient:** about 80 functions, mostly distributions, return a number for some inputs that Excel rejects with `#NUM!`.
-- **Precision:** the Bessel, gamma, t and F functions agree with Excel to about 8 significant digits, not 15.
+- **Precision:** `BESSELJ`, `BESSELK`, `BESSELY`, `GAMMA`, and the t and F functions agree with Excel to about 8 significant digits, not 15.
+- **A range where one value goes** (`ISNUMBER(A1:A6)`, `COUNTIF(range, A1:A6)`) reads the range's first cell. Excel reads the cell in the formula's own row (implicit intersection).
+- **The database functions** (`DSUM`, `DMIN`, ...) don't follow Excel for criteria ranges that aren't laid out as a header row with conditions under it.
 
 ## How they're checked
 
@@ -42,6 +40,7 @@ Sapwood's formulas offer 348 of Excel's functions, plus its own (`ENTITY`, `ENTI
 
 - **[oracle.ts](../packages/core/src/formula/oracle.ts)** runs the same seeded random calls through both engines, over a sheet that mixes numbers, blanks, text and TRUE/FALSE.
 - **[library.oracle.test.ts](../packages/core/src/formula/library.oracle.test.ts)** fails if any function gives a wrong answer for numbers, or an error where IronCalc has a value.
+- **Pools:** numbers only; dates; complex numbers; money (rates, prices, cash flows and their dates); and anything (ranges with blanks, text and TRUE/FALSE). Functions that make arrays are compared by a fingerprint: three of their cells and their shape.
 - **IronCalc isn't always right.** Where it departs from Excel's documentation, the case is listed with its reason in `disputed()`. For example, it ignores TRUE and `"10"` typed into `STDEV.S`, which Excel counts.
 - **[library.test.ts](../packages/core/src/formula/library.test.ts)** has hand-checked cases, mostly the examples in Excel's documentation.
 
@@ -50,10 +49,11 @@ To see how a function compares:
 ```
 node packages/core/bench/library.oracle.ts 200 NORM.DIST STDEV.S
 POOL=num SHOW=5 node packages/core/bench/library.oracle.ts 400
+POOL=fin node packages/core/bench/library.oracle.ts 300 XIRR DDB
 ```
 
 To make a held-back function available: fix it in library.ts (or write it in stats.ts), take it off `NOT_YET`, and run the oracle until it's clean. After a formula.js or IronCalc update, regenerate the argument counts with `node packages/core/bench/library.arity.ts`.
 
 ## The full list
 
-ABS, ACOS, ACOSH, ACOT, ACOTH, AGGREGATE, AND, ARABIC, ASIN, ASINH, ATAN, ATAN2, ATANH, AVEDEV, AVERAGE, AVERAGEA, AVERAGEIF, AVERAGEIFS, BASE, BESSELJ, BESSELK, BESSELY, BETA.DIST, BETA.INV, BETAINV, BIN2DEC, BIN2HEX, BIN2OCT, BINOM.DIST, BINOM.INV, BINOMDIST, BITAND, BITLSHIFT, BITOR, BITRSHIFT, BITXOR, CEILING, CEILING.MATH, CEILING.PRECISE, CHAR, CHIDIST, CHIINV, CHISQ.DIST, CHISQ.DIST.RT, CHISQ.INV, CHISQ.INV.RT, CHISQ.TEST, CHITEST, CHOOSE, CLEAN, CODE, COLUMN, COLUMNS, COMBIN, CONCAT, CONCATENATE, CONFIDENCE, CONFIDENCE.NORM, CONFIDENCE.T, CONVERT, CORREL, COS, COSH, COT, COTH, COUNT, COUNTA, COUNTBLANK, COUNTIF, COUNTIFS, COVAR, COVARIANCE.P, COVARIANCE.S, CRITBINOM, CSC, CSCH, CUMIPMT, CUMPRINC, DATE, DATEDIF, DATEVALUE, DAVERAGE, DAY, DAYS, DAYS360, DCOUNT, DCOUNTA, DEC2BIN, DEC2HEX, DEC2OCT, DECIMAL, DEGREES, DELTA, DEVSQ, DGET, DMAX, DMIN, DOLLARFR, DPRODUCT, DROP, DSTDEV, DSTDEVP, DSUM, DVAR, DVARP, EDATE, EFFECT, EOMONTH, ERF, ERF.PRECISE, ERFC, EVEN, EXACT, EXP, EXPAND, EXPON.DIST, EXPONDIST, F.DIST, F.DIST.RT, F.INV, F.INV.RT, FACT, FACTDOUBLE, FALSE, FDIST, FIND, FINV, FISHER, FISHERINV, FLOOR, FLOOR.MATH, FLOOR.PRECISE, FORECAST, FV, GAMMA, GAMMA.DIST, GAMMA.INV, GAMMADIST, GAMMAINV, GAMMALN, GAMMALN.PRECISE, GAUSS, GCD, GEOMEAN, GESTEP, GROWTH, HARMEAN, HEX2BIN, HEX2DEC, HEX2OCT, HLOOKUP, HOUR, HSTACK, IF, IFERROR, IFNA, IFS, INDEX, INT, INTERCEPT, IPMT, ISBLANK, ISERR, ISERROR, ISEVEN, ISLOGICAL, ISNA, ISNONTEXT, ISNUMBER, ISO.CEILING, ISODD, ISOWEEKNUM, ISPMT, ISTEXT, KURT, LARGE, LCM, LEFT, LEN, LN, LOG, LOG10, LOGINV, LOGNORM.DIST, LOGNORM.INV, LOGNORMDIST, LOOKUP, LOWER, MATCH, MAX, MAXA, MAXIFS, MEDIAN, MID, MIN, MINA, MINIFS, MINUTE, MOD, MODE, MODE.MULT, MODE.SNGL, MONTH, MROUND, MUNIT, N, NA, NEGBINOM.DIST, NEGBINOMDIST, NETWORKDAYS, NETWORKDAYS.INTL, NOMINAL, NORM.DIST, NORM.INV, NORM.S.DIST, NORM.S.INV, NORMDIST, NORMINV, NORMSDIST, NORMSINV, NOT, NPER, NPV, OCT2BIN, OCT2DEC, OCT2HEX, ODD, OR, PDURATION, PEARSON, PERCENTILE, PERCENTILE.EXC, PERCENTILE.INC, PERCENTRANK.EXC, PERCENTRANK.INC, PERMUT, PERMUTATIONA, PHI, PI, PMT, POISSON, POISSON.DIST, POWER, PPMT, PROB, PRODUCT, PROPER, PV, QUARTILE, QUARTILE.EXC, QUARTILE.INC, QUOTIENT, RADIANS, RANK, RANK.AVG, RANK.EQ, RATE, REPLACE, REPT, RIGHT, ROMAN, ROUND, ROUNDDOWN, ROUNDUP, ROW, ROWS, RRI, RSQ, SEARCH, SEC, SECH, SECOND, SIGN, SIN, SINH, SKEW, SKEW.P, SLN, SLOPE, SMALL, SORT, SQRT, SQRTPI, STANDARDIZE, STDEV, STDEV.P, STDEV.S, STDEVA, STDEVP, STDEVPA, STEYX, SUBSTITUTE, SUBTOTAL, SUM, SUMIF, SUMIFS, SUMPRODUCT, SUMSQ, SUMX2MY2, SUMX2PY2, SUMXMY2, SWITCH, T, T.DIST, T.DIST.2T, T.DIST.RT, T.INV, T.INV.2T, T.TEST, TAKE, TAN, TANH, TDIST, TEXT, TEXTJOIN, TIME, TIMEVALUE, TINV, TRANSPOSE, TREND, TRIM, TRIMMEAN, TRUE, TRUNC, TTEST, TYPE, UNICHAR, UNICODE, UPPER, VALUE, VAR, VAR.P, VAR.S, VARA, VARP, VARPA, VLOOKUP, VSTACK, WEEKDAY, WEEKNUM, WEIBULL, WEIBULL.DIST, WORKDAY, WORKDAY.INTL, XLOOKUP, XOR, YEAR, YEARFRAC
+ABS, ACOS, ACOSH, ACOT, ACOTH, AGGREGATE, AND, ARABIC, ASIN, ASINH, ATAN, ATAN2, ATANH, AVEDEV, AVERAGE, AVERAGEA, AVERAGEIF, AVERAGEIFS, BASE, BESSELI, BESSELJ, BESSELK, BESSELY, BETA.DIST, BETA.INV, BETADIST, BETAINV, BIN2DEC, BIN2HEX, BIN2OCT, BINOM.DIST, BINOM.DIST.RANGE, BINOM.INV, BINOMDIST, BITAND, BITLSHIFT, BITOR, BITRSHIFT, BITXOR, CEILING, CEILING.MATH, CEILING.PRECISE, CHAR, CHIDIST, CHIINV, CHISQ.DIST, CHISQ.DIST.RT, CHISQ.INV, CHISQ.INV.RT, CHISQ.TEST, CHITEST, CHOOSE, CHOOSECOLS, CHOOSEROWS, CLEAN, CODE, COLUMN, COLUMNS, COMBIN, COMBINA, COMPLEX, CONCAT, CONCATENATE, CONFIDENCE, CONFIDENCE.NORM, CONFIDENCE.T, CONVERT, CORREL, COS, COSH, COT, COTH, COUNT, COUNTA, COUNTBLANK, COUNTIF, COUNTIFS, COUPDAYS, COVAR, COVARIANCE.P, COVARIANCE.S, CRITBINOM, CSC, CSCH, CUMIPMT, CUMPRINC, DATE, DATEDIF, DATEVALUE, DAVERAGE, DAY, DAYS, DAYS360, DB, DCOUNT, DCOUNTA, DDB, DEC2BIN, DEC2HEX, DEC2OCT, DECIMAL, DEGREES, DELTA, DEVSQ, DGET, DISC, DMAX, DMIN, DOLLAR, DOLLARDE, DOLLARFR, DPRODUCT, DROP, DSTDEV, DSTDEVP, DSUM, DVAR, DVARP, EDATE, EFFECT, EOMONTH, ERF, ERF.PRECISE, ERFC, ERROR.TYPE, EVEN, EXACT, EXP, EXPAND, EXPON.DIST, EXPONDIST, F.DIST, F.DIST.RT, F.INV, F.INV.RT, F.TEST, FACT, FACTDOUBLE, FALSE, FDIST, FIND, FINV, FISHER, FISHERINV, FIXED, FLOOR, FLOOR.MATH, FLOOR.PRECISE, FORECAST, FREQUENCY, FTEST, FV, FVSCHEDULE, GAMMA, GAMMA.DIST, GAMMA.INV, GAMMADIST, GAMMAINV, GAMMALN, GAMMALN.PRECISE, GAUSS, GCD, GEOMEAN, GESTEP, GROWTH, HARMEAN, HEX2BIN, HEX2DEC, HEX2OCT, HLOOKUP, HOUR, HSTACK, HYPGEOM.DIST, HYPGEOMDIST, IF, IFERROR, IFNA, IFS, IMABS, IMAGINARY, IMARGUMENT, IMCONJUGATE, IMCOS, IMCOSH, IMCOT, IMCSC, IMCSCH, IMDIV, IMEXP, IMLN, IMLOG10, IMLOG2, IMPOWER, IMPRODUCT, IMREAL, IMSEC, IMSECH, IMSIN, IMSINH, IMSQRT, IMSUB, IMSUM, IMTAN, INDEX, INT, INTERCEPT, IPMT, IRR, ISBLANK, ISERR, ISERROR, ISEVEN, ISLOGICAL, ISNA, ISNONTEXT, ISNUMBER, ISO.CEILING, ISODD, ISOWEEKNUM, ISPMT, ISTEXT, KURT, LARGE, LCM, LEFT, LEN, LINEST, LN, LOG, LOG10, LOGEST, LOGINV, LOGNORM.DIST, LOGNORM.INV, LOGNORMDIST, LOOKUP, LOWER, MATCH, MAX, MAXA, MAXIFS, MEDIAN, MID, MIN, MINA, MINIFS, MINUTE, MIRR, MMULT, MOD, MODE, MODE.MULT, MODE.SNGL, MONTH, MROUND, MULTINOMIAL, MUNIT, N, NA, NEGBINOM.DIST, NEGBINOMDIST, NETWORKDAYS, NETWORKDAYS.INTL, NOMINAL, NORM.DIST, NORM.INV, NORM.S.DIST, NORM.S.INV, NORMDIST, NORMINV, NORMSDIST, NORMSINV, NOT, NPER, NPV, NUMBERVALUE, OCT2BIN, OCT2DEC, OCT2HEX, ODD, OR, PDURATION, PEARSON, PERCENTILE, PERCENTILE.EXC, PERCENTILE.INC, PERCENTRANK.EXC, PERCENTRANK.INC, PERMUT, PERMUTATIONA, PHI, PI, PMT, POISSON, POISSON.DIST, POWER, PPMT, PRICEDISC, PROB, PRODUCT, PROPER, PV, QUARTILE, QUARTILE.EXC, QUARTILE.INC, QUOTIENT, RADIANS, RANK, RANK.AVG, RANK.EQ, RATE, REPLACE, REPT, RIGHT, ROMAN, ROUND, ROUNDDOWN, ROUNDUP, ROW, ROWS, RRI, RSQ, SEARCH, SEC, SECH, SECOND, SERIESSUM, SIGN, SIN, SINH, SKEW, SKEW.P, SLN, SLOPE, SMALL, SORT, SQRT, SQRTPI, STANDARDIZE, STDEV, STDEV.P, STDEV.S, STDEVA, STDEVP, STDEVPA, STEYX, SUBSTITUTE, SUBTOTAL, SUM, SUMIF, SUMIFS, SUMPRODUCT, SUMSQ, SUMX2MY2, SUMX2PY2, SUMXMY2, SWITCH, SYD, T, T.DIST, T.DIST.2T, T.DIST.RT, T.INV, T.INV.2T, T.TEST, TAKE, TAN, TANH, TBILLEQ, TBILLPRICE, TBILLYIELD, TDIST, TEXT, TEXTJOIN, TIME, TIMEVALUE, TINV, TRANSPOSE, TREND, TRIM, TRIMMEAN, TRUE, TRUNC, TTEST, TYPE, UNICHAR, UNICODE, UNIQUE, UPPER, VALUE, VAR, VAR.P, VAR.S, VARA, VARP, VARPA, VLOOKUP, VSTACK, WEEKDAY, WEEKNUM, WEIBULL, WEIBULL.DIST, WORKDAY, WORKDAY.INTL, XIRR, XLOOKUP, XNPV, XOR, YEAR, YEARFRAC, Z.TEST, ZTEST

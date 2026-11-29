@@ -49,35 +49,15 @@ const VOLATILE = new Set(["NOW", "TODAY", "RAND", "RANDBETWEEN"]);
 const NOT_TAKEN = new Set([
   "ROW", "COLUMN", "ROWS", "COLUMNS", "INDEX", "MATCH", "VLOOKUP", "IF", "IFS", "IFERROR", "IFNA", "AND", "OR", "NOT",
   "CHOOSE", "SWITCH", // lazy in Excel: an error in a branch not taken isn't the result
-  "ERROR", "ERROR.TYPE", // need the error itself, which formula.js can't tell apart from others it doesn't know
-  "UNIQUE", // returns its input unchanged
+  "ERROR", // a namespace in formula.js, not a function
 ]);
 
-/** The complex-number functions. */
-const IM = [
-  "IMABS", "IMAGINARY", "IMARGUMENT", "IMCONJUGATE", "IMCOS", "IMCOSH", "IMCOT", "IMCSC", "IMCSCH", "IMDIV", "IMEXP",
-  "IMLN", "IMLOG10", "IMLOG2", "IMPRODUCT", "IMREAL", "IMSEC", "IMSECH", "IMSIN", "IMSINH", "IMSQRT", "IMSUB", "IMSUM", "IMTAN",
-];
 
 /**
- * Not offered yet: formula.js gives wrong answers for valid input (bench/library.oracle.ts
- * shows where), and fixing them is work still to do. Taking one off this list means fixing
- * it first, until the oracle test (library.oracle.test.ts) passes with it.
+ * Not offered: formula.js gives wrong answers for valid input, and nothing here replaces it yet.
+ * Taking one off this list means fixing it first, until the oracle test passes with it.
  */
-const NOT_YET = new Set([
-  // Complex numbers: formatting ("1-1i" for "1-i", 16 digits for 15) and some results.
-  ...IM, "COMPLEX", "IMPOWER",
-  // Depreciation and cash flows.
-  "DB", "DDB", "SYD", "IRR", "MIRR", "FVSCHEDULE", "DOLLARDE", "DOLLAR", "FIXED",
-  // Combinatorics and series that overflow or don't truncate.
-  "COMBINA", "MULTINOMIAL", "SERIESSUM", "BINOM.DIST.RANGE",
-  // Distributions and tests with wrong results.
-  "BETADIST", "HYPGEOM.DIST", "HYPGEOMDIST", "BESSELI", "F.TEST", "FTEST", "Z.TEST", "ZTEST",
-  // Arrays: results that need spilling to be useful, or that differ.
-  "MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS",
-  // Text: custom separators read wrongly.
-  "NUMBERVALUE",
-]);
+const NOT_YET = new Set<string>(["ACCRINT"]);
 
 /**
  * Arguments that are lists of numbers, as Excel reads them: from a range or array only the
@@ -106,6 +86,7 @@ NUMBER_LISTS.NPV = Array.from({ length: 254 }, (_, i) => i + 1); // NPV(rate, va
 const PAIRED: Record<string, [number, number]> = {};
 for (const n of ["CORREL", "PEARSON", "COVAR", "COVARIANCE.P", "COVARIANCEP", "COVARIANCE.S", "COVARIANCES", "RSQ", "SLOPE", "INTERCEPT", "STEYX"]) PAIRED[n] = [0, 1];
 PAIRED.FORECAST = [1, 2];
+for (const n of ["SUMXMY2", "SUMX2MY2", "SUMX2PY2"]) PAIRED[n] = [0, 1];
 PAIRED["FORECAST.LINEAR"] = [1, 2];
 
 /** Argument positions (0-based), or every argument. */
@@ -118,12 +99,10 @@ const TEXT_AT: Record<string, At> = {
   REPT: [0], EXACT: [0, 1], PROPER: [0], NUMBERVALUE: [0, 1, 2], TEXTJOIN: "all", TEXT: [1],
   HEX2BIN: [0], HEX2DEC: [0], HEX2OCT: [0], OCT2BIN: [0], OCT2DEC: [0], OCT2HEX: [0], BIN2DEC: [0], BIN2HEX: [0], BIN2OCT: [0], DECIMAL: [0],
 };
-for (const n of IM) TEXT_AT[n] = "all";
-TEXT_AT.IMPOWER = [0];
 /** Array arguments: a single value is a 1x1 array to Excel; formula.js wants rows. */
 const ARRAY_AT: Record<string, At> = {
   HSTACK: "all", VSTACK: "all", TRANSPOSE: [0], MMULT: [0, 1], SORT: [0], TAKE: [0], DROP: [0], EXPAND: [0],
-  CHOOSECOLS: [0], CHOOSEROWS: [0], SUMPRODUCT: "all", SUMX2MY2: [0, 1], SUMX2PY2: [0, 1], SUMXMY2: [0, 1],
+  CHOOSECOLS: [0], CHOOSEROWS: [0], SUMPRODUCT: "all",
   LOOKUP: [1, 2], FREQUENCY: [0, 1], TRIMMEAN: [0], MIRR: [0], IRR: [0], NPV: [], FVSCHEDULE: [1],
 };
 /** Whole-number arguments: Excel truncates (COMBIN(4, 1.5) is COMBIN(4, 1)); formula.js doesn't. */
@@ -171,9 +150,6 @@ const LEGACY: Record<string, { as: string; extra?: unknown[] }> = {
 /** How many arguments those last ones take: IronCalc's table (library-arity.ts) is of formula.js's functions. */
 const LEGACY_ARITY: Record<string, readonly [number, number]> = { STDEV: [1, 255], VAR: [1, 255], RANK: [2, 3], CONFIDENCE: [3, 3], WEIBULL: [4, 4] };
 
-/** Results that Excel gives as text (complex numbers), or as numbers (their parts). */
-const TEXT_RESULT = new Set([...IM, "COMPLEX", "IMPOWER"].filter((n) => !["IMABS", "IMAGINARY", "IMARGUMENT", "IMREAL"].includes(n)));
-const NUMBER_RESULT = new Set(["IMABS", "IMAGINARY", "IMARGUMENT", "IMREAL"]);
 const UPPER_RESULT = new Set(["DEC2HEX", "BIN2HEX", "OCT2HEX", "BASE"]);
 
 /** A value as formula.js takes it: ranges as rows of cells, errors as its own. */
@@ -295,27 +271,38 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
       if (xs.length === 0 && (name === "MAXA" || name === "MINA")) return 0;
       return wrap(() => f(xs));
     }
-    const call: unknown[] = vals.map(toFj);
+    // A blank cell is 0 to a function that wants a number, "" to one that wants text (TEXT_AT, below).
+    const call: unknown[] = vals.map((v) => (v === null ? 0 : toFj(v)));
     const text = TEXT_AT[name];
     const array = ARRAY_AT[name];
     const int = INT_AT[name];
     const bool = BOOL_AT[name];
     const type = TYPE_AT[name];
     for (let i = 0; i < vals.length; i++) {
-      const v = call[i];
+      const v = vals[i] === null ? null : call[i];
       if (has(text, i) && v === null) call[i] = "";
       if (has(text, i) && (typeof v === "number" || typeof v === "boolean")) call[i] = typeof v === "number" ? formatNumber(v) : v ? "TRUE" : "FALSE";
-      if (has(int, i) && typeof v === "number") call[i] = Math.trunc(v);
+      if (has(int, i) && (typeof v === "number" || (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)))))
+        call[i] = Math.trunc(Number(v)); // numeric text too: REPT("ab", "2.5")
       if (has(array, i) && !Array.isArray(call[i])) call[i] = [[call[i]]];
       if (has(bool, i) && typeof v === "number") call[i] = v !== 0;
       if (i === type && (typeof v === "number" || typeof v === "boolean")) call[i] = Number(v) !== 0 ? 1 : 0;
     }
+    if (/^(BIN|OCT|HEX)2/.test(name) && vals[0] === null) call[0] = "0"; // BIN2DEC(blank) is 0
+    // Numeric text where a number goes reads as the number, as in Excel: GAMMALN("1.5").
+    if (!KEEPS_TEXT.has(name))
+      for (let i = 0; i < vals.length; i++) {
+        const v = call[i];
+        if (!has(text, i) && typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) call[i] = Number(v);
+      }
     if (extra) call.push(...extra);
     if (lists) {
       const at = lists === true ? vals.map((_, i) => i) : lists;
       for (const i of at) {
         if (i >= vals.length) continue;
-        const ns = numberList(args[i]!, vals[i]!);
+        let ns = numberList(args[i]!, vals[i]!);
+        // NPV ignores typed-in text that isn't a number, as its documentation says; the rest refuse it.
+        if (name === "NPV" && isErr(ns) && typeof vals[i] === "string") ns = [];
         if (isErr(ns)) return ns;
         if (name === "SUMSQ" && vals.length === 1 && ns.length === 0) return 0;
         const xs = has(int, i) ? ns.map(Math.trunc) : ns;
@@ -341,8 +328,6 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
     }
     try {
       const r = fromFj(f(...call));
-      if (TEXT_RESULT.has(name) && typeof r === "number") return formatNumber(r);
-      if (NUMBER_RESULT.has(name) && typeof r === "string") return Number.isFinite(Number(r)) ? Number(r) : err("#NUM!");
       if (UPPER_RESULT.has(name) && typeof r === "string") return r.toUpperCase();
       return r;
     } catch {
@@ -365,6 +350,9 @@ function collect(): Map<string, Raw> {
   walk(F as unknown as Record<string, unknown>, "");
   return out;
 }
+
+/** Functions that look at text as text, so numeric text stays text for them. */
+const KEEPS_TEXT = new Set(["T", "N", "ISNONTEXT", "ISLOGICAL", "ISERR", "ISNA", "ISEVEN", "ISODD", "EXACT", "TEXTJOIN", "CONCATENATE"]);
 
 /** The library's functions, adapted: every one formula.js has that isn't left out above. */
 export function libraryFunctions(own: ReadonlySet<string>): Record<string, Fn> {
