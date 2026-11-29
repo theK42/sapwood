@@ -15,7 +15,7 @@ import * as F from "@formulajs/formulajs";
 import type { Expr } from "./bind.ts";
 import { LIBRARY_ARITY } from "./library-arity.ts";
 import type { ErrorCode } from "./parse.ts";
-import { type FError, type Scalar, type Value, err, formatNumber, isArray, isEntity, isErr, isLambda, scalar } from "./values.ts";
+import { FError, type Scalar, type Value, err, formatNumber, isArray, isEntity, isErr, isLambda, scalar, toNumber } from "./values.ts";
 
 type Ctx = { eval(e: Expr): Value };
 type Fn = (args: Expr[], ctx: Ctx) => Value;
@@ -114,11 +114,11 @@ const INT_AT: Record<string, At> = {
   "NEGBINOM.DIST": [0, 1], NEGBINOMDIST: [0, 1], "HYPGEOM.DIST": [0, 1, 2, 3], HYPGEOMDIST: [0, 1, 2, 3],
   "POISSON.DIST": [0], POISSON: [0], "CHISQ.DIST": [], SERIESSUM: [], SUBSTITUTE: [3], REPLACE: [1, 2],
   TAKE: [1, 2], DROP: [1, 2], EXPAND: [1, 2], CHOOSECOLS: "all", CHOOSEROWS: "all", "QUARTILE.INC": [1], "QUARTILE.EXC": [1], QUARTILE: [1],
-  SORT: [1, 2], BITAND: [0, 1], BITOR: [0, 1], BITXOR: [0, 1], BITLSHIFT: [0, 1], BITRSHIFT: [0, 1],
+  SORT: [1, 2], BITLSHIFT: [1], BITRSHIFT: [1],
   "T.DIST": [1], "T.DIST.2T": [1], "T.DIST.RT": [1], TDIST: [1, 2], "T.INV": [1], "T.INV.2T": [1], TINV: [1],
   "F.DIST": [1, 2], "F.DIST.RT": [1, 2], FDIST: [1, 2], "F.INV": [1, 2], "F.INV.RT": [1, 2], FINV: [1, 2],
   "CHISQ.INV": [1], "CHISQ.INV.RT": [1], CHIINV: [1], "CHISQ.DIST.RT": [1], CHIDIST: [1],
-  "CONFIDENCE.T": [2], "CONFIDENCE.NORM": [2], CONFIDENCE: [2], DB: [3, 4], DDB: [], SYD: [],
+  "CONFIDENCE.T": [2], "CONFIDENCE.NORM": [2], CONFIDENCE: [2], DB: [3, 4], DDB: [], SYD: [], "T.TEST": [2, 3], TTEST: [2, 3],
 };
 INT_AT.BESSELI = [1];
 INT_AT.BESSELJ = [1];
@@ -208,6 +208,100 @@ const RANGE_AT: Record<string, At> = {
 };
 for (const d of ["DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DSUM", "DVAR", "DVARP"]) RANGE_AT[d] = [0, 2];
 
+/**
+ * Inputs Excel rejects, as its documentation gives them, where formula.js computes something
+ * anyway: NORM.INV of a probability of 3, BETA.DIST outside [A, B], a negative BITAND. Each
+ * gets the converted arguments (numbers, or NaN for anything else, so a test on them passes)
+ * and the arguments as formula.js would get them, and is true for a rejected input.
+ */
+type Reject = (n: number[], call: unknown[]) => boolean | ErrorCode; // true, or the error to give
+const p01 = (p: number) => p <= 0 || p >= 1; // a probability strictly between 0 and 1
+const notWhole = (x: number) => !Number.isNaN(x) && (!Number.isInteger(x) || x < 0 || x >= 2 ** 48); // BIT*'s numbers
+const flat = (x: unknown): number[] => (Array.isArray(x) ? x.flat(Infinity).filter((v): v is number => typeof v === "number") : typeof x === "number" ? [x] : []);
+const all = (call: unknown[]) => call.flatMap(flat);
+const or = (n: number | undefined, d: number) => (n === undefined || Number.isNaN(n) ? d : n); // left out: the default
+const inRange = (xs: number[], x: number) => xs.length > 0 && (x < Math.min(...xs) || x > Math.max(...xs));
+const REJECT: Record<string, { bad: Reject; code?: ErrorCode }> = {};
+const reject = (names: string[], bad: Reject, code?: ErrorCode) => {
+  for (const n of names) REJECT[n] = code ? { bad, code } : { bad };
+};
+reject(["NORM.INV", "NORMINV", "LOGNORM.INV", "LOGINV"], ([p, , sd]) => p01(p!) || sd! <= 0);
+reject(["NORM.S.INV", "NORMSINV"], ([p]) => p01(p!));
+reject(["NORM.DIST", "NORMDIST", "STANDARDIZE"], ([, , sd]) => sd! <= 0);
+reject(["LOGNORM.DIST", "LOGNORMDIST"], ([x, , sd]) => x! <= 0 || sd! <= 0);
+reject(["EXPON.DIST", "EXPONDIST"], ([x, l]) => x! < 0 || l! <= 0);
+reject(["WEIBULL.DIST", "WEIBULL", "GAMMA.DIST", "GAMMADIST"], ([x, a, b]) => x! < 0 || a! <= 0 || b! <= 0);
+reject(["GAMMA.INV", "GAMMAINV"], ([p, a, b]) => p! < 0 || p! >= 1 || a! <= 0 || b! <= 0);
+reject(["CONFIDENCE.NORM", "CONFIDENCE", "CONFIDENCE.T"], ([alpha, sd, n]) => p01(alpha!) || sd! <= 0 || Math.trunc(n!) < 1);
+reject(["BINOM.DIST", "BINOMDIST"], ([s, n, p]) => Math.trunc(s!) < 0 || Math.trunc(s!) > Math.trunc(n!) || p! < 0 || p! > 1);
+reject(["BINOM.INV", "CRITBINOM"], ([n, p, alpha]) => Math.trunc(n!) < 0 || p! < 0 || p! > 1 || alpha! < 0 || alpha! > 1);
+reject(["BETA.DIST"], ([x, a, b, , lo, hi]) => a! <= 0 || b! <= 0 || x! < or(lo!, 0) || x! > or(hi!, 1) || or(lo!, 0) >= or(hi!, 1));
+reject(["BETADIST"], ([x, a, b, lo, hi]) => a! <= 0 || b! <= 0 || x! < or(lo!, 0) || x! > or(hi!, 1) || or(lo!, 0) >= or(hi!, 1));
+reject(["BETA.INV", "BETAINV"], ([p, a, b, lo, hi]) => p! <= 0 || p! > 1 || a! <= 0 || b! <= 0 || or(lo!, 0) >= or(hi!, 1));
+reject(["PERMUTATIONA"], ([n, k]) => Math.trunc(n!) < 0 || Math.trunc(k!) < 0);
+reject(["FACTDOUBLE"], ([n]) => n! < -1);
+reject(["GCD", "LCM"], (_, call) => all(call).some((x) => x < 0));
+reject(["HARMEAN", "GEOMEAN"], (_, call) => all(call).some((x) => x <= 0));
+reject(["BITAND", "BITOR", "BITXOR"], ([a, b]) => notWhole(a!) || notWhole(b!));
+reject(["BITLSHIFT", "BITRSHIFT"], ([a, s]) => notWhole(a!) || Math.abs(s!) > 53);
+reject(["CHAR"], ([n]) => Math.trunc(n!) < 1 || Math.trunc(n!) > 255, "#VALUE!");
+reject(["UNICHAR"], ([n]) => Math.trunc(n!) < 1 || Math.trunc(n!) > 0x10ffff, "#VALUE!");
+reject(["ROMAN"], ([n, form]) => n! < 0 || n! > 3999 || Math.trunc(form!) < 0 || Math.trunc(form!) > 4, "#VALUE!");
+reject(["REPT"], ([, n], [t]) => n! < 0 || String(t ?? "").length * Math.trunc(n!) > 32767, "#VALUE!"); // a cell holds 32,767 characters
+// Arrays as big as a million cells (as SEQUENCE and MAKEARRAY): MUNIT(45000) would be two billion.
+// Text that isn't a number where one goes (numeric text is a number by now): #VALUE!.
+REJECT.MUNIT = { bad: (n, [x]) => (typeof x === "string" ? "#VALUE!" : Math.trunc(n[0]!) ** 2 > 1e6) };
+reject(["FIND", "SEARCH"], (_, [, , start]) => typeof start === "string", "#VALUE!");
+reject(["EXPAND"], ([, r, c], [a]) => {
+  const h = Array.isArray(a) ? a.length : 1;
+  const w = Array.isArray(a) && Array.isArray(a[0]) ? (a[0] as unknown[]).length : 1;
+  // Excel: smaller than the array is #VALUE! (formula.js would loop forever on a negative count).
+  if (or(r, h) < h || or(c, w) < w) return "#VALUE!";
+  return or(r, h) * or(c, w) > 1e6;
+});
+reject(["REPLACE"], ([, start, n]) => Math.trunc(start!) < 1 || n! < 0, "#VALUE!");
+reject(["BASE"], ([n, radix, len]) => n! < 0 || n! >= 2 ** 53 || radix! < 2 || radix! > 36 || len! < 0 || len! > 255);
+reject(["DECIMAL"], ([, radix], [text]) => {
+  if (radix! < 2 || radix! > 36) return true;
+  const r = Math.trunc(radix!);
+  return typeof text === "string" && [...text.trim().toUpperCase()].some((c) => !(parseInt(c, 36) < r));
+});
+reject(["PPMT", "IPMT"], ([, per, nper]) => per! < 1 || per! > nper!);
+reject(["CUMIPMT", "CUMPRINC"], ([rate, nper, pv, start, end, type]) =>
+  rate! <= 0 || nper! <= 0 || pv! <= 0 || start! < 1 || end! < start! || end! > nper! || (type !== 0 && type !== 1 && !Number.isNaN(type!)));
+reject(["RRI"], ([n]) => n! <= 0);
+reject(["PROB"], (_, call) => {
+  const ps = flat(call[1]);
+  return ps.some((p) => p < 0 || p > 1) || Math.abs(ps.reduce((s, p) => s + p, 0) - 1) > 1e-9;
+});
+reject(["MODE.MULT"], (_, call) => {
+  const xs = all(call);
+  return new Set(xs).size === xs.length; // nothing comes twice
+}, "#N/A");
+reject(["PERCENTRANK.INC", "PERCENTRANK.EXC", "PERCENTRANK"], ([, x], call) => inRange(flat(call[0]), x!), "#N/A");
+reject(["BESSELJ", "BESSELI"], ([, n]) => n! < 0);
+reject(["GAMMALN", "GAMMALN.PRECISE"], ([x]) => x! <= 0);
+// The base conversions: places from 1 to 10.
+reject(["BIN2HEX", "BIN2OCT", "DEC2BIN", "DEC2HEX", "DEC2OCT", "HEX2BIN", "HEX2OCT", "OCT2BIN", "OCT2HEX"], ([, places]) => Math.trunc(places!) < 1 || places! > 10);
+reject(["T.TEST", "TTEST"], ([, , tails, type]) => (tails !== 1 && tails !== 2 && !Number.isNaN(tails!)) || (type !== 1 && type !== 2 && type !== 3 && !Number.isNaN(type!)));
+// A database function's field: a column number within the database, or a heading in its first row.
+reject(["DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DSUM", "DVAR", "DVARP"], ([, field], [db, f]) => {
+  const head = Array.isArray(db) && Array.isArray(db[0]) ? (db[0] as unknown[]) : null;
+  if (!head) return false;
+  if (!Number.isNaN(field!)) return Math.trunc(field!) < 1 || Math.trunc(field!) > head.length;
+  return typeof f === "string" && !head.some((h) => typeof h === "string" && h.toLowerCase() === f.toLowerCase());
+}, "#VALUE!");
+/** How many values a variance or deviation needs: two for a sample, one for a population. */
+const SPREAD: Record<string, number> = {
+  VAR: 2, "VAR.S": 2, STDEV: 2, "STDEV.S": 2, VARA: 2, STDEVA: 2, VARP: 1, "VAR.P": 1, STDEVP: 1, "STDEV.P": 1, VARPA: 1, STDEVPA: 1,
+};
+for (const [n, k] of Object.entries(SPREAD)) reject([n], (_, call) => all(call).length < k, "#DIV/0!");
+reject(["ISEVEN", "ISODD"], (_, [x]) => typeof x === "string" && (x.trim() === "" || !Number.isFinite(Number(x))), "#VALUE!");
+reject(["RANK", "RANK.EQ", "RANK.AVG"], ([x], call) => !Number.isNaN(x!) && !flat(call[1]).includes(x!), "#N/A");
+// VALUE takes numbers, dates, times and percentages written as text, as toNumber reads them; formula.js reads ">2" as 2.
+reject(["VALUE"], (_, [t]) => typeof t === "boolean" || typeof t === "string" && isErr(toNumber(t)) && !/^\s*[-+]?[$€£]?\s*(?=[\d.,]*\d)[\d.,]+\s*%?\s*$/.test(t), "#VALUE!");
+reject(["BESSELK", "BESSELY"], ([x, n]) => x! <= 0 || n! < 0);
+
 /** Ranges and criteria in turn: COUNTIFS(range, criterion, ...), SUMIFS(values, range, criterion, ...). */
 const IFS = new Set(["COUNTIFS", "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS"]);
 
@@ -285,6 +379,19 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
         vals[i] = v.single();
       }
     }
+    // A database function's database and criteria are ranges (or arrays): DSUM(">2", 2, ">2") is #VALUE!.
+    if (/^D[A-Z]+$/.test(name) && RANGE_AT[name])
+      for (const i of [0, 2]) {
+        const a = args[i];
+        if (a && a.k !== "ref" && a.k !== "range" && !isArray(vals[i]!)) return new FError("#VALUE!", "Expected a range");
+      }
+    // The ranges of COUNTIFS and the like must be ranges (or arrays), as Excel won't take COUNTIFS(3, 1).
+    if (IFS.has(name))
+      for (let i = 0; i < args.length; i++) {
+        const range = name === "COUNTIFS" ? i % 2 === 0 : i === 0 || i % 2 === 1;
+        const a = args[i]!;
+        if (range && a.k !== "ref" && a.k !== "range" && !isArray(vals[i]!)) return new FError("#VALUE!", "Expected a range");
+      }
     // Our own errors that formula.js has no word for (#CYCLE!, #REACH!) go straight through.
     for (const v of vals) {
       const s = isArray(v) ? null : v;
@@ -302,6 +409,7 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
         if (bad) return bad;
       }
       if (xs.length === 0 && (name === "MAXA" || name === "MINA")) return 0;
+      if (xs.length < (SPREAD[name] ?? 0)) return err("#DIV/0!");
       return wrap(() => f(xs));
     }
     // A blank cell is 0 to a function that wants a number, "" to one that wants text (TEXT_AT, below).
@@ -319,6 +427,16 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
         call[i] = Math.trunc(Number(v)); // numeric text too: REPT("ab", "2.5")
       if (has(array, i) && !Array.isArray(call[i])) call[i] = [[call[i]]];
       if (has(bool, i) && typeof v === "number") call[i] = v !== 0;
+      if (has(bool, i) && typeof v === "string") {
+        const t = v.trim().toUpperCase();
+        if (t !== "TRUE" && t !== "FALSE") return new FError("#VALUE!", "Expected TRUE or FALSE");
+        call[i] = t === "TRUE";
+      }
+      // TRUE/FALSE typed where a number goes is 1 or 0, as Excel's own functions read it (GAMMALN.PRECISE(TRUE)).
+      if (typeof v === "boolean" && !has(bool, i) && !has(text, i) && !KEEPS_TEXT.has(name) && !/^IS/.test(name) && name !== "VALUE" && !lists && !has(array, i)) call[i] = Number(v);
+      // A whole number from TRUE/FALSE is 1 or 0 (TAKE(r, TRUE)); from text that isn't a number, there's none.
+      if (has(int, i) && typeof v === "boolean") call[i] = Number(v);
+      if (has(int, i) && typeof v === "string" && (v.trim() === "" || !Number.isFinite(Number(v))) && !has(text, i)) return err("#VALUE!");
       if (i === type && (typeof v === "number" || typeof v === "boolean")) call[i] = Number(v) !== 0 ? 1 : 0;
     }
     if (/^(BIN|OCT|HEX)2/.test(name) && vals[0] === null) call[0] = "0"; // BIN2DEC(blank) is 0
@@ -361,6 +479,9 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
       call[i] = ox;
       call[j] = oy;
     }
+    const rejected = REJECT[name];
+    const no = rejected?.bad(call.map((v) => (typeof v === "number" ? v : typeof v === "boolean" ? Number(v) : NaN)), call);
+    if (no) return err(typeof no === "string" ? no : (rejected!.code ?? "#NUM!"));
     try {
       const r = fromFj(f(...call));
       if (UPPER_RESULT.has(name) && typeof r === "string") return r.toUpperCase();

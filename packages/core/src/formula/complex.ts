@@ -145,13 +145,14 @@ export const COMPLEX: Record<string, Fn> = {
   IMCONJUGATE: unary(([a, b]) => [a, -b]),
   IMEXP: unary(([a, b]) => [Math.exp(a) * Math.cos(b), Math.exp(a) * Math.sin(b)]),
   IMLN: unary(ln),
+  // The real part straight from log10 and log2 of the modulus: ln(100) / ln(2) is a unit off in the 15th digit.
   IMLOG10: unary((z) => {
     const l = ln(z);
-    return l && [l[0] / Math.LN10, l[1] / Math.LN10];
+    return l && [Math.log10(Math.hypot(z[0], z[1])), l[1] / Math.LN10];
   }),
   IMLOG2: unary((z) => {
     const l = ln(z);
-    return l && [l[0] / Math.LN2, l[1] / Math.LN2];
+    return l && [Math.log2(Math.hypot(z[0], z[1])), l[1] / Math.LN2];
   }),
   IMSQRT: unary((z) => pow(z, 0.5)),
   IMSIN: unary(sin),

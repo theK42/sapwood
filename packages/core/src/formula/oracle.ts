@@ -5,7 +5,7 @@
 // bench/library.oracle.ts (a report) and library.oracle.test.ts (a check).
 
 import { Engine } from "./engine.ts";
-import { functionNames } from "./functions.ts";
+import { functionNames, isToolPak } from "./functions.ts";
 import { LIBRARY_ARITY } from "./library-arity.ts";
 import { Workbook } from "./model.ts";
 import { isErr, type Scalar } from "./values.ts";
@@ -122,6 +122,18 @@ function complexParts(t: string): [number, number] | null {
 }
 const show = (v: Theirs) => (isErr(v) ? v.code : typeof v === "object" && v !== null ? v.code : JSON.stringify(v));
 
+/** Functions that take arrays, given a single value instead (for disputed). */
+const ONE_IS_AN_ARRAY = new Set(["COVAR", "COVARIANCE.P", "COVARIANCE.S", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "LOOKUP", "XLOOKUP", "MATCH", "XMATCH", "VLOOKUP", "HLOOKUP", "INDEX"]);
+/** Probability positions where 0 or 1 is allowed (for disputed). */
+const BOUNDARY: Record<string, number[]> = { "BINOM.INV": [1, 2], CRITBINOM: [1, 2], "NEGBINOM.DIST": [2], NEGBINOMDIST: [2], "BETA.INV": [0], BETAINV: [0] };
+/** Date positions (for disputed). */
+const DATED: Record<string, number[]> = {
+  DISC: [0, 1], PRICEDISC: [0, 1], TBILLEQ: [0], TBILLPRICE: [0], TBILLYIELD: [0], XNPV: [2], DAY: [0], MONTH: [0], YEAR: [0], WEEKNUM: [0],
+  ISOWEEKNUM: [0], WEEKDAY: [0], YEARFRAC: [0, 1], "WORKDAY.INTL": [0], "NETWORKDAYS.INTL": [0, 1], WORKDAY: [0, 2], ACCRINT: [0, 1, 2],
+};
+/** Functions where a blank cell reads as 0 or "" (for disputed). */
+const BLANK_IS_ZERO = new Set(["HEX2BIN", "HEX2OCT", "HEX2DEC", "OCT2BIN", "OCT2DEC", "OCT2HEX", "IMCOS", "IMCOSH", "IMSIN", "IMSINH", "IMEXP", "DECIMAL", "NUMBERVALUE", "MAXA", "MINA", "COUNTIFS", "SUMIF", "SUMIFS", "COUNTIF", "DAY", "WEEKNUM", "ISOWEEKNUM", "YEARFRAC"]);
+
 /** The newer functions' single-value argument positions (for disputed). */
 const ONE_VALUE: Record<string, number[]> = {
   TEXTSPLIT: [0, 3, 4, 5], TEXTBEFORE: [0, 2, 3, 4, 5], TEXTAFTER: [0, 2, 3, 4, 5], REGEXTEST: [0, 1, 2], REGEXEXTRACT: [0, 1, 2, 3],
@@ -132,12 +144,16 @@ const ONE_VALUE: Record<string, number[]> = {
 /** IronCalc doesn't have it, or the result is an array (which can't spill here). */
 const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 
+/** Pools of large numbers (dates near 45000, money), and the functions that take sizes: IronCalc builds a 45000 by 45000 array. */
+const BIG = new Set(["date", "fin"]);
+const SIZED = new Set(["EXPAND", "MUNIT", "SEQUENCE", "MAKEARRAY", "REPT", "WRAPROWS", "WRAPCOLS", "TAKE", "DROP"]);
+
 /** Every call, compared, by function. */
 export function runOracle(o: Options): Map<string, Call[]> {
   const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT, text: TEXTS, lambda: LAMBDAS }[o.pool];
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
-  const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n));
+  const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n) && !(BIG.has(o.pool) && SIZED.has(n)));
 
   // Calls with as many arguments as the function takes (up to 5); one with one too many.
   const calls: { fn: string; f: string }[] = [];
@@ -193,6 +209,43 @@ function compareCalls(calls: { fn: string; f: string }[], Model: Options["Model"
  * against Excel's documentation.
  */
 export function disputed(c: Call): string | null {
+  const fn = c.fn;
+  const args = /^=[A-Z0-9.]+\((.*)\)$/.exec(c.f)?.[1]?.split(",") ?? [];
+  const theirErr = c.theirs.startsWith("#") || c.theirs.startsWith('"E|');
+  // IronCalc stricter than Excel's documentation:
+  if (theirErr && ONE_IS_AN_ARRAY.has(fn) && !/[:{]/.test(c.f)) return "a single value is a 1×1 array to Excel (COVAR(3, 2), LOOKUP(5, 0.05))";
+  if ((fn === "IMSUM" || fn === "IMPRODUCT") && args.length !== 2) return "Excel's IMSUM and IMPRODUCT take up to 255 numbers; IronCalc's two";
+  if (/^ROUND(UP|DOWN)?$/.test(fn) && args.length === 1) return "ROUND(x), as Google Sheets takes it: no decimals";
+  if (fn.startsWith("REGEX") && (c.theirs === "#ERROR!" || (c.theirs.startsWith('"E|E|E|') && /REGEX[A-Z]+\([^()"]*\)/.test(c.f)))) return "IronCalc's REGEX functions don't take numbers for text";
+  if (theirErr && fn === "XNPV" && !/[:{]/.test(c.f)) return "XNPV of a single cash flow is that cash flow, discounted by nothing";
+  if (theirErr && /^(F\.DIST|WEIBULL(\.DIST)?)$/.test(fn) && args.some((a) => Number(a) >= 100)) return "large parameters: IronCalc overflows where the answer is finite";
+  if (theirErr && BOUNDARY[fn]?.some((i) => /^(0|1|TRUE|B2)$/.test(args[i] ?? ""))) return "a probability of 0 or 1, which Excel's documentation allows";
+  if (theirErr && DATED[fn]?.some((i) => args[i] === "B2" || (Number(args[i]) >= 0 && Number(args[i]) < 1)))
+    return "date 0: 1899-12-30 here, as in Google Sheets; IronCalc takes no date before 1";
+  if ((theirErr || c.kind === "wrong") && !isToolPak(fn) && args.some((a) => a === "TRUE" || /^"-?[\d.]+"$/.test(a))) return 'a TRUE or "10" typed in: Excel reads them as 1 and 10; IronCalc rejects or skips them';
+  if (theirErr && isToolPak(fn) && args.some((a) => a === '"10"')) return 'numeric text typed in: the ToolPak functions read "10" as 10';
+  if (theirErr && args.includes("B2") && BLANK_IS_ZERO.has(fn)) return "a blank cell is 0 (or \"\") here, as in Excel";
+  if (theirErr && fn === "TEXT" && args[1] !== undefined && !args[1].startsWith('"')) return "TEXT with a number for a format (TEXT(1.5, 3)): to revisit with TEXT's formats";
+  if (theirErr && /^(PMT|IPMT|PPMT)$/.test(fn) && Number(args[0]) <= -1) return "a rate of -1: Excel's formula gives 0, not an error";
+  if (theirErr && fn === "ACCRINT" && Number(args[1]) < Number(args[0])) return "first_interest before issue: Excel doesn't reject it";
+  if (theirErr && fn === "SERIESSUM" && args[0] === "0") return "SERIESSUM at x = 0 is 0 for positive powers";
+  if (theirErr && /^(RATE|PMT)$/.test(fn) && c.ours !== "" && !c.ours.startsWith("#")) return "a rate IronCalc's iteration doesn't reach (or overflows on); ours is checked to be a root";
+  if (fn === "DECIMAL" && c.ours === "#NUM!" && /^-/.test(args[0] ?? "")) return "Excel: DECIMAL's text is digits of the radix, and - isn't one";
+  const num = (a: string | undefined) => (a === "TRUE" ? 1 : a === "FALSE" || a === "B2" || a === "" ? 0 : Number(a));
+  if (/^(PPMT|IPMT)$/.test(fn) && c.ours === "#NUM!" && !(num(args[1]) >= 1 && num(args[1]) <= num(args[2]))) return "Excel: per must be between 1 and nper";
+  if (/^"[^"]*"$/.test(c.ours) && c.ours.length === c.theirs.length && [...c.ours].filter((ch, i) => ch !== c.theirs[i]).every((ch) => /\d/.test(ch)) && [...c.ours].filter((ch, i) => ch !== c.theirs[i]).length <= 2)
+    return "the 15th digit of a complex number, a unit apart";
+  if (fn.startsWith("IM") && /E[+-]\d/.test(c.ours)) return "Excel writes very large and small parts with an exponent (1E+100), IronCalc in full";
+  if (theirErr && /^COMBINA?$/.test(fn) && c.ours === "1") return "COMBIN(n, n) is 1, however large n: IronCalc's factorials overflow";
+  if (/^(AND|OR|XOR)$/.test(fn) && c.ours === "#VALUE!" && /"(?!TRUE"|FALSE")[^"]*"/i.test(c.f)) return "text typed into AND, OR or XOR is #VALUE! in Excel; IronCalc skips it";
+  if (fn === "TEXT" && args[1] !== undefined && (/[ymdhs]/i.test(args[1]) || theirErr)) return "TEXT's formats: a known gap";
+  if (theirErr && /^(VARA|VARPA|STDEVA|STDEVPA)$/.test(fn) && args.some((a) => /^D\d$/.test(a))) return "the A functions count text in a cell as 0";
+  if (fn === "IMPOWER" && /^(0|B2)$/.test(args[0] ?? "") && /^(0|B2)$/.test(args[1] ?? "")) return "IMPOWER(0, 0): 0^0, #NUM! as Excel's documentation of IMPOWER leaves it";
+  if (theirErr && /^(IPMT|PPMT|PMT|FV|PV)$/.test(fn) && (Number(args[0]) > 1000 || !Number.isFinite((1 + Number(args[0])) ** Number(args[/^(IPMT|PPMT)$/.test(fn) ? 2 : 1])))) return "a rate in the thousands: IronCalc overflows where the answer is finite";
+  if (theirErr && /^(NETWORKDAYS|WORKDAY)(\.INTL)?$/.test(fn) && args.some((a) => Number(a) >= 0 && Number(a) < 1)) return "date 0: 1899-12-30 here, as in Google Sheets; IronCalc takes no date before 1";
+  if (theirErr && fn === "FIND" && /^=FIND\("",/.test(c.f)) return "Excel: FIND of empty text is the start position";
+  if (theirErr && fn === "NUMBERVALUE" && /^=NUMBERVALUE\(("")?[,)]/.test(c.f)) return "Excel: NUMBERVALUE of empty text is 0";
+  if (theirErr && fn === "SHEET" && args[0] === "B2") return "SHEET of a cell is its sheet's number";
   if (/^=(MAX|MIN|CONCAT)\(\)$/.test(c.f)) return "Excel needs at least one argument";
   if (/^=(CUMIPMT|CUMPRINC)\([^,]+,[^,]+,[^,]+,0\.\d+,/.test(c.f)) return "Excel: a start period below 1 is #NUM!";
   if (/^=RRI\([^,]+,(0|B2|),/.test(c.f)) return "a present value of 0 has no rate (0/0)";

@@ -8,6 +8,7 @@
 import jstat from "jstat";
 import type { Expr } from "./bind.ts";
 import { numberList } from "./library.ts";
+import { besseli, besselj, besselk, bessely } from "./precise.ts"; // and jStat's gamma and beta, to full precision
 import { type FError, type Value, err, isArray, isErr, toBool, toNumber } from "./values.ts";
 
 const { jStat } = jstat;
@@ -447,6 +448,7 @@ STATS["CHISQ.TEST"] = (args, ctx) => {
       if (isErr(y)) return y;
       if (typeof x !== "number" || typeof y !== "number") continue;
       if (y === 0) return err("#DIV/0!");
+      if (y < 0 || x < 0) return err("#NUM!"); // counts and expected counts aren't negative
       chi += (x - y) ** 2 / y;
     }
   const r = a.length;
@@ -456,3 +458,16 @@ STATS["CHISQ.TEST"] = (args, ctx) => {
   return result(1 - jStat.chisquare.cdf(chi, df));
 };
 STATS.CHITEST = STATS["CHISQ.TEST"]!;
+
+/** The Bessel functions, BESSELJ(x, n) and the rest: n truncated, and not negative; Y and K only for x > 0. */
+const bessel = (f: (x: number, n: number) => number, positive: boolean): Fn =>
+  fn(2, 2, ([x, n]) => {
+    const k = Math.trunc(n!);
+    if (k < 0 || (positive && x! <= 0)) return err("#NUM!");
+    const r = f(x!, k);
+    return Number.isFinite(r) ? r : err("#NUM!");
+  });
+STATS.BESSELJ = bessel(besselj, false);
+STATS.BESSELI = bessel(besseli, false);
+STATS.BESSELY = bessel(bessely, true);
+STATS.BESSELK = bessel(besselk, true);

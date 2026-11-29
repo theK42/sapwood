@@ -15,9 +15,17 @@ describe("functions against IronCalc", () => {
   it("give the same answers for numbers", () => {
     const bad: string[] = [];
     for (const calls of runOracle({ per: 40, pool: "num", Model }).values())
-      for (const c of calls) if ((c.kind === "wrong" || c.kind === "strict") && !disputed(c)) bad.push(`${c.f}: ours ${c.ours}, IronCalc ${c.theirs}`);
+      for (const c of calls) if ((c.kind === "wrong" || c.kind === "strict" || c.kind === "lenient") && !disputed(c)) bad.push(`${c.f}: ours ${c.ours}, IronCalc ${c.theirs}`);
     expect(bad).toEqual([]);
   }, 60_000);
+  it("give the same answers with text, TRUE/FALSE and blank cells typed in (Excel's documented errors too)", () => {
+    // Every function. Ranges where one value goes are left out: the oracle reads their first cell (see below).
+    const bad: string[] = [];
+    for (const calls of runOracle({ per: 40, pool: "any", Model }).values())
+      for (const c of calls)
+        if ((c.kind === "wrong" || c.kind === "strict" || c.kind === "lenient") && !c.f.includes(":") && !disputed(c)) bad.push(`${c.f}: ours ${c.ours}, IronCalc ${c.theirs}`);
+    expect(bad).toEqual([]);
+  }, 120_000);
   /** Calls in a pool that give a wrong answer, or an error where IronCalc has a value. */
   const bad = (pool: "date" | "complex" | "fin" | "any" | "lambda", only: string[]): string[] => {
     const out: string[] = [];

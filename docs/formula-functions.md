@@ -86,9 +86,9 @@ Excel 365 spills these into one result per cell instead, as Sapwood does only in
 
 ## Where they come from
 
-- **Our own** ([functions.ts](../packages/core/src/formula/functions.ts)): the aggregates, logic, text, lookups (`COUNTIF`, `SUMIF`, `AVERAGEIF`, `INDEX`, `LOOKUP`, `XLOOKUP`, `XMATCH`, `ADDRESS`, `SUBTOTAL`), and anything that needs references or evaluates lazily (`IF`, `CHOOSE`, `SWITCH`, `IFERROR`), and formula and sheet info (`FORMULATEXT`, `ISFORMULA`, `ISREF`, `AREAS`, `SHEET`, `SHEETS`).
+- **Our own** ([functions.ts](../packages/core/src/formula/functions.ts)): the aggregates, logic (`AND`, `OR`, `XOR`), text, lookups (`COUNTIF`, `SUMIF`, `AVERAGEIF`, `COUNTIFS`, `SUMIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`, `INDEX`, `LOOKUP`, `XLOOKUP`, `XMATCH`, `ADDRESS`, `SUBTOTAL`), and anything that needs references or evaluates lazily (`IF`, `CHOOSE`, `SWITCH`, `IFERROR`), and formula and sheet info (`FORMULATEXT`, `ISFORMULA`, `ISREF`, `AREAS`, `SHEET`, `SHEETS`).
 - **Dates and times** ([dates.ts](../packages/core/src/formula/dates.ts)): `DATE`, `DATEVALUE`, `TIME`, `TIMEVALUE`, `YEAR`…`SECOND`, `WEEKDAY`, `WEEKNUM`, `ISOWEEKNUM`, `EDATE`, `EOMONTH`, `DAYS`, `DAYS360`, `DATEDIF`, `YEARFRAC`, `NETWORKDAYS(.INTL)` and `WORKDAY(.INTL)`. They're written on UTC serial numbers, because formula.js's use the machine's time zone. Dates and durations in formulas, including duration literals like `=cooldown > 30s`, are described in DESIGN §5.3.
-- **Statistics written on jStat** ([stats.ts](../packages/core/src/formula/stats.ts)): the t, χ², F, Poisson, negative binomial, hypergeometric and beta distributions, percentiles and quartiles, `TRIMMEAN`, `MODE.SNGL`, `ERF`, `CHISQ.TEST`, `F.TEST`, `Z.TEST`, `BESSELI`, `COMBINA`, `MULTINOMIAL`, `SERIESSUM` and `BINOM.DIST.RANGE`. formula.js got these wrong for some valid inputs.
+- **Statistics written on jStat** ([stats.ts](../packages/core/src/formula/stats.ts)): the t, χ², F, Poisson, negative binomial, hypergeometric and beta distributions, percentiles and quartiles, `TRIMMEAN`, `MODE.SNGL`, `ERF`, `CHISQ.TEST`, `F.TEST`, `Z.TEST`, `BESSELI`, `COMBINA`, `MULTINOMIAL`, `SERIESSUM`, `BINOM.DIST.RANGE` and the `BESSEL` functions. formula.js got these wrong for some valid inputs.
 - **Complex numbers** ([complex.ts](../packages/core/src/formula/complex.ts)): `COMPLEX` and every `IM*` function, written in Excel's form (`"3-4i"`, `"1-i"`, `"2.5j"`), to 15 digits.
 - **Money** ([finance.ts](../packages/core/src/formula/finance.ts)): `RATE`, `IRR`, `MIRR`, `XNPV`, `XIRR`, `FVSCHEDULE`, `DB`, `DDB`, `SYD`, `DOLLARDE`, and the securities on dates (`ACCRINT`, `DISC`, `PRICEDISC`, `TBILLEQ`, `TBILLPRICE`, `TBILLYIELD`, `COUPDAYS`), on UTC serial numbers.
 - **Arrays and some text** ([arrays.ts](../packages/core/src/formula/arrays.ts)): `MMULT`, `FREQUENCY`, `LINEST` and `LOGEST` (with their statistics), `CHOOSECOLS`, `CHOOSEROWS`, `UNIQUE`, `SEQUENCE`, `FILTER`, `SORTBY`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `MDETERM`, `MINVERSE`, `PERCENTOF`, `TRIMRANGE`, `DOLLAR`, `FIXED`, `NUMBERVALUE` and `ERROR.TYPE`.
@@ -111,16 +111,32 @@ Excel 365 spills these into one result per cell instead, as Sapwood does only in
 ## Known gaps
 
 - **`ROW` and `COLUMN` of a range** in array mode give its first row or column, where Excel gives one for each.
-- **Too lenient:** about 80 functions, mostly distributions, return a number for some inputs that Excel rejects with `#NUM!`.
-- **Precision:** `BESSELJ`, `BESSELK`, `BESSELY`, `GAMMA`, and the t and F functions agree with Excel to about 8 significant digits, not 15.
+- **`TEXT`** knows only a few formats (`0.00`, `#,##0`, `0%`): no dates or times (`"yyyy-mm-dd"`, `"h:mm"`), sections (`"0;(0)"`), padding (`"000"`), scientific notation or fractions.
+- **An argument left out in the middle** of the older statistics and ToolPak functions (`GCD(7,)`, `MROUND(2,)`) reads as 0. Excel's documentation doesn't say what it does there.
 - **The database functions** (`DSUM`, `DMIN`, ...) don't follow Excel for criteria ranges that aren't laid out as a header row with conditions under it.
+
+## Inputs Excel rejects
+
+Where Excel's documentation gives an error for an input, so do these, even where the library underneath would compute something:
+- **Outside a function's domain:** `#NUM!`. For example `NORM.INV` of a probability outside (0, 1), `BETA.DIST` outside [A, B], a negative `GCD`, `BITAND` of a fraction, or `PPMT` for a period past the last.
+- **Wrong kinds of value:** `#VALUE!`. For example `CHAR(0)`, `ROMAN(4000)`, `REPT("a", -1)`, text where TRUE/FALSE goes (`NORM.S.DIST(1, "x")`), or `AND("x")`.
+- **Too few values:** `#DIV/0!`. `VAR.S(5)` needs two.
+- **Ranges where Excel requires them:** `COUNTIF`, `SUMIF`, the `*IFS` and the database functions want a range or an array, not a typed value (`COUNTIF(3, 3)` is `#VALUE!`). `MATCH` looks along one row or column.
+- **TRUE and FALSE:** Excel's own functions read a typed TRUE as 1 (`ABS(TRUE)` is 1). The ones that came from its Analysis ToolPak don't: `QUOTIENT`, `MROUND`, `GCD`, `EFFECT`, `ERF`, the `BESSEL`, `IM` and `BIN2`/`HEX2`/`DEC2` families, `ISEVEN`, the T-bill and discount securities, `XNPV`, `WORKDAY`, `YEARFRAC` and the rest give `#VALUE!`, as in Excel.
+- **Size:** an array is at most a million cells (`MUNIT`, `EXPAND`, `SEQUENCE`, `MAKEARRAY`), and text at most 32,767 characters (`REPT`), as a cell holds in Excel.
+
+`COUNTIFS`, `SUMIFS`, `AVERAGEIFS`, `MAXIFS` and `MINIFS` are written here, on `COUNTIF`'s criteria: formula.js's counted TRUE and blanks as numbers and missed blank cells.
+
+## Precision
+
+Results agree with Excel to about 15 significant digits. jStat, which the statistics are written on, stops at 7 to 10, so [precise.ts](../packages/core/src/formula/precise.ts) puts full-precision log-gamma, gamma and incomplete beta functions in its place: `GAMMA(1.5)` is √π/2, and the t, F and beta distributions and their inverses are exact to the last digit or two. `BESSELJ` and `BESSELY` are computed to full precision. `BESSELI` and `BESSELK` follow Excel's own approximations, which are good to about 8 digits: Excel's documented `BESSELK(1.5, 1)` is 0.277387804, where the true value is 0.2773878005.
 
 ## How they're checked
 
 [IronCalc](https://github.com/ironcalc/IronCalc), a Rust spreadsheet engine that follows Excel, serves as the test oracle (a dev dependency).
 
 - **[oracle.ts](../packages/core/src/formula/oracle.ts)** runs the same seeded random calls through both engines, over a sheet that mixes numbers, blanks, text and TRUE/FALSE.
-- **[library.oracle.test.ts](../packages/core/src/formula/library.oracle.test.ts)** fails if any function gives a wrong answer for numbers, or an error where IronCalc has a value.
+- **[library.oracle.test.ts](../packages/core/src/formula/library.oracle.test.ts)** fails if any function gives a wrong answer, an error where IronCalc has a value, or a value where IronCalc has an error: for numbers, and for text, TRUE/FALSE and blank cells typed in.
 - **Pools:** numbers only; dates; complex numbers; money (rates, prices, cash flows and their dates); LAMBDAs with arrays for them; and anything (ranges with blanks, text and TRUE/FALSE). Functions that make arrays are compared by a fingerprint: three of their cells and their shape.
 - **Ranges where one value goes:** IronCalc spills them, as Excel 365 does, and a test cell shows the first value, so the oracle runs Sapwood with the same first-cell reading (`Engine.intersection`). engine.test.ts checks the real intersection.
 - **IronCalc isn't always right.** Where it departs from Excel's documentation, the case is listed with its reason in `disputed()`. For example, it ignores TRUE and `"10"` typed into `STDEV.S`, which Excel counts, and its `ACCRINT` on actual/actual divides by the year's days, not each coupon period's.

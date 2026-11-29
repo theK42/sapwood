@@ -194,7 +194,8 @@ export const FINANCE: Record<string, Fn> = {
       return (f(r + h) - f(r - h)) / (2 * h);
     };
     const r = solve(f, df, guess);
-    return r === null || Math.abs(f(r)) > 1e-6 * Math.max(1, Math.abs(pv!), Math.abs(fv), Math.abs(pmt! * n!)) ? NUM : r;
+    // A "root" squeezed against -1 is where the formula is undefined, not a rate.
+    return r === null || r < -1 + 1e-6 || Math.abs(f(r)) > 1e-6 * Math.max(1, Math.abs(pv!), Math.abs(fv), Math.abs(pmt! * n!)) ? NUM : r;
   }),
   MIRR: (args, ctx) => {
     if (args.length !== 3) return VALUE;
@@ -222,6 +223,7 @@ export const FINANCE: Record<string, Fn> = {
     let total = p;
     for (const x of isArray(v) ? v.rows.flat() : [scalar(v)]) {
       if (x === null) continue; // a blank is a rate of 0
+      if (typeof x !== "number") return VALUE; // Excel: "numbers or blank cells; any other value produces #VALUE!"
       const r = toNumber(x);
       if (isErr(r)) return r;
       total *= 1 + r;
@@ -246,7 +248,7 @@ export const FINANCE: Record<string, Fn> = {
     if (vs.length !== ds.length || vs.length === 0) return NUM;
     if (rate <= -1) return NUM;
     const d0 = Math.floor(ds[0]!);
-    if (ds.some((d) => Math.floor(d) < d0)) return NUM;
+    if (d0 < 0 || ds.some((d) => Math.floor(d) < d0)) return NUM;
     return result(vs.reduce((s, v, i) => s + v / (1 + rate) ** ((Math.floor(ds[i]!) - d0) / 365), 0));
   },
   XIRR: (args, ctx) => {
@@ -270,28 +272,28 @@ export const FINANCE: Record<string, Fn> = {
   // Securities. Settlement and maturity are dates, truncated to whole days.
   DISC: fn(4, 5, ([s, m, pr, redemption, basis = 0]) => {
     const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
-    if (pr! <= 0 || redemption! <= 0 || st >= mt || !validBasis(b)) return NUM;
+    if (pr! <= 0 || redemption! <= 0 || st < 0 || st >= mt || !validBasis(b)) return NUM;
     return result(((redemption! - pr!) / redemption!) * (yearDays(st, mt, b) / daysBetween(st, mt, b)));
   }),
   PRICEDISC: fn(4, 5, ([s, m, discount, redemption, basis = 0]) => {
     const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
-    if (discount! <= 0 || redemption! <= 0 || st >= mt || !validBasis(b)) return NUM;
+    if (discount! <= 0 || redemption! <= 0 || st < 0 || st >= mt || !validBasis(b)) return NUM;
     return result(redemption! - discount! * redemption! * (daysBetween(st, mt, b) / yearDays(st, mt, b)));
   }),
   TBILLPRICE: fn(3, 3, ([s, m, discount]) => {
     const dsm = Math.floor(m!) - Math.floor(s!);
-    if (discount! <= 0 || dsm <= 0 || dsm > 365) return NUM;
+    if (s! < 0 || discount! <= 0 || dsm <= 0 || dsm > 365) return NUM;
     const p = 100 * (1 - (discount! * dsm) / 360);
     return p <= 0 ? NUM : p;
   }),
   TBILLYIELD: fn(3, 3, ([s, m, pr]) => {
     const dsm = Math.floor(m!) - Math.floor(s!);
-    if (pr! <= 0 || dsm <= 0 || dsm > 365) return NUM;
+    if (s! < 0 || pr! <= 0 || dsm <= 0 || dsm > 365) return NUM;
     return result(((100 - pr!) / pr!) * (360 / dsm));
   }),
   TBILLEQ: fn(3, 3, ([s, m, discount]) => {
     const dsm = Math.floor(m!) - Math.floor(s!);
-    if (discount! <= 0 || dsm <= 0 || dsm > 365) return NUM;
+    if (s! < 0 || discount! <= 0 || dsm <= 0 || dsm > 365) return NUM;
     if (dsm <= 182) return result((365 * discount!) / (360 - discount! * dsm));
     // Over half a year: the bond-equivalent yield, from the quadratic Excel documents.
     const price = 100 * (1 - (discount! * dsm) / 360);
@@ -325,7 +327,7 @@ export const FINANCE: Record<string, Fn> = {
     const [rate, par] = [xs[3]!, xs[4]!];
     const f = Math.trunc(xs[5]!);
     const b = Math.trunc(xs[6] ?? 0);
-    if (rate <= 0 || par <= 0 || ![1, 2, 4].includes(f) || !validBasis(b) || issue >= settlement) return NUM;
+    if (rate <= 0 || par <= 0 || ![1, 2, 4].includes(f) || !validBasis(b) || issue < 0 || first < 0 || issue >= settlement) return NUM;
     // Coupon dates step a period at a time from first_interest, as Excel's do here: a 30th
     // that February makes the 28th stays the 28th. Month ends stay month ends.
     const end = ymd(first)[2] === daysIn(ymd(first)[0], ymd(first)[1]);

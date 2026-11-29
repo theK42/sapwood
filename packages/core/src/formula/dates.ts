@@ -99,6 +99,7 @@ function holidays(e: Expr | undefined, ctx: Ctx): Set<number> | FError {
     const n = typeof c === "string" ? dateSerial(c) : toNumber(c);
     if (n === null) return VALUE;
     if (isErr(n)) return n;
+    if (n < 0) return err("#NUM!"); // not a date
     out.add(Math.floor(n));
   }
   return out;

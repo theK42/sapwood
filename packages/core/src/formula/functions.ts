@@ -88,6 +88,44 @@ function all(args: Expr[], ctx: Ctx): Scalar[] {
   return out;
 }
 
+/**
+ * AND and OR's values: in ranges, blanks and text are skipped; typed in, text is TRUE or FALSE
+ * or #VALUE!. #VALUE! if nothing's left to test, as in Excel (AND of text alone).
+ */
+function logicals(args: Expr[], ctx: Ctx): boolean[] | FError {
+  const out: boolean[] = [];
+  for (const a of args) {
+    if (a.k === "omit") continue;
+    const v = ctx.eval(a);
+    const typed = !isArray(v) && a.k !== "ref" && a.k !== "range";
+    for (const x of isArray(v) ? v.rows.flat() : [scalar(v)]) {
+      if (typed && typeof x === "string") {
+        const t = x.trim().toUpperCase();
+        if (t !== "TRUE" && t !== "FALSE") return new FError("#VALUE!", "Expected TRUE or FALSE");
+        out.push(t === "TRUE");
+        continue;
+      }
+      if (x === null || typeof x === "string") continue;
+      const b = toBool(x);
+      if (isErr(b)) return b;
+      out.push(b);
+    }
+  }
+  return out.length === 0 && !args.some((a) => a.k === "omit") ? new FError("#VALUE!", "Nothing to test") : out;
+}
+
+/**
+ * Functions that came from Excel's Analysis ToolPak. Unlike the rest, they don't take
+ * TRUE/FALSE for a number: QUOTIENT(TRUE, 1) is #VALUE!.
+ */
+const TOOLPAK = new Set([
+  "ACCRINT", "ACCRINTM", "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "BIN2DEC", "BIN2HEX", "BIN2OCT", "COUPDAYS",
+  "CUMIPMT", "CUMPRINC", "DEC2BIN", "DEC2HEX", "DEC2OCT", "DELTA", "DISC", "DOLLARDE", "DOLLARFR", "EDATE", "EFFECT", "EOMONTH",
+  "ERF", "ERFC", "FVSCHEDULE", "GCD", "GESTEP", "HEX2BIN", "HEX2DEC", "HEX2OCT", "ISEVEN", "ISODD", "LCM",
+  "MROUND", "MULTINOMIAL", "NETWORKDAYS", "NOMINAL", "OCT2BIN", "OCT2DEC", "OCT2HEX", "PRICEDISC", "QUOTIENT", "TBILLEQ", "TBILLPRICE", "TBILLYIELD", "WEEKNUM", "WORKDAY", "XIRR", "XNPV", "YEARFRAC",
+]);
+const isToolPak = (name: string) => TOOLPAK.has(name) || (name.startsWith("IM") && name !== "INDEX");
+
 function asArray(v: Value): ArrayValue {
   return isArray(v) ? v : { kind: "array", rows: [[scalar(v)]] };
 }
@@ -105,11 +143,20 @@ function roundToStep(args: Expr[], ctx: Ctx, f: (x: number) => number): Value {
 }
 
 /**
+ * #VALUE! unless a range goes here: a reference, or an array (as Google Sheets takes). Excel
+ * won't take COUNTIF(3, 1).
+ */
+function notRange(e: Expr, ctx: Ctx): FError | null {
+  if (e.k === "ref" || e.k === "range" || isArray(ctx.eval(e))) return null;
+  return new FError("#VALUE!", "Expected a range");
+}
+
+/**
  * SUMIF and AVERAGEIF: the cells of a range that meet a criterion, and the cells of the values
  * range in the same places (it takes the criteria range's shape, from its own top-left cell).
  */
 function ifs(args: Expr[], ctx: Ctx, how: "sum" | "average"): Value {
-  const bad = arity(args, 2, 3);
+  const bad = arity(args, 2, 3) ?? notRange(args[0]!, ctx);
   if (bad) return bad;
   const range = asArray(ctx.eval(args[0]!));
   const test = criterion(scalar(ctx.eval(args[1]!)));
@@ -130,6 +177,54 @@ function ifs(args: Expr[], ctx: Ctx, how: "sum" | "average"): Value {
   );
   if (how === "sum") return total;
   return n ? total / n : err("#DIV/0!");
+}
+
+/**
+ * COUNTIFS(range1, criterion1, ...), and SUMIFS, AVERAGEIFS, MAXIFS and MINIFS(values, range1,
+ * criterion1, ...): the cells where every range meets its criterion, as COUNTIF tests them.
+ * Every range is the same shape as the first (or the values), or it's #VALUE!.
+ */
+function multi(args: Expr[], ctx: Ctx, how: "count" | "sum" | "average" | "max" | "min"): Value {
+  const from = how === "count" ? 0 : 1;
+  if (args.length < from + 2 || (args.length - from) % 2 !== 0) return err("#VALUE!");
+  const shape = (a: ArrayValue) => `${a.rows.length}x${a.rows[0]?.length ?? 0}`;
+  let values: ArrayValue | null = null;
+  if (from === 1) {
+    const bad = notRange(args[0]!, ctx);
+    if (bad) return bad;
+    values = asArray(ctx.eval(args[0]!));
+  }
+  const tests: { cells: Scalar[]; test: (v: Scalar) => boolean }[] = [];
+  for (let i = from; i < args.length; i += 2) {
+    const bad = notRange(args[i]!, ctx);
+    if (bad) return bad;
+    const range = asArray(ctx.eval(args[i]!));
+    if (shape(range) !== shape(values ?? asArray(ctx.eval(args[from]!)))) return new FError("#VALUE!", "The ranges aren't the same size");
+    const c = scalar(ctx.eval(args[i + 1]!));
+    if (isErr(c)) return c;
+    tests.push({ cells: range.rows.flat(), test: criterion(c) });
+  }
+  const n = tests[0]!.cells.length;
+  const vs = values?.rows.flat() ?? [];
+  let count = 0;
+  let total = 0;
+  let best: number | null = null;
+  for (let k = 0; k < n; k++) {
+    if (!tests.every((t) => t.test(t.cells[k]!))) continue;
+    if (how === "count") {
+      count++;
+      continue;
+    }
+    const v = vs[k];
+    if (typeof v !== "number") continue; // text, TRUE/FALSE and blanks aren't summed
+    count++;
+    total += v;
+    best = best === null ? v : how === "max" ? Math.max(best, v) : Math.min(best, v);
+  }
+  if (how === "count") return count;
+  if (how === "sum") return total;
+  if (how === "average") return count ? total / count : err("#DIV/0!");
+  return best ?? 0;
 }
 
 /** Two arguments as numbers, or the first error. */
@@ -392,13 +487,18 @@ export const FUNCTIONS: Record<string, Fn> = {
   COUNTA: (args, ctx) => all(args, ctx).filter((v) => v !== null).length,
   COUNTBLANK: (args, ctx) => all(args, ctx).filter((v) => v === null || v === "").length,
   COUNTIF: (args, ctx) => {
-    const bad = arity(args, 2);
+    const bad = arity(args, 2) ?? notRange(args[0]!, ctx);
     if (bad) return bad;
     const range = asArray(ctx.eval(args[0]!)).rows.flat(); // every cell, however many columns
     const test = criterion(scalar(ctx.eval(args[1]!)));
     return range.filter(test).length;
   },
   SUMIF: (args, ctx) => ifs(args, ctx, "sum"),
+  COUNTIFS: (args, ctx) => multi(args, ctx, "count"),
+  SUMIFS: (args, ctx) => multi(args, ctx, "sum"),
+  AVERAGEIFS: (args, ctx) => multi(args, ctx, "average"),
+  MAXIFS: (args, ctx) => multi(args, ctx, "max"),
+  MINIFS: (args, ctx) => multi(args, ctx, "min"),
   AVERAGEIF: (args, ctx) => ifs(args, ctx, "average"),
   ABS: num1(Math.abs),
   /** ATAN2(x, y): the angle of the point (x, y). formula.js has x and y the other way round. */
@@ -491,6 +591,7 @@ export const FUNCTIONS: Record<string, Fn> = {
     return args[2] ? ctx.eval(args[2]) : false;
   },
   IFS: (args, ctx) => {
+    if (args.length < 2 || args.length % 2 !== 0) return new FError("#VALUE!", "IFS takes conditions and values in pairs");
     for (let i = 0; i + 1 < args.length; i += 2) {
       const c = toBool(ctx.eval(args[i]!));
       if (isErr(c)) return c;
@@ -546,24 +647,17 @@ export const FUNCTIONS: Record<string, Fn> = {
     return isErr(s) && s.code === "#N/A" ? ctx.eval(args[1]!) : v;
   },
   AND: (args, ctx) => {
-    let r = !args.some((a) => a.k === "omit"); // a left-out argument is FALSE, not a blank cell to skip
-    for (const v of all(args, ctx)) {
-      if (v === null || typeof v === "string") continue;
-      const b = toBool(v);
-      if (isErr(b)) return b;
-      r &&= b;
-    }
-    return r;
+    const bs = logicals(args, ctx);
+    return isErr(bs) ? bs : !args.some((a) => a.k === "omit") && bs.every((b) => b); // a left-out argument is FALSE
   },
   OR: (args, ctx) => {
-    let r = false;
-    for (const v of all(args, ctx)) {
-      if (v === null || typeof v === "string") continue;
-      const b = toBool(v);
-      if (isErr(b)) return b;
-      r ||= b;
-    }
-    return r;
+    const bs = logicals(args, ctx);
+    return isErr(bs) ? bs : bs.some((b) => b);
+  },
+  /** XOR(logical1, ...): whether an odd number of them are TRUE. */
+  XOR: (args, ctx) => {
+    const bs = logicals(args, ctx);
+    return isErr(bs) ? bs : bs.filter((b) => b).length % 2 === 1;
   },
   NOT: (args, ctx) => {
     const bad = arity(args, 1);
@@ -593,7 +687,16 @@ export const FUNCTIONS: Record<string, Fn> = {
     }
     return s;
   },
-  CONCATENATE: (args, ctx) => FUNCTIONS.CONCAT!(args, ctx),
+  /** CONCATENATE(text1, ...): one value each, unlike CONCAT (a range where one goes is its row's cell). */
+  CONCATENATE: (args, ctx) => {
+    let s = "";
+    for (const a of args) {
+      const t = toText(scalar(ctx.eval(a)));
+      if (isErr(t)) return t;
+      s += t;
+    }
+    return s;
+  },
   LEN: text1((s) => s.length),
   /** PROPER: each letter after something that isn't a letter in capitals, the rest in lower case ("1+i" is "1+I"). */
   PROPER: text1((s) => s.toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase())),
@@ -717,7 +820,9 @@ export const FUNCTIONS: Record<string, Fn> = {
     const bad = arity(args, 2, 3);
     if (bad) return bad;
     const key = scalar(ctx.eval(args[0]!));
-    const list = flat(asArray(ctx.eval(args[1]!)));
+    const within = asArray(ctx.eval(args[1]!));
+    if (within.rows.length > 1 && (within.rows[0]?.length ?? 0) > 1) return new FError("#N/A", "MATCH looks along one row or column");
+    const list = flat(within);
     const mode = args[2] ? toNumber(ctx.eval(args[2])) : 1;
     if (isErr(mode)) return mode;
     const i = mode === 0 ? findExact(list, key, true) : mode < 0 ? findApproxDesc(list, key) : findApprox(list, key);
@@ -862,10 +967,15 @@ const ARITY: Record<string, [number, number]> = {
   LEFT: [1, 2], RIGHT: [1, 2], ROWS: [1, 1], COLUMNS: [1, 1], ROW: [0, 1], COLUMN: [0, 1],
 };
 
+export { isToolPak };
+
 export function callFunction(name: string, args: Expr[], ctx: Ctx): Value {
   const n = Object.hasOwn(ARITY, name) ? ARITY[name]! : null;
   if (n && (args.length < n[0] || args.length > n[1])) return err("#VALUE!");
   // Object.hasOwn: not "constructor".
   const f = Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : Object.hasOwn(LIBRARY, name) ? LIBRARY[name] : undefined;
+  // (ACCRINT's calc_method is TRUE/FALSE.)
+  if (f && isToolPak(name) && args.some((a, i) => !(name === "ACCRINT" && i === 7) && typeof ctx.eval(a) === "boolean"))
+    return new FError("#VALUE!", `${name} doesn't take TRUE or FALSE`);
   return f ? f(args, ctx) : err("#NAME?");
 }

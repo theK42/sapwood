@@ -321,6 +321,50 @@ describe("arrays and text (Excel's examples)", () => {
   ])("%s", (f, want) => expect(calc(f)).toBe(want));
 });
 
+describe("inputs Excel rejects", () => {
+  it.each([
+    ["=NORM.INV(1.5,0,1)", "#NUM!"], ["=NORM.S.INV(0)", "#NUM!"], ["=NORM.DIST(1,0,0,TRUE)", "#NUM!"], ["=LOGNORM.DIST(0,0,1,TRUE)", "#NUM!"],
+    ["=BETA.DIST(1.5,2,3,TRUE)", "#NUM!"], ["=BETA.DIST(2,8,10,TRUE,1,3)", 0.6854705810546875], ["=EXPON.DIST(-1,1,TRUE)", "#NUM!"],
+    ["=WEIBULL.DIST(1,0,1,TRUE)", "#NUM!"], ["=BINOM.DIST(6,5,0.5,TRUE)", "#NUM!"], ["=CONFIDENCE.NORM(1.5,1,10)", "#NUM!"],
+    ["=GAMMA.INV(1,2,3)", "#NUM!"], ["=HARMEAN(1,-1)", "#NUM!"], ["=GEOMEAN(2,0)", "#NUM!"], ["=GCD(-4,2)", "#NUM!"],
+    ["=BITAND(0.5,1)", "#NUM!"], ["=BITLSHIFT(1,54)", "#NUM!"], ["=CHAR(0)", "#VALUE!"], ["=CHAR(256)", "#VALUE!"],
+    ["=ROMAN(4000)", "#VALUE!"], ['=REPT("a",-1)', "#VALUE!"], ['=REPLACE("abc",0,1,"x")', "#VALUE!"], ["=BASE(-1,2)", "#NUM!"],
+    ['=DECIMAL("19",8)', "#NUM!"], ["=PPMT(0.1,5,4,100)", "#NUM!"], ["=CUMIPMT(0.1,10,100,5,3,0)", "#NUM!"],
+    ["=MODE.MULT(1,2,3)", "#N/A"], ["=PERCENTRANK.INC({1,2,3},5)", "#N/A"], ["=PROB({1,2},{0.5,0.6},1)", "#NUM!"],
+    ["=VAR.S(5)", "#DIV/0!"], ["=STDEV.P()", "#VALUE!"], ['=VALUE(">2")', "#VALUE!"], ["=RANK.EQ(9,{1,2,3})", "#N/A"],
+    ['=ISEVEN("x")', "#VALUE!"], ["=ISEVEN(TRUE)", "#VALUE!"], ["=QUOTIENT(TRUE,1)", "#VALUE!"], ["=ABS(TRUE)", 1],
+    ['=NORM.S.DIST(1,"x")', "#VALUE!"], ['=AND("x")', "#VALUE!"], ['=AND("true",1)', true], ['=XOR("10")', "#VALUE!"],
+    ["=IFS(TRUE,1,FALSE)", "#VALUE!"], ["=COUNTIF(3,3)", "#VALUE!"], ["=SUMIFS(1,2,3)", "#VALUE!"], ["=MATCH(1,{1,2;3,4},0)", "#N/A"],
+    ["=T.TEST({1,2,3},{2,3,4},3,1)", "#NUM!"], ["=MUNIT(2000)", "#NUM!"], ['=REPT("ab",20000)', "#VALUE!"],
+    ["=IMPRODUCT(2)", "2"], ['=IMSUM("1+i","2","3i")', "3+4i"], ["=IMLOG2(100)", "6.64385618977472"],
+  ])("%s", (f, want) => {
+    const v = calc(f);
+    if (typeof want === "number") expect(v).toBeCloseTo(want, 12);
+    else expect(v).toBe(want);
+  });
+  it("COUNTIFS and the rest test cells as COUNTIF does", () => {
+    const d = { ...column("A", [1, 2.5, 3, 4, 10, -2]), B1: "3", B3: "x", B4: "TRUE", B5: "7", B6: "1" };
+    expect(calc('=COUNTIFS(B1:B6,"<5")', d)).toBe(2); // not TRUE, not the blank
+    expect(calc('=COUNTIFS(B1:B6,"")', d)).toBe(1);
+    expect(calc('=SUMIFS(A1:A6,B1:B6,"")', d)).toBe(2.5);
+    expect(calc('=AVERAGEIFS(A1:A6,B1:B6,"<>x")', d)).toBeCloseTo(3.1, 12);
+    expect(calc('=MAXIFS(A1:A6,B1:B6,"<8")', d)).toBe(10);
+    expect(calc('=COUNTIFS(A1:A6,">1",B1:B6,"<5")', d)).toBe(0);
+    expect(calc('=COUNTIFS(A1:A6,">1",B1:B3,"<5")', d)).toBe("#VALUE!"); // not the same size
+    expect(calc('=CONCATENATE("a",A1:A2)', d)).toBe("a1"); // one value an argument: the range's first cell here
+  });
+  it("to full precision", () => {
+    expect(calc("=GAMMA(1.5)")).toBeCloseTo(Math.sqrt(Math.PI) / 2, 14);
+    expect(calc("=T.DIST(0,5,TRUE)")).toBeCloseTo(0.5, 14); // was 0.5000000028
+    expect(calc("=BESSELJ(1,0)")).toBeCloseTo(0.7651976865579666, 15);
+    expect(calc("=BESSELY(2.5,1)")).toBeCloseTo(0.1459181379667858, 14);
+    expect(calc("=F.INV(0.01,6,4)")).toBeCloseTo(0.10930991412457844, 14);
+    // BESSELI and BESSELK as Excel's approximations give them: its examples, to the 9 digits shown.
+    expect(calc("=BESSELK(1.5,1)")).toBeCloseTo(0.277387804, 9);
+    expect(calc("=BESSELI(1.5,1)")).toBeCloseTo(0.981666428, 9);
+  });
+});
+
 describe("functions in array mode, cell by cell (worked out as Excel does it)", () => {
   // As the oracle's sheet: numbers, a blank, text and TRUE; text keys; dates.
   const d = {
