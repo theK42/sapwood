@@ -152,7 +152,8 @@ code { font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .swatch { width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 4px; padding: 0; cursor: pointer; font: 700 13px/1 system-ui, sans-serif; background: var(--panel); }
 .pin { display: inline-flex; align-items: center; gap: 6px; }
 .formula-bar .addr { min-width: 4.5em; font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--muted); }
-.formula-bar input { flex: 1 1 auto; min-width: 8em; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.formula-bar .formula-input { position: relative; display: flex; flex: 1 1 auto; min-width: 8em; }
+.formula-bar input { flex: 1 1 auto; min-width: 0; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .formula-bar .issue { font-size: 12px; padding: 2px 8px; border-radius: 6px; flex-shrink: 1; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .formula-bar .issue.error { color: var(--error); background: var(--error-bg); }
 .formula-bar .issue.warning { color: var(--warn); background: var(--warn-bg); }
@@ -376,7 +377,11 @@ button.link.muted:hover { text-decoration: underline; }
 .suggest li.on { background: var(--line); }
 .suggest .suggest-id { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
 .suggest .muted { margin-left: auto; }
-.ref-editor { width: 100%; min-width: 0; box-sizing: border-box; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; padding: 0; }
+.ref-editor-box { position: relative; }
+/* A formula's text in color (FormulaMirror): drawn over its box, whose own text is transparent. */
+.formula-colored { color: transparent !important; caret-color: var(--text); }
+.formula-mirror { position: absolute; margin: 0; overflow: hidden; pointer-events: none; color: var(--text); border-style: solid; border-color: transparent; background: transparent; overflow-wrap: break-word; }
+.ref-editor { display: block; resize: none; overflow: hidden; width: 100%; min-width: 0; box-sizing: border-box; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; padding: 0; }
 
 /* Picking several entities on the entity page, and their form */
 .entities-row { display: flex; align-items: baseline; }

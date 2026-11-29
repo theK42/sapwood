@@ -8,12 +8,13 @@ import { createPortal } from "react-dom";
 import type { ProvideEditorComponent, TextCell } from "@glideapps/glide-data-grid";
 import type { Project } from "@thek42/sapwood-core";
 import { candidates, complete, suggest, tokenAt, type RefTarget } from "./suggest.ts";
+import { FormulaMirror, textWidth, usePointTarget } from "./Pointing.tsx";
 
 interface Options {
   project: Project;
   target: RefTarget | null;
   text: string;
-  input: RefObject<HTMLInputElement | null>;
+  input: RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
   /** Put this text in the box, with the caret here. */
   set(text: string, caret: number): void;
   /** Open from the start, with the caret here: an editor that typing began. */
@@ -22,7 +23,7 @@ interface Options {
 
 export interface Suggesting {
   /** Call from the box's keydown first; true when it used the key. */
-  onKeyDown(e: KeyboardEvent<HTMLInputElement>): boolean;
+  onKeyDown(e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>): boolean;
   /** Call when the text changes by typing, to look again. */
   typed(): void;
   /** Open on every ID it may be, the current one picked out (on focus, or ▾); typing narrows it. */
@@ -130,14 +131,22 @@ export function useSuggest(o: Options): Suggesting {
   };
 }
 
-/** What the cell being edited accepts, set by the view as Glide asks for an editor. */
-export const RefEditorContext = createContext<{ current: { project: Project; target: RefTarget } | null }>({ current: null });
+/**
+ * What the cell being edited accepts (null: any text), set by the view as Glide asks for an
+ * editor; and how far right the editor may grow to fit its text (a client x), when it may.
+ */
+export const RefEditorContext = createContext<{ current: { project: Project; target: RefTarget | null; right?: number } | null }>({ current: null });
 
-/** Glide's cell editor for a ref cell: a text box with ID suggestions. */
+/**
+ * Glide's cell editor: a text box, with ID suggestions in a ref cell. In a formula, a click on
+ * the grid can put a reference in (Pointing.tsx), and references show in their outline colors.
+ * Text too long for the cell widens the editor as far as there's room, then wraps, as in
+ * Sheets. Shift+Enter starts a new line.
+ */
 export const RefCellEditor: ProvideEditorComponent<TextCell> = (p) => {
   const ctx = useContext(RefEditorContext).current;
   const [text, setText] = useState(p.initialValue ?? p.value.data);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const write = (t: string) => {
     setText(t);
     p.onChange({ ...p.value, data: t });
@@ -150,6 +159,20 @@ export const RefCellEditor: ProvideEditorComponent<TextCell> = (p) => {
     set: (t) => write(t),
     openAt: p.initialValue !== undefined ? text.length : undefined,
   });
+  const typed = usePointTarget({ input, active: true, text, set: write });
+  // Wide enough for the text (within the room there is), and tall enough for its lines.
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    const right = ctx?.right;
+    if (right !== undefined) {
+      const room = right - el.getBoundingClientRect().left;
+      const want = Math.ceil(textWidth(text, getComputedStyle(el).font)) + 4;
+      el.style.width = `${Math.max(p.target.width - 17, Math.min(want, room))}px`; // 17: Glide's padding
+    }
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
   useEffect(() => {
     const el = input.current;
     if (!el) return;
@@ -159,20 +182,22 @@ export const RefCellEditor: ProvideEditorComponent<TextCell> = (p) => {
     if (p.initialValue !== undefined) p.onChange({ ...p.value, data: p.initialValue });
   }, []);
   return (
-    <>
-      <input
+    <div className="ref-editor-box">
+      <textarea
         ref={input}
         className="ref-editor"
+        rows={1}
         value={text}
         spellCheck={false}
-        onChange={(e) => (write(e.target.value), s.typed())}
+        onChange={(e) => (write(e.target.value), s.typed(), typed(e.target.value))}
         onKeyDown={(e) => {
           s.onKeyDown(e);
         }}
         onClick={() => s.typed()}
         onBlur={s.close}
       />
+      <FormulaMirror input={input} text={text} />
       {s.list}
-    </>
+    </div>
   );
 };

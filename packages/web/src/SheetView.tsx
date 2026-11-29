@@ -24,6 +24,7 @@ import { plural, useSource } from "./hooks.ts";
 import { useHeaderDrag } from "./headerDrag.ts";
 import { idsAt } from "./refs.ts";
 import { RefCellEditor, RefEditorContext, useSuggest } from "./Suggest.tsx";
+import { FormulaMirror, PointingContext, usePointTarget, usePointing } from "./Pointing.tsx";
 import type { RefTarget } from "./suggest.ts";
 import type { PanelCell } from "./ValuePanel.tsx";
 import type { FormRow } from "./FormPanel.tsx";
@@ -326,17 +327,22 @@ export function SheetView(p: SheetProps) {
     input: bar,
     set: (t) => setDraft(t),
   });
-  const editing = useRef<{ project: Project; target: RefTarget } | null>(null);
+  // A click on the grid while a formula is typed puts a reference in (Pointing.tsx).
+  const pt = usePointing({ grid: ref, box });
+  const [barFocused, setBarFocused] = useState(false);
+  const barTyped = usePointTarget({ input: bar, active: barFocused, text: barText, set: (t) => setDraft(t), pointing: pt.pointing });
+  const editing = useRef<{ project: Project; target: RefTarget | null; right?: number } | null>(null);
   const provideEditor = useCallback<ProvideEditorCallback<GridCell>>(
     (cell) => {
       const at = cell.location;
+      if (!g) return undefined;
       // Glide counts the row numbers as column 0 here.
-      const t = at && g ? g.refAt(at[1], at[0] - 1) : null;
-      if (!t || !g) return undefined;
-      editing.current = { project: g.project, target: t };
-      return RefCellEditor as unknown as ProvideEditorCallbackResult<GridCell>;
+      // The editor grows to fit long text, up to the grid's right edge (less its scrollbar).
+      const right = box ? box.getBoundingClientRect().right - 24 : undefined;
+      editing.current = { project: g.project, target: at ? g.refAt(at[1], at[0] - 1) : null, ...(right !== undefined ? { right } : {}) };
+      return { editor: RefCellEditor, styleOverride: { maxWidth: "none" } } as unknown as ProvideEditorCallbackResult<GridCell>;
     },
-    [g],
+    [g, box],
   );
 
   const { block, line } = useHeaderDrag({
@@ -413,13 +419,15 @@ export function SheetView(p: SheetProps) {
       </div>
       <div className="formula-bar">
         <span className="addr">{cur ? g.address(cur[1], cur[0]) : ""}</span>
+        <span className="formula-input">
         <input
           ref={bar}
           aria-label="Cell contents"
           spellCheck={false}
           readOnly={!p.canEdit || !cur}
           value={draft ?? curView?.input ?? ""}
-          onChange={(e) => (setDraft(e.target.value), sug.typed())}
+          onChange={(e) => (setDraft(e.target.value), sug.typed(), barTyped(e.target.value))}
+          onFocus={() => setBarFocused(true)}
           onKeyDown={(e) => {
             if (sug.onKeyDown(e)) return;
             if (e.key === "Enter" && cur && draft !== null) {
@@ -431,14 +439,19 @@ export function SheetView(p: SheetProps) {
               ref.current?.focus();
             }
           }}
-          onBlur={() => (sug.close(), setDraft(null))}
+          onBlur={() => (sug.close(), setDraft(null), setBarFocused(false))}
         />
+        {barFocused && <FormulaMirror input={bar} text={barText} />}
+        </span>
         {sug.list}
         {curView?.issue && <span className={`issue ${curView.issue.level}`} title={curView.issue.message}>{curView.issue.message}</span>}
       </div>
       <div className="sheet-grid" ref={setBox}>
+        <PointingContext.Provider value={pt.pointing}>
         <RefEditorContext.Provider value={editing}>
         <DataEditor
+          highlightRegions={pt.regions}
+          isOutsideClick={pt.isOutsideClick}
           provideEditor={provideEditor}
           ref={ref}
           width="100%"
@@ -520,6 +533,7 @@ export function SheetView(p: SheetProps) {
           rowHeight={26}
         />
         </RefEditorContext.Provider>
+        </PointingContext.Provider>
         {/* A move's preview (headerDrag.ts): the block being dragged and where it lands. */}
         <div ref={block} className="drag-block" />
         <div ref={line} className="drag-line" />
