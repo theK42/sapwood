@@ -552,15 +552,15 @@ describe("implicit intersection", () => {
   it("reads a range's cell in the formula's own row or column where one value goes", () => {
     const { s, e } = data();
     e.batch(() => {
-      e.set(s, "D3", "=A1:A6");
+      e.set(s, "D3", "=A1:A6+0"); // bare, it would spill (a scratch sheet)
       e.set(s, "E3", "=A1:A6*2");
       e.set(s, "F3", "=ISNUMBER(A1:A6)");
       e.set(s, "G3", "=ABS(-A1:A6)");
       e.set(s, "H3", "=SUM(A1:A6)"); // a list takes it whole
       e.set(s, "I3", "=COUNTIF(B1:B6, A1:A6)"); // the criterion is A3
       e.set(s, "C21", "=A20:H20+0"); // a row: the formula's column
-      e.set(s, "D10", "=A1:A6"); // no cell in row 10
-      e.set(s, "J3", "=A1:B6"); // a block: row 3 has two cells here
+      e.set(s, "D10", "=A1:A6+0"); // no cell in row 10
+      e.set(s, "J3", "=A1:B6+0"); // a block: no cell in column J
       e.set(s, "K4", "=INDEX(A1:B6,0,1)*1"); // a computed array: its first value
     });
     expect(e.get(s, "D3")).toBe(3);
@@ -580,7 +580,7 @@ describe("implicit intersection", () => {
     const t = wb.addSheet("Totals", "root", "scratch");
     e.set(t, "B3", "=Scratch!A1:B6+0");
     expect(e.get(t, "B3")).toBe(30); // a block: its cell in both the row and the column, Scratch!B3
-    e.set(t, "C3", "=Scratch!A1:A6");
+    e.set(t, "C3", "=Scratch!A1:A6+0");
     expect(e.get(t, "C3")).toBe(3);
     e.insertRows(t, 1, 2);
     expect(e.get(t, "C5")).toBe(5);
@@ -588,3 +588,151 @@ describe("implicit intersection", () => {
     expect(e.get(t, "C1")).toBe(1);
   });
 });
+
+describe("spilling, on scratch sheets", () => {
+  /** A1:A6 with repeats; rows to 10 and columns to H, to spill into. */
+  function data() {
+    const { wb, s, e } = setup();
+    e.batch(() => {
+      ["a", "b", "a", "c", "b", "a"].forEach((v, i) => e.set(s, `A${i + 1}`, v));
+      e.set(s, "H10", "end");
+    });
+    return { wb, s, e };
+  }
+  const col = (e: Engine, s: string, c: string, n: number) => Array.from({ length: n }, (_, i) => e.get(s, `${c}${i + 1}`));
+
+  it("shows an array in the cells below and to the right, which formulas read", () => {
+    const { s, e } = data();
+    e.batch(() => {
+      e.set(s, "C1", "=UNIQUE(A1:A6)");
+      e.set(s, "D2", '=C2&"!"');
+      e.set(s, "E1", "=COUNTA(C1:C9)");
+      e.set(s, "F1", "=ROWS(C1#)");
+    });
+    expect(col(e, s, "C", 4)).toEqual(["a", "b", "c", null]);
+    expect(e.get(s, "D2")).toBe("b!");
+    expect(e.get(s, "E1")).toBe(3);
+    expect(e.get(s, "F1")).toBe(3);
+    expect(e.cellById(s, ...ids(e, s, "C2")).spilled).toBe(true);
+    expect(e.content(s, ...ids(e, s, "C2"))).toBe(null); // nothing stored there
+    // Grows and shrinks with its data; readers follow.
+    e.set(s, "A6", "d");
+    expect(col(e, s, "C", 5)).toEqual(["a", "b", "c", "d", null]);
+    expect([e.get(s, "E1"), e.get(s, "F1")]).toEqual([4, 4]);
+    e.batch(() => ["A3", "A4", "A5", "A6"].forEach((a) => e.set(s, a, "")));
+    expect(col(e, s, "C", 4)).toEqual(["a", "b", null, null]); // the blanks are one more value, as in Excel
+    expect([e.get(s, "E1"), e.get(s, "F1")]).toEqual([2, 3]);
+  });
+
+  it("is #SPILL! while something is in the way, and spills again once it's gone", () => {
+    const { s, e } = data();
+    e.set(s, "C1", "=UNIQUE(A1:A6)");
+    e.set(s, "C3", "x");
+    expect(code(e.get(s, "C1"))).toBe("#SPILL!");
+    expect(e.get(s, "C2")).toBe(null);
+    e.set(s, "C3", "");
+    expect(col(e, s, "C", 3)).toEqual(["a", "b", "c"]);
+    // Typing over a spilled cell blocks it too; clearing a spilled cell does nothing.
+    e.set(s, "C2", "");
+    expect(e.get(s, "C2")).toBe("b");
+    e.set(s, "C2", "=1+1");
+    expect(code(e.get(s, "C1"))).toBe("#SPILL!");
+    expect(e.get(s, "C2")).toBe(2);
+    e.set(s, "C2", "");
+    expect(e.get(s, "C2")).toBe("b");
+  });
+
+  it("gives way between two spills, and takes its spill back when it's no longer an array", () => {
+    const { s, e } = data();
+    e.batch(() => {
+      e.set(s, "C1", "=UNIQUE(A1:A6)");
+      e.set(s, "B3", "=TRANSPOSE(A1:A3)"); // across C3: in the way of C1's, or C1's in its
+    });
+    expect([code(e.get(s, "C1")), code(e.get(s, "B3"))].filter(Boolean)).toEqual(["#SPILL!"]);
+    e.set(s, "C1", "=1");
+    expect([e.get(s, "B3"), e.get(s, "C3"), e.get(s, "D3")]).toEqual(["a", "b", "a"]);
+    expect(e.get(s, "C2")).toBe(null);
+  });
+
+  it("needs room: #SPILL! until the sheet has the rows, with how many", () => {
+    const { s, e } = setup();
+    e.batch(() => ["x", "y", "z"].forEach((v, i) => e.set(s, `A${i + 1}`, v)));
+    e.set(s, "B3", "=A1:A3");
+    expect(code(e.get(s, "B3"))).toBe("#SPILL!");
+    expect(e.spillNeeds(s, ...ids(e, s, "B3"))).toEqual({ rows: 2, cols: 0 });
+    e.insertRows(s, 4, 2);
+    expect(col(e, s, "B", 5)).toEqual([null, null, "x", "y", "z"]);
+    expect(e.spillNeeds(s, ...ids(e, s, "B3"))).toBe(null);
+  });
+
+  it("moves with its formula, and goes with it", () => {
+    const { s, e } = data();
+    e.set(s, "C1", "=SORT(A1:A6)");
+    expect(col(e, s, "C", 6)).toEqual(["a", "a", "a", "b", "b", "c"]);
+    e.insertRows(s, 1, 1);
+    expect(col(e, s, "C", 7)).toEqual([null, "a", "a", "a", "b", "b", "c"]);
+    e.deleteRows(s, 2, 1); // the formula's row: its spill goes too
+    expect(col(e, s, "C", 6)).toEqual([null, null, null, null, null, null]);
+  });
+
+  it("is a cycle when its result would land on what it reads, directly or not", () => {
+    const { s, e } = data();
+    e.set(s, "C1", "=C2:C4");
+    expect(code(e.get(s, "C1"))).toBe("#CYCLE!");
+    expect(e.get(s, "C2")).toBe(null);
+    // C1 spills into C2, which D1 reads, which A3 reads, which C1 reads.
+    e.batch(() => {
+      e.set(s, "C1", "=UNIQUE(A1:A6)");
+      e.set(s, "D1", '=C2&""');
+      e.set(s, "A3", "=D1");
+    });
+    expect(code(e.get(s, "C1"))).toBe("#CYCLE!");
+  });
+
+  it("spills SEQUENCE, FILTER and ARRAYFORMULA, whose operators work cell by cell", () => {
+    const { s, e } = data();
+    e.batch(() => {
+      e.set(s, "C1", "=SEQUENCE(3, 2, 10, 5)");
+      e.set(s, "E1", '=FILTER(A1:A6, A1:A6 <> "a")');
+      e.set(s, "F1", '=FILTER(A1:A6, A1:A6 = "z", "none")');
+      e.set(s, "G1", '=ARRAYFORMULA(A1:A3 & "!")');
+      e.set(s, "H1", '=SUMPRODUCT((A1:A6 = "a") * 1)');
+      e.set(s, "H2", '=ROWS(FILTER(A1:A6, A1:A6 = "z"))');
+    });
+    expect([col(e, s, "C", 4), col(e, s, "D", 4)]).toEqual([[10, 20, 30, null], [15, 25, 35, null]]);
+    expect(col(e, s, "E", 4)).toEqual(["b", "c", "b", null]);
+    expect(e.get(s, "F1")).toBe("none");
+    expect(col(e, s, "G", 3)).toEqual(["a!", "b!", "a!"]);
+    expect(e.get(s, "H1")).toBe(3);
+    expect(code(e.get(s, "H2"))).toBe("#CALC!");
+  });
+
+  it("on a data sheet, spills in the rows that hold no data, and never into them", () => {
+    const wb = new Workbook();
+    const s = wb.addSheet("Data", "root", "data");
+    const e = new Engine(wb);
+    e.batch(() => {
+      ["Weapon", "Weapon", "", "#totals"].forEach((t, i) => t && e.set(s, `A${i + 1}`, t));
+      e.set(s, "B1", "sword");
+      e.set(s, "B2", "axe");
+      e.set(s, "D1", "=SEQUENCE(3)"); // an entity's field: one value
+      e.set(s, "D4", "=SEQUENCE(3)"); // a #comment row: spills into the blank rows below
+      e.set(s, "H8", "end");
+    });
+    expect([e.get(s, "D1"), e.get(s, "D2")]).toEqual([1, null]);
+    expect([e.get(s, "D4"), e.get(s, "D5"), e.get(s, "D6")]).toEqual([1, 2, 3]);
+    e.set(s, "A6", "Weapon"); // row 6 becomes an entity's
+    expect(code(e.get(s, "D4"))).toBe("#SPILL!");
+    expect(e.get(s, "D5")).toBe(null);
+    e.set(s, "A6", "");
+    expect(e.get(s, "D6")).toBe(3);
+    e.set(s, "A4", "Weapon"); // and the formula's own row
+    expect([e.get(s, "D4"), e.get(s, "D5")]).toEqual([1, null]);
+  });
+});
+
+function ids(e: Engine, s: string, a1: string): [string, string] {
+  const m = /^([A-Z]+)(\d+)$/.exec(a1)!;
+  const sh = e.wb.sheet(s);
+  return [sh.rows.idAt(Number(m[2])), sh.cols.idAt(m[1]!.charCodeAt(0) - 64)];
+}

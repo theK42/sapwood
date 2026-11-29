@@ -17,6 +17,12 @@ import {
 
 export interface Ctx {
   eval(e: Expr): Value;
+  /**
+   * Evaluate in array mode, as functions that want arrays read their arguments (FILTER's
+   * conditions, SUMPRODUCT, ARRAYFORMULA): operators work cell by cell over ranges and arrays
+   * (`A1:A9 > 1` is a column of TRUE/FALSE) instead of reading the formula's row of them.
+   */
+  evalArray(e: Expr): Value;
   entity(id: string): EntityValue | FError;
   entityField(id: string, field: string): Value;
   /** Every entity of a type the formula can reach, in document order: their IDs, or one field of each. */
@@ -235,9 +241,11 @@ export const FUNCTIONS: Record<string, Fn> = {
     return e ?? (xs.length ? xs.reduce((a, b) => a * b, 1) : 0); // no numbers at all: 0, as in Excel
   },
   /** Elementwise products, summed. Arrays the same shape; what isn't a number counts as 0. */
+  /** ARRAYFORMULA(expression), as in Google Sheets: the expression in array mode (Ctx.evalArray). */
+  ARRAYFORMULA: (args, ctx) => (args.length === 1 ? ctx.evalArray(args[0]!) : err("#VALUE!")),
   SUMPRODUCT: (args, ctx) => {
     if (args.length === 0) return err("#VALUE!");
-    const arrays = args.map((a) => asArray(ctx.eval(a)));
+    const arrays = args.map((a) => asArray(ctx.evalArray(a))); // SUMPRODUCT((A1:A9>1)*B1:B9)
     const h = arrays[0]!.rows.length;
     const w = arrays[0]!.rows[0]?.length ?? 0;
     if (arrays.some((a) => a.rows.length !== h || (a.rows[0]?.length ?? 0) !== w)) return err("#VALUE!");

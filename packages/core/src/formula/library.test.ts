@@ -13,6 +13,7 @@ function calc(formula: string, cells: Record<string, string> = {}): unknown {
   const wb = new Workbook();
   const s = wb.addSheet("Scratch", "root", "scratch");
   const e = new Engine(wb);
+  e.spills = false; // an array shows its top-left value
   e.batch(() => {
     for (const [a, v] of Object.entries(cells)) e.set(s, a, v);
     e.set(s, "Z1", formula);

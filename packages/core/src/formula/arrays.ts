@@ -1,18 +1,19 @@
 // Excel's functions that make arrays (MMULT, FREQUENCY, LINEST, LOGEST, CHOOSECOLS,
 // CHOOSEROWS, UNIQUE) and a few text ones (DOLLAR, FIXED, NUMBERVALUE, ERROR.TYPE), written
-// here because formula.js's are wrong or missing. A cell shows an array's top-left value until
-// spilling is built; inside other functions the whole array is there (INDEX(LINEST(...), 1, 2)).
+// here because formula.js's are wrong or missing. On a scratch sheet an array spills into the
+// cells below and to the right (engine.ts); elsewhere a cell shows its top-left value.
 
 import type { Expr } from "./bind.ts";
 import { numberList } from "./library.ts";
-import { type ArrayValue, type FError, type Scalar, type Value, compare, err, isArray, isErr, scalar, toBool, toNumber, toText } from "./values.ts";
+import { type ArrayValue, FError, type Scalar, type Value, compare, err, isArray, isErr, scalar, toBool, toNumber, toText } from "./values.ts";
 
-type Ctx = { eval(e: Expr): Value };
+type Ctx = { eval(e: Expr): Value; evalArray(e: Expr): Value };
 type Fn = (args: Expr[], ctx: Ctx) => Value;
 
 const NUM = err("#NUM!");
 const VALUE = err("#VALUE!");
 const NA = err("#N/A");
+const EMPTY = () => new FError("#CALC!", "The result is empty");
 
 const asArray = (v: Value): ArrayValue => (isArray(v) ? v : { kind: "array", rows: [[scalar(v)]] });
 const array = (rows: Scalar[][]): ArrayValue => ({ kind: "array", rows });
@@ -166,7 +167,7 @@ function formatted(args: Expr[], ctx: Ctx, max: number, f: (x: number, d: number
   return f(roundTo(x, d), d, flag);
 }
 
-const ERROR_NUMBERS: Record<string, number> = { "#NULL!": 1, "#DIV/0!": 2, "#VALUE!": 3, "#REF!": 4, "#NAME?": 5, "#NUM!": 6, "#N/A": 7 };
+const ERROR_NUMBERS: Record<string, number> = { "#NULL!": 1, "#DIV/0!": 2, "#VALUE!": 3, "#REF!": 4, "#NAME?": 5, "#NUM!": 6, "#N/A": 7, "#SPILL!": 9, "#CALC!": 14 };
 
 export const ARRAYS: Record<string, Fn> = {
   MMULT: (args, ctx) => {
@@ -227,8 +228,48 @@ export const ARRAYS: Record<string, Fn> = {
       else groups.push({ line, n: 1 });
     }
     const kept = groups.filter((g) => !once || g.n === 1).map((g) => g.line);
-    if (kept.length === 0) return VALUE;
+    if (kept.length === 0) return EMPTY();
     return array(byCol ? kept[0]!.map((_, r) => kept.map((line) => line[r] ?? null)) : kept);
+  },
+
+  /** SEQUENCE(rows, [columns], [start], [step]): numbers counting along each row, then down. */
+  SEQUENCE: (args, ctx) => {
+    if (args.length < 1 || args.length > 4) return VALUE;
+    const n: number[] = [];
+    for (const [i, d] of [[0, 1], [1, 1], [2, 1], [3, 1]] as const) {
+      const x = args[i] ? toNumber(ctx.eval(args[i])) : d; // a blank cell is 0, not left out
+      if (isErr(x)) return x;
+      n.push(i < 2 ? Math.trunc(x) : x);
+    }
+    const [rows, cols, start, step] = n as [number, number, number, number];
+    if (rows < 0 || cols < 0) return VALUE;
+    if (rows === 0 || cols === 0) return EMPTY();
+    if (rows * cols > 1_000_000) return NUM;
+    return array(Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => start + (r * cols + c) * step)));
+  },
+  /**
+   * FILTER(array, include, [if_empty]): the rows of an array where include (a column as tall)
+   * is true, or its columns where include (a row as wide) is; if_empty, or #CALC!, if none.
+   */
+  FILTER: (args, ctx) => {
+    if (args.length < 2 || args.length > 3) return VALUE;
+    const a = asArray(ctx.eval(args[0]!));
+    const inc = asArray(ctx.evalArray(args[1]!)); // FILTER(A1:C9, B1:B9 > 30)
+    const h = a.rows.length;
+    const w = a.rows[0]?.length ?? 0;
+    const flags = inc.rows.flat();
+    const byRow = inc.rows.length === h && (inc.rows[0]?.length ?? 0) === 1;
+    const byCol = inc.rows.length === 1 && (inc.rows[0]?.length ?? 0) === w;
+    if (!byRow && !byCol) return VALUE;
+    const keep: boolean[] = [];
+    for (const f of flags) {
+      if (isErr(f)) return f;
+      if (typeof f === "string") return VALUE;
+      keep.push(f === true || (typeof f === "number" && f !== 0));
+    }
+    const out = byRow && !(byCol && h === 1) ? a.rows.filter((_, r) => keep[r]) : a.rows.map((row) => row.filter((_, c) => keep[c]));
+    if (out.length === 0 || out[0]!.length === 0) return args[2] ? ctx.eval(args[2]) : new FError("#CALC!", "No rows match");
+    return array(out);
   },
 
   /** DOLLAR(number, [decimals]): "$1,234.57", negatives in brackets: "($1,234.57)". */

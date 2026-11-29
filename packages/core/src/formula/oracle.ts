@@ -42,7 +42,7 @@ const FIN = [
  * Functions that make arrays: IronCalc can't spill one into a single test cell, so each call
  * reads three of its cells and its shape instead.
  */
-const ARRAY_RESULTS = new Set(["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE"]);
+const ARRAY_RESULTS = new Set(["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE", "SEQUENCE", "FILTER"]);
 const fingerprint = (call: string): string => {
   const at = (r: number, c: number) => `IFERROR(ROUND(INDEX(${call},${r},${c}),9),"E")`;
   return `=${at(1, 1)}&"|"&${at(1, 2)}&"|"&${at(2, 1)}&"|"&IFERROR(ROWS(${call})&"x"&COLUMNS(${call}),"E")`;
@@ -139,6 +139,7 @@ export function runOracle(o: Options): Map<string, Call[]> {
   const s = wb.addSheet("Sheet1", "root", "scratch");
   const e = new Engine(wb);
   e.intersection = "first"; // as IronCalc shows it: a spill's first cell (engine.ts)
+  e.spills = false; // one value a cell: the formulas are a column of cells
   const m = new Model("oracle", "en", "UTC", "en");
   e.batch(() => {
     Object.values(DATA).forEach((vs, c) => vs.forEach((v, r) => v !== "" && (e.setAt(s, r + 1, c + 1, v), m.setUserInput(0, r + 1, c + 1, v))));
@@ -210,6 +211,7 @@ export function disputed(c: Call): string | null {
   // first, as Sapwood's "first" intersection does), but IronCalc doesn't spill these.
   if (/^=IS[A-Z]+\([A-F]\d:[A-F]\d\)$/.test(c.f)) return "a range in an IS function: IronCalc doesn't spill it";
   if (/^=COUNTIFS\(/.test(c.f) && c.f.slice(9, -1).split(",").some((a, i) => i % 2 === 1 && a.includes(":"))) return "a range as a COUNTIFS criterion: IronCalc doesn't spill it";
+  if (/SEQUENCE\([^()]*:/.test(c.f)) return "a range as a SEQUENCE count: IronCalc doesn't spill it";
   if (/UNIQUE\([^,()]+,[^()]*:/.test(c.f)) return "a range as UNIQUE's by_col or exactly_once: IronCalc doesn't spill it";
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";

@@ -82,7 +82,7 @@ export function SheetView(p: SheetProps) {
   const [pinned, setPinned] = useState("");
   const [topRow, setTopRow] = useState(0);
   const [draft, setDraft] = useState<string | null>(null);
-  const [tip, setTip] = useState<{ x: number; y: number; issue: Issue } | null>(null);
+  const [tip, setTip] = useState<{ x: number; y: number; level: Issue["level"]; message: string } | null>(null);
   const [widths, setWidths] = useState<Record<number, number>>({});
   const [menu, setMenu] = useState<{ x: number; y: number; rect: Rect; cell: { row: number; col: number } | null; whole: Axis | null } | null>(null);
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -444,7 +444,11 @@ export function SheetView(p: SheetProps) {
         {barFocused && <FormulaMirror input={bar} text={barText} />}
         </span>
         {sug.list}
-        {curView?.issue && <span className={`issue ${curView.issue.level}`} title={curView.issue.message}>{curView.issue.message}</span>}
+        {curView?.issue ? (
+          <span className={`issue ${curView.issue.level}`} title={curView.issue.message}>{curView.issue.message}</span>
+        ) : (
+          curView?.why && <span className="issue error" title={curView.why}>{curView.why}</span>
+        )}
       </div>
       <div className="sheet-grid" ref={setBox}>
         <PointingContext.Provider value={pt.pointing}>
@@ -519,8 +523,9 @@ export function SheetView(p: SheetProps) {
           onColumnResize={(_c, w, i) => setWidths((x) => ({ ...x, [i]: w }))}
           onItemHovered={(e) => {
             if (e.kind !== "cell") return setTip(null);
-            const issue = g.cell(e.location[1], e.location[0]).issue;
-            setTip(issue ? { x: e.bounds.x + e.bounds.width, y: e.bounds.y, issue } : null);
+            const v = g.cell(e.location[1], e.location[0]);
+            const at = { x: e.bounds.x + e.bounds.width, y: e.bounds.y };
+            setTip(v.issue ? { ...at, level: v.issue.level, message: v.issue.message } : v.why ? { ...at, level: "error", message: v.why } : null);
           }}
           getRowThemeOverride={(row) => {
             const l = g.rowLevel(row);
@@ -552,8 +557,8 @@ export function SheetView(p: SheetProps) {
         />
       )}
       {tip && (
-        <div className={`tip ${tip.issue.level}`} style={{ left: tip.x + 4, top: tip.y }}>
-          {tip.issue.message}
+        <div className={`tip ${tip.level}`} style={{ left: tip.x + 4, top: tip.y }}>
+          {tip.message}
         </div>
       )}
     </div>

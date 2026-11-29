@@ -18,7 +18,8 @@ export type Expr =
   | { k: "str"; v: string }
   | { k: "bool"; v: boolean }
   | { k: "err"; v: ErrorCode }
-  | { k: "ref"; sheet: SheetId; explicit: boolean; p: BoundPoint }
+  /** `spill`: `A1#`, the whole array the formula at A1 spills. */
+  | { k: "ref"; sheet: SheetId; explicit: boolean; p: BoundPoint; spill?: true }
   | { k: "range"; sheet: SheetId; explicit: boolean; a: BoundPoint; b: BoundPoint }
   | { k: "name"; name: string }
   | { k: "call"; fn: string; args: Expr[] }
@@ -76,7 +77,8 @@ export function bind(raw: RawExpr, host: Host): Expr {
         return e;
       case "ref": {
         const sheet = sheetOf(e.sheet);
-        return { k: "ref", sheet, explicit: e.sheet !== null, p: point(sheet, e.a) };
+        const p = point(sheet, e.a);
+        return e.spill ? { k: "ref", sheet, explicit: e.sheet !== null, p, spill: true } : { k: "ref", sheet, explicit: e.sheet !== null, p };
       }
       case "range": {
         const sheet = sheetOf(e.sheet);
@@ -123,7 +125,7 @@ function renderExpr(e: Expr, host: Host, outer: number): string {
       return e.name;
     case "ref": {
       const p = renderPoint(host, e.sheet, e.p);
-      return p === null ? "#REF!" : sheetPrefix(host, e.sheet, e.explicit) + p;
+      return p === null ? "#REF!" : sheetPrefix(host, e.sheet, e.explicit) + p + (e.spill ? "#" : "");
     }
     case "range": {
       if (!host.wb.sheets.has(e.sheet)) return "#REF!"; // its sheet was removed
@@ -259,7 +261,7 @@ function renderRaw(e: RawExpr, at: { row: number; col: number } | null, outer = 
     case "name":
       return e.name;
     case "ref":
-      return sheetText(e.sheet) + point(e.a, at);
+      return sheetText(e.sheet) + point(e.a, at) + (e.spill ? "#" : "");
     case "range":
       return sheetText(e.sheet) + point(e.a, at) + ":" + point(e.b, at);
     case "call":

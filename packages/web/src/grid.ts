@@ -16,6 +16,9 @@ import { refTarget, type RefTarget } from "./suggest.ts";
 /** Empty rows and columns shown past the sheet's end. */
 export const SPARE_ROWS = 100;
 export const SPARE_COLS = 6;
+/** The most rows (columns) a typed formula's spill adds to the sheet; past that it shows #SPILL!. */
+const MAX_SPILL_ROWS = 10_000;
+const MAX_SPILL_COLS = 200;
 
 export interface CellView {
   /** As shown. */
@@ -29,6 +32,10 @@ export interface CellView {
   issue: Issue | null;
   /** A struct, union, list of them or json value: shown as its summary, edited in the panel. */
   panel?: boolean;
+  /** Part of a formula's spilled array: shown, but holding nothing typed. */
+  spilled?: boolean;
+  /** Why a formula's error is one ("D4 is in the way of its result"), when it says. */
+  why?: string;
 }
 
 export interface CellEdit {
@@ -173,12 +180,14 @@ export class SheetGrid {
     this.check();
     const issue = this.issues.get(`${r}|${c}`) ?? (col === 0 ? (this.rowIssues.get(r) ?? null) : null);
     const format = this.project.format(this.sheet, r, c);
-    if (input === "" && !issue && !format) return EMPTY;
-    const { value, formula } = this.project.engine.cellById(this.sheet, r, c);
+    const { value, formula, spilled } = this.project.engine.cellById(this.sheet, r, c);
+    if (input === "" && !issue && !format && !spilled) return EMPTY;
     // A formula's date or duration shows as one (2026-11-14, 1h 5m 30s), not as its serial number.
-    const time = formula && typeof value === "number" ? this.project.engine.timeKind(this.sheet, r, c) : null;
+    const time = (formula || spilled) && typeof value === "number" ? this.project.engine.timeKind(this.sheet, r, c) : null;
     const text = time === "date" ? showDate(value as number) : time === "duration" ? showDuration(value as number) : shown(value);
-    const view: CellView = { text, input, formula, number: typeof value === "number", error: isErr(value), format, issue };
+    const view: CellView = { text, input, formula: formula || spilled, number: typeof value === "number", error: isErr(value), format, issue };
+    if (spilled) view.spilled = true;
+    if (isErr(value) && value.detail) view.why = `${value.code} ${value.detail}`;
     const f = this.fieldAt(row, col);
     if (f && inPanel(f.type)) {
       view.panel = true;
@@ -387,6 +396,16 @@ export class SheetGrid {
         edits.push(p.set(this.sheet, a1, this.typed(c.row, c.col, c.input)));
         if (c.format !== undefined) edits.push(p.setFormat(this.sheet, a1, c.format));
       }
+      // A formula typed whose array needs more rows or columns than the sheet has: add them, so it spills.
+      const s = p.wb.sheet(this.sheet);
+      let rows = 0;
+      let cols = 0;
+      for (const c of cells) {
+        const need = p.engine.spillNeeds(this.sheet, s.rows.idAt(c.row + 1), s.cols.idAt(c.col + 1));
+        if (need) (rows = Math.max(rows, need.rows)), (cols = Math.max(cols, need.cols));
+      }
+      if (rows > 0 && rows <= MAX_SPILL_ROWS) edits.push(p.insert(this.sheet, "row", s.rows.length + 1, rows));
+      if (cols > 0 && cols <= MAX_SPILL_COLS) edits.push(p.insert(this.sheet, "col", s.cols.length + 1, cols));
     });
   }
 

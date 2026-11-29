@@ -388,6 +388,7 @@ Child rows under a parent are explicitly **not** supported.
 - **Pack reachability.** **Decided.** A formula may only read cells on sheets in its own pack or an ancestor pack. This is the same rule as for refs (§7.2), so the UI only has one rule to explain.
 - **No external I/O functions.** `IMPORTDATA`, `IMPORTRANGE`, web fetches and similar are not provided (§11.5).
 - **Errors:** a formula error in a bound cell is a validation error. In scratch it is only displayed.
+- **Arrays and ranges.** **Decided.** A range where one value goes reads the formula's own row of it (implicit intersection, as in Sheets), so `=C2:C50 * 2` works on every row. An array result spills into the cells below and to the right, as in Excel 365 and Sheets, but only in scratch: on a scratch sheet, or in rows of a data sheet that hold no data, outside columns A and B. A bound cell holds one value, so there an array shows its top-left value. Spilled cells hold nothing; a spill blocked by content, or by a row holding data, is `#SPILL!`. `FILTER`'s conditions, `SUMPRODUCT` and `ARRAYFORMULA` evaluate in array mode, where operators work cell by cell. Details in [formula-functions.md](formula-functions.md).
 - **Evaluation** is incremental over a dependency graph, in `@thek42/sapwood-core`, and runs on both client and server. `ENTITIES(type, field)` depends on the column as a whole, so a reader of every entity's field costs one dependency, not one per entity.
 
 ### 6.6 Copy/paste

@@ -21,12 +21,12 @@ import { bind, BindError, render, shift, type BoundPoint, type Expr } from "./bi
 import type { Content } from "./content.ts";
 import { callFunction, type Ctx } from "./functions.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "./model.ts";
-import { colToNumber, FormulaSyntaxError, parseFormula } from "./parse.ts";
+import { colToNumber, FormulaSyntaxError, numberToCol, parseFormula } from "./parse.ts";
 import { DATE_RESULTS, DURATION_RESULTS } from "./dates.ts";
 import { dateSerial, durationDays, type TimeKind } from "./time.ts";
 import {
   type ArrayValue, type EntityValue, type Scalar, type Value,
-  compare, err, FError, isEntity, isErr, scalar, toNumber, toText,
+  compare, err, FError, isArray, isEntity, isErr, scalar, toNumber, toText,
 } from "./values.ts";
 
 type Key = string;
@@ -36,6 +36,8 @@ const fieldKey = (type: string, field: string): string => `${type}\u0000${field}
 // Constant cells share these rather than each holding empty sets.
 const NONE: ReadonlySet<never> = new Set();
 const NO_RANGES: readonly RangeDep[] = [];
+/** The most cells one formula's array may spill into. */
+const SPILL_LIMIT = 100_000;
 /** Past this many changed cells (or rows), readers of changes are told "all" instead. */
 const CHANGE_LIMIT = 20_000;
 
@@ -88,6 +90,15 @@ interface Cell {
   fields: ReadonlySet<string>;
   /** The value depends, directly or through other cells, on the entity index. */
   usesIndex: boolean;
+  /**
+   * Spills, on scratch sheets: a formula whose result is an array shows it in the cells below
+   * and to its right. Those cells hold no content of their own: `spillOf` is their formula's
+   * key. The formula keeps the cells it spilled into (`spill`) and its whole array (`array`),
+   * for `A1#`.
+   */
+  spillOf: Key | null;
+  spill: Key[] | null;
+  array: Scalar[][] | null;
 }
 
 interface EntityRec {
@@ -180,6 +191,17 @@ export class Engine {
    * a single test cell shows the spill's first value.
    */
   intersection: "row" | "first" = "row";
+  /**
+   * Arrays spill (below), or a cell shows just its top-left value: for tests and the oracle,
+   * which look at one cell a formula.
+   */
+  spills = true;
+  /** Formulas whose result is an array where it may spill: they spill, or would. */
+  private anchors = new Set<Key>();
+  /** How often each spilled in this recalc: a spill that keeps changing what it reads is a cycle. */
+  private respills = new Map<Key, number>();
+  /** Those that don't fit: the rows and columns they'd need added. */
+  private spillRoom = new Map<Key, { rows: number; cols: number }>();
   /** Formulas that called ROW() or COLUMN(), or picked a range's cell by where they are. */
   private positional = new Set<Key>();
   private scope: EvalScope = { owner: null, hostSheet: null, reachFrom: null, ruleEntity: null, collect: null };
@@ -247,10 +269,19 @@ export class Engine {
   }
 
   /** A cell by stable IDs, without materialising rows or columns. */
-  cellById(sheet: SheetId, row: RowId, col: ColId): { value: Scalar; formula: boolean } {
+  cellById(sheet: SheetId, row: RowId, col: ColId): { value: Scalar; formula: boolean; spilled: boolean } {
     this.flush();
     const c = this.grid.get(sheet)?.get(col)?.get(row);
-    return { value: c?.value ?? null, formula: c?.formula != null || c?.invalidText != null };
+    return { value: c?.value ?? null, formula: c?.formula != null || c?.invalidText != null, spilled: c?.spillOf != null };
+  }
+
+  /**
+   * The rows and columns a formula's array needs added below and to the right of the sheet's
+   * to spill (it shows #SPILL! until then); null if it needs none.
+   */
+  spillNeeds(sheet: SheetId, row: RowId, col: ColId): { rows: number; cols: number } | null {
+    this.flush();
+    return this.spillRoom.get(keyOf(sheet, row, col)) ?? null;
   }
 
   /**
@@ -368,6 +399,7 @@ export class Engine {
     if (content === null || "v" in content) return this.setValue(sheet, row, col, content === null ? null : content.v);
     if ("f" in content) return this.setFormula(sheet, row, col, "", () => content.f);
     const k = keyOf(sheet, row, col);
+    this.overwrite(k, false);
     this.noteChanged(k, sheet, row);
     const c = this.cells.get(k) ?? this.newCell(sheet, row, col);
     this.commitDeps(c, null);
@@ -416,7 +448,7 @@ export class Engine {
   /** A cell's stored content. */
   content(sheet: SheetId, row: RowId, col: ColId): Content {
     const c = this.cells.get(keyOf(sheet, row, col));
-    if (!c) return null;
+    if (!c || c.spillOf !== null) return null;
     if (c.invalidText !== null) {
       const e = c.value as FError;
       return { bad: c.invalidText, code: e.code, message: e.detail ?? "" };
@@ -595,8 +627,28 @@ export class Engine {
     this.setValue(sheet, row, col, parseInput(input));
   }
 
+  /**
+   * Before content is written to a cell: a spilled cell becomes the writer's (its formula
+   * finds it in the way); a formula that spilled takes its spill back. False when there's
+   * nothing to do: clearing a spilled cell, which has no content to clear.
+   */
+  private overwrite(k: Key, clearing: boolean): boolean {
+    const c = this.cells.get(k);
+    if (!c) return true;
+    if (c.spillOf !== null) {
+      if (clearing) return false;
+      this.pending.push(c.spillOf);
+      c.spillOf = null;
+      c.value = null;
+    }
+    if (this.anchors.delete(k)) this.pending.push(...this.unspill(c));
+    this.spillRoom.delete(k);
+    return true;
+  }
+
   private setValue(sheet: SheetId, row: RowId, col: ColId, value: Scalar): void {
     const k = keyOf(sheet, row, col);
+    if (!this.overwrite(k, value === null)) return;
     this.noteChanged(k, sheet, row);
     let c = this.cells.get(k);
     if (value === null && c) {
@@ -617,6 +669,7 @@ export class Engine {
 
   private setFormula(sheet: SheetId, row: RowId, col: ColId, text: string, make: () => Expr): void {
     const k = keyOf(sheet, row, col);
+    this.overwrite(k, false);
     this.noteChanged(k, sheet, row);
     const c = this.cells.get(k) ?? this.newCell(sheet, row, col);
     try {
@@ -641,6 +694,7 @@ export class Engine {
     const c: Cell = {
       key: k, sheet, row, col, formula: null, invalidText: null, value: null, state: "fresh",
       waiting: false, deps: NONE, ranges: NO_RANGES, ents: NONE, types: NONE, fields: NONE, usesIndex: false,
+      spillOf: null, spill: null, array: null,
     };
     this.cells.set(k, c);
     let g = this.grid.get(sheet);
@@ -697,6 +751,7 @@ export class Engine {
     }
     for (const rd of this.sheetRanges.get(sheet) ?? []) this.pending.push(rd.owner);
     for (const k of this.positional) if (this.cells.get(k)?.sheet === sheet) this.pending.push(k);
+    for (const k of this.anchors) if (this.cells.get(k)?.sheet === sheet) this.pending.push(k); // spill again where they now are
     if (cols) {
       this.reindexRanges(sheet);
       const live = this.wb.sheet(sheet).cols.liveIds();
@@ -842,12 +897,16 @@ export class Engine {
     this.rangeCache.clear();
   }
 
-  /** Breadth-first from the changed cells: every formula downstream becomes stale. */
-  private markStale(seeds: Key[]): Key[] {
+  /**
+   * Breadth-first from the changed cells: every formula downstream becomes stale. With
+   * `watch`, whether it reached that one (a formula being computed, which stays as it is).
+   */
+  private markStale(seeds: Key[], watch?: { key: Key; reached: boolean }): Key[] {
     const order: Key[] = [];
     const ordered = new Set<Key>();
     const queue: Key[] = [];
     const visit = (k: Key): void => {
+      if (watch && k === watch.key) watch.reached = true;
       const c = this.cells.get(k);
       if (!c?.formula || c.state === "computing" || ordered.has(k)) return;
       c.state = "stale"; // fresh ones become stale; new formulas already are
@@ -944,7 +1003,27 @@ export class Engine {
       try {
         const raw = this.eval(c.formula);
         if (missing.length === 0 && waitingOn.length === 0) {
-          c.value = this.classifyColumns(c, this.toCellValue(raw), collect);
+          let spilled: Key[];
+          if (isArray(raw) && this.spills && this.maySpill(c, collect)) ({ value: c.value, changed: spilled } = this.spillFrom(c, raw, collect));
+          else {
+            c.value = this.classifyColumns(c, this.toCellValue(raw), collect);
+            spilled = this.anchors.delete(k) ? this.unspill(c) : [];
+            this.spillRoom.delete(k);
+          }
+          // Cells it spilled into, or out of: their readers read again once this round is done.
+          // If that comes back round to this formula (by what it reads now), its spill feeds
+          // its own inputs: a cycle.
+          this.commitDeps(c, collect);
+          if (spilled.length > 0) {
+            // (Only for a spill that landed: one in the way reads what blocks it, on purpose.)
+            const watch = { key: c.spill !== null ? k : "", reached: false };
+            deferred.push(...this.markStale(spilled, watch));
+            if (watch.reached) {
+              c.value = new FError("#CYCLE!", "Its result feeds back into what it reads");
+              const back = this.unspill(c);
+              if (back.length > 0) deferred.push(...this.markStale(back));
+            }
+          }
           c.usesIndex = collect.usesIndex;
           this.rangeCache.get(c.sheet)?.clear(); // a value on this sheet changed
           c.state = "fresh";
@@ -988,6 +1067,7 @@ export class Engine {
       }
     }
     closeLoop(null);
+    this.respills.clear();
     this.lastEvaluations = evaluations;
   }
 
@@ -1019,6 +1099,147 @@ export class Engine {
     return v;
   }
 
+  /**
+   * Whether a cell's formula may spill: anywhere on a scratch sheet; on a data sheet, outside
+   * columns A and B, in a row that holds no entity or singleton field (column A empty, or a
+   * #comment). An entity's field holds one value, so there an array shows its top-left one.
+   */
+  private maySpill(c: Cell, collect: Collect): boolean {
+    const s = this.wb.sheet(c.sheet);
+    if (s.kind !== "data") return true;
+    if ((s.cols.posOf(c.col) ?? 0) < 3) return false;
+    return !this.rowHolds(c.sheet, c.row, collect);
+  }
+
+  /** A data sheet's row holds data (an entity, a singleton's field): column A has a name. Read, so a change there re-runs us. */
+  private rowHolds(sheet: SheetId, row: RowId, collect: Collect): boolean {
+    const a = this.wb.sheet(sheet).cols.idAt(1);
+    collect.deps.add(keyOf(sheet, row, a));
+    const v = this.grid.get(sheet)?.get(a)?.get(row)?.value;
+    return v !== null && v !== undefined && !(typeof v === "string" && (v === "" || v.startsWith("#")));
+  }
+
+  /**
+   * Spill a formula's array into the cells below and to its right, as Excel 365 and Sheets
+   * do: its own cell shows the top-left value. On a data sheet, columns A and B and rows that
+   * hold data are in the way too (maySpill). Cells in the way (with content, or another
+   * formula's spill) make it #SPILL!, and it reads them, so it tries again once they're
+   * cleared. So does one too big for the sheet's rows or columns (spillNeeds). The cells
+   * spilled into, or out of, are returned: their readers must read again.
+   */
+  private spillFrom(c: Cell, arr: ArrayValue, collect: Collect): { value: Scalar; changed: Key[] } {
+    this.anchors.add(c.key);
+    this.spillRoom.delete(c.key);
+    const s = this.wb.sheet(c.sheet);
+    const r0 = s.rows.posOf(c.row);
+    const c0 = s.cols.posOf(c.col);
+    const h = arr.rows.length;
+    const w = arr.rows.reduce((m, r) => Math.max(m, r.length), 0);
+    const fail = (message: string) => ({ value: new FError("#SPILL!", message) as Scalar, changed: this.unspill(c) });
+    if (r0 === null || c0 === null) return { value: arr.rows[0]?.[0] ?? null, changed: this.unspill(c) }; // deleted
+    if (h === 0 || w === 0) return fail("The result is empty");
+    if (h * w > SPILL_LIMIT) return fail(`The result is ${h} by ${w}, too big to spill`);
+    const rows = Math.max(0, r0 + h - 1 - s.rows.length);
+    const cols = Math.max(0, c0 + w - 1 - s.cols.length);
+    if (rows > 0 || cols > 0) {
+      this.spillRoom.set(c.key, { rows, cols });
+      const need = [rows > 0 ? `${rows} more row${rows > 1 ? "s" : ""}` : "", cols > 0 ? `${cols} more column${cols > 1 ? "s" : ""}` : ""].filter(Boolean);
+      return fail(`It needs ${need.join(" and ")} to spill into`);
+    }
+    const rowIds = s.rows.liveIds();
+    const colIds = s.cols.liveIds();
+    const g = this.grid.get(c.sheet);
+    let blocker: string | null = null;
+    if (s.kind === "data") {
+      if (c0 < 3) return fail("Columns A and B hold types and IDs");
+      for (let i = 1; i < h; i++)
+        if (this.rowHolds(c.sheet, rowIds[r0 + i - 1]!, collect)) {
+          blocker = `Row ${r0 + i}, which holds data,`;
+          break;
+        }
+    }
+    for (let i = 0; i < h; i++)
+      for (let j = 0; j < w; j++) {
+        if (i === 0 && j === 0) continue;
+        const t = g?.get(colIds[c0 + j - 1]!)?.get(rowIds[r0 + i - 1]!);
+        if (t && t.spillOf !== c.key) {
+          collect.deps.add(t.key); // cleared, it lets us spill
+          blocker ??= `${numberToCol(c0 + j)}${r0 + i}`;
+        }
+      }
+    if (blocker !== null) return fail(`${blocker} is in the way of its result`);
+    // Its result can't land on what it reads, directly or (spilling again and again) through other formulas.
+    const inside = (row: number | null, col: number | null) => row !== null && col !== null && row >= r0 && row < r0 + h && col >= c0 && col < c0 + w && !(row === r0 && col === c0);
+    for (const d of collect.deps) {
+      const [sheet, row, col] = d.split("|") as [SheetId, RowId, ColId];
+      if (sheet === c.sheet && inside(s.rows.posOf(row), s.cols.posOf(col))) return { value: new FError("#CYCLE!", "Its result would land on cells it reads"), changed: this.unspill(c) };
+    }
+    for (const rd of collect.ranges) {
+      if (rd.sheet !== c.sheet) continue;
+      const rs = rd.a.row === null || rd.b.row === null ? { from: 1, to: Infinity } : s.rows.span(rd.a.row, rd.b.row);
+      const cs = rd.a.col === null || rd.b.col === null ? { from: 1, to: Infinity } : s.cols.span(rd.a.col, rd.b.col);
+      if (rs && cs && rs.from < r0 + h && rs.to >= r0 && cs.from < c0 + w && cs.to >= c0 && !(rs.from === r0 && rs.to === r0 && cs.from === c0 && cs.to === c0))
+        return { value: new FError("#CYCLE!", "Its result would land on cells it reads"), changed: this.unspill(c) };
+    }
+    const n = (this.respills.get(c.key) ?? 0) + 1;
+    this.respills.set(c.key, n);
+    if (n > 4) return { value: new FError("#CYCLE!", "Its result feeds back into it"), changed: this.unspill(c) };
+    const next = new Set<Key>();
+    const changed: Key[] = [];
+    const array: Scalar[][] = arr.rows.map((r) => (r.length === w ? r : [...r, ...new Array<Scalar>(w - r.length).fill(null)]));
+    for (let i = 0; i < h; i++)
+      for (let j = 0; j < w; j++) {
+        if (i === 0 && j === 0) continue;
+        const row = rowIds[r0 + i - 1]!;
+        const col = colIds[c0 + j - 1]!;
+        const k = keyOf(c.sheet, row, col);
+        const v = array[i]![j]!;
+        next.add(k);
+        let t = this.cells.get(k);
+        if (!t) {
+          t = this.newCell(c.sheet, row, col);
+          t.spillOf = c.key;
+        } else if (t.value === v) continue;
+        t.value = v;
+        changed.push(k);
+        this.noteChanged(k, c.sheet, row);
+      }
+    for (const k of c.spill ?? []) {
+      if (next.has(k)) continue;
+      const t = this.cells.get(k);
+      if (t?.spillOf === c.key) {
+        this.forget(t);
+        this.noteChanged(k, t.sheet, t.row);
+      }
+      changed.push(k);
+    }
+    c.spill = next.size > 0 ? [...next] : null;
+    c.array = array;
+    return { value: array[0]![0]!, changed };
+  }
+
+  /** A formula's spill taken back (it no longer makes an array, or can't spill it). The cells that were in it. */
+  private unspill(c: Cell): Key[] {
+    c.array = null;
+    const out = c.spill ?? [];
+    for (const k of out) {
+      const t = this.cells.get(k);
+      if (t?.spillOf !== c.key) continue;
+      this.forget(t);
+      this.noteChanged(k, t.sheet, t.row);
+    }
+    c.spill = null;
+    return out;
+  }
+
+  /** `A1#`: the whole array the formula at A1 spills; #REF! if it spills none. */
+  private readSpill(e: Extract<Expr, { k: "ref" }>): Value {
+    const v = this.readCell(e.sheet, e.p.row!, e.p.col!); // the dependency, and waiting for it
+    const c = this.cells.get(keyOf(e.sheet, e.p.row!, e.p.col!));
+    if (!c || c.state !== "fresh" || (isErr(v) && (v.code === "#REF!" || v.code === "#CYCLE!"))) return v; // not ready, or gone
+    return c.array ? { kind: "array", rows: c.array } : new FError("#REF!", "No array spills from that cell");
+  }
+
   private toCellValue(v: Value): Scalar {
     if (isEntity(v)) return err("#VALUE!");
     return scalar(v);
@@ -1038,6 +1259,13 @@ export class Engine {
   /** A cell's value for a formula reading it; the caller records the dependency. */
   private cellValue(c: Cell | undefined): Scalar {
     if (!c) return null;
+    if (c.spillOf !== null) {
+      // A spilled cell is as ready as its formula.
+      const a = this.cells.get(c.spillOf);
+      if (a?.state === "computing") return new FError("#CYCLE!", "Circular reference");
+      if (a?.state === "stale") return this.notReady(a);
+      if (a?.usesIndex && this.scope.collect) this.scope.collect.usesIndex = true;
+    }
     if (c.state === "computing") return new FError("#CYCLE!", "Circular reference");
     if (c.state === "stale") return this.notReady(c);
     if (c.usesIndex && this.scope.collect) this.scope.collect.usesIndex = true;
@@ -1060,7 +1288,7 @@ export class Engine {
   /** What a formula reading a literal cell sees: a date or a duration as a number, else the value. */
   private seen(c: Cell): Scalar {
     const v = c.value;
-    if (typeof v !== "string" || c.formula || c.invalidText || !MAY_BE_TIME.test(v)) return v;
+    if (typeof v !== "string" || c.formula || c.spillOf !== null || c.invalidText || !MAY_BE_TIME.test(v)) return v;
     return this.timeOf(c, v)?.n ?? v;
   }
 
@@ -1092,6 +1320,13 @@ export class Engine {
   }
 
   private cellTimeKind(c: Cell, visiting: Set<Key>): TimeKind | null {
+    if (c.spillOf !== null) {
+      // A spilled value is shown as its formula's are.
+      const a = this.cells.get(c.spillOf);
+      if (!a?.formula || typeof c.value !== "number" || visiting.has(a.key)) return null;
+      visiting.add(a.key);
+      return this.exprTimeKind(a.formula, visiting);
+    }
     if (!c.formula) return typeof c.value === "string" && MAY_BE_TIME.test(c.value) ? (this.timeOf(c, c.value)?.kind ?? null) : null;
     if (typeof c.value !== "number") return null;
     const k = this.literalKind(c);
@@ -1311,6 +1546,14 @@ export class Engine {
   private rangeIncomplete = false;
 
   private rangeCellValue(cell: Cell): Scalar {
+    if (cell.spillOf !== null) {
+      const a = this.cells.get(cell.spillOf);
+      if (a?.state === "computing") return new FError("#CYCLE!", "Circular reference");
+      if (a?.state === "stale") {
+        this.rangeIncomplete = true;
+        return this.notReady(a);
+      }
+    }
     if (cell.state === "stale") {
       this.rangeIncomplete = true;
       return this.notReady(cell);
@@ -1320,8 +1563,19 @@ export class Engine {
     return this.seen(cell);
   }
 
+  /** Array mode's depth (Ctx.evalArray): operators work cell by cell. */
+  private lift = 0;
+
   private readonly ctx: Ctx = {
     eval: (e) => this.eval(e),
+    evalArray: (e) => {
+      this.lift++;
+      try {
+        return this.eval(e);
+      } finally {
+        this.lift--;
+      }
+    },
     entity: (id) => this.entity(id),
     entityField: (id, field) => this.entityField(id, field),
     position: (e) => {
@@ -1381,7 +1635,7 @@ export class Engine {
       case "err":
         return err(e.v);
       case "ref":
-        return this.checkReach(e.sheet) ?? this.readCell(e.sheet, e.p.row!, e.p.col!);
+        return this.checkReach(e.sheet) ?? (e.spill ? this.readSpill(e) : this.readCell(e.sheet, e.p.row!, e.p.col!));
       case "range":
         return this.readRange(e);
       case "name":
@@ -1395,17 +1649,50 @@ export class Engine {
         if (isErr(base)) return base;
         return isEntity(base) ? this.entityField(base.id, e.field) : err("#VALUE!");
       }
-      case "neg": {
-        const n = toNumber(this.eval(e.e));
-        return isErr(n) ? n : -n;
-      }
+      case "neg":
       case "pct": {
-        const n = toNumber(this.eval(e.e));
-        return isErr(n) ? n : n / 100;
+        const v = this.eval(e.e);
+        const f = (x: Value): Scalar => {
+          const n = toNumber(x);
+          return isErr(n) ? n : e.k === "neg" ? -n : n / 100;
+        };
+        return this.lift > 0 && isArray(v) ? { kind: "array", rows: v.rows.map((r) => r.map(f)) } : f(v);
       }
-      case "bin":
-        return this.binary(e.op, this.eval(e.l), this.eval(e.r));
+      case "bin": {
+        const l = this.eval(e.l);
+        const r = this.eval(e.r);
+        return this.lift > 0 && (isArray(l) || isArray(r)) ? this.lifted(e.op, l, r) : this.binary(e.op, l, r);
+      }
     }
+  }
+
+  /**
+   * An operator cell by cell, in array mode. A single value, row or column stretches to the
+   * other side's size (A1:A3 * B1:D1 is 3 by 3), as in Excel; cells beyond a side's size are #N/A.
+   */
+  private lifted(op: string, l: Value, r: Value): Value {
+    const grid = (v: Value): Scalar[][] => (isArray(v) ? v.rows : [[isEntity(v) ? err("#VALUE!") : v]]);
+    const a = grid(l);
+    const b = grid(r);
+    const h = Math.max(a.length, b.length);
+    const w = Math.max(a[0]?.length ?? 0, b[0]?.length ?? 0);
+    const at = (g: Scalar[][], i: number, j: number): Scalar => {
+      const row = g.length === 1 ? g[0] : g[i];
+      if (!row) return err("#N/A");
+      const x = row.length === 1 ? row[0] : row[j];
+      return x === undefined ? err("#N/A") : x;
+    };
+    const rows: Scalar[][] = [];
+    for (let i = 0; i < h; i++) {
+      const out: Scalar[] = [];
+      for (let j = 0; j < w; j++) {
+        const x = at(a, i, j);
+        const y = at(b, i, j);
+        out.push(isErr(x) ? x : isErr(y) ? y : (this.binary(op, x, y) as Scalar));
+      }
+      rows.push(out);
+    }
+    return { kind: "array", rows };
   }
 
   private binary(op: string, l: Value, r: Value): Value {

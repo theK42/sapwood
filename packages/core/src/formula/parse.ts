@@ -11,10 +11,12 @@ export type ErrorCode =
   | "#N/A"
   | "#CYCLE!"
   | "#REACH!"
+  | "#SPILL!"
+  | "#CALC!"
   | "#ERROR!";
 
 export const ERROR_CODES: readonly ErrorCode[] = [
-  "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#CYCLE!", "#REACH!", "#ERROR!",
+  "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#CYCLE!", "#REACH!", "#SPILL!", "#CALC!", "#ERROR!",
 ];
 
 /** A sheet as written in the formula: bare `Weapon` or qualified `root/Weapon`. */
@@ -40,7 +42,8 @@ export type RawExpr =
   | { k: "str"; v: string }
   | { k: "bool"; v: boolean }
   | { k: "err"; v: ErrorCode }
-  | { k: "ref"; sheet: SheetText | null; a: A1Point }
+  /** `spill`: `A1#`, the whole array a formula at A1 spills (engine.ts). */
+  | { k: "ref"; sheet: SheetText | null; a: A1Point; spill?: true }
   | { k: "range"; sheet: SheetText | null; a: A1Point; b: A1Point }
   | { k: "name"; name: string }
   | { k: "call"; fn: string; args: RawExpr[] }
@@ -126,6 +129,11 @@ function lex(src: string): Tok[] {
         i++;
       }
       out.push(c === '"' ? { t: "str", v: s, p } : { t: "sheet", v: s, p });
+      continue;
+    }
+    if (c === "#" && out.at(-1)?.t === "ident" && /[0-9]/.test(src[i - 1] ?? "")) {
+      out.push({ t: "op", v: "#", p }); // A1#: a spill
+      i++;
       continue;
     }
     if (c === "#") {
@@ -280,6 +288,10 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
       return { k: "range", sheet, a, b };
     }
     if (a.row === null || a.col === null) fail("Whole-column and whole-row references need a range (A:A, 3:3)", tok);
+    if (isOp("#")) {
+      i++;
+      return { k: "ref", sheet, a, spill: true };
+    }
     return { k: "ref", sheet, a };
   }
 
