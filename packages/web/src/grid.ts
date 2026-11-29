@@ -203,6 +203,19 @@ export class SheetGrid {
     return view;
   }
 
+  /** The spill a cell is part of (its formula's or a spilled cell), as grid indexes; null if none. */
+  spillAt(row: number, col: number): { x: number; y: number; width: number; height: number } | null {
+    const r = this.rowIds[row];
+    const c = this.colIds[col];
+    if (r === undefined || c === undefined) return null;
+    const a = this.project.engine.spillArea(this.sheet, r, c);
+    if (!a) return null;
+    const s = this.project.wb.sheet(this.sheet);
+    const y = s.rows.posOf(a.row);
+    const x = s.cols.posOf(a.col);
+    return x === null || y === null ? null : { x: x - 1, y: y - 1, width: a.cols, height: a.rows };
+  }
+
   /**
    * The field a cell holds whole: on an entity row, a column holding a whole field; on a
    * singleton's field row, column B. Null for anything else (split columns among them).

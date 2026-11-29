@@ -276,6 +276,18 @@ export class Engine {
   }
 
   /**
+   * The spill a cell is part of, its formula's or a spilled cell: where its formula is and how
+   * big the array is, for outlining it. Null for any other cell, or a formula that didn't spill.
+   */
+  spillArea(sheet: SheetId, row: RowId, col: ColId): { row: RowId; col: ColId; rows: number; cols: number } | null {
+    this.flush();
+    const c = this.grid.get(sheet)?.get(col)?.get(row);
+    const a = c?.spillOf != null ? this.cells.get(c.spillOf) : c;
+    if (!a?.array || a.spill === null) return null;
+    return { row: a.row, col: a.col, rows: a.array.length, cols: a.array[0]?.length ?? 0 };
+  }
+
+  /**
    * The rows and columns a formula's array needs added below and to the right of the sheet's
    * to spill (it shows #SPILL! until then); null if it needs none.
    */

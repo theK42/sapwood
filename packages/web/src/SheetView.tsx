@@ -12,7 +12,7 @@
 import "@glideapps/glide-data-grid/dist/index.css";
 import {
   CompactSelection, DataEditor, GridCellKind,
-  type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type DrawHeaderCallback, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Item, type Theme,
+  type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type DrawHeaderCallback, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Highlight, type Item, type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FieldColumns, Format, Issue, Op, PackId, Project, WizardCursor } from "@thek42/sapwood-core";
@@ -25,6 +25,7 @@ import { useHeaderDrag } from "./headerDrag.ts";
 import { idsAt } from "./refs.ts";
 import { RefCellEditor, RefEditorContext, useSuggest } from "./Suggest.tsx";
 import { FormulaMirror, PointingContext, usePointTarget, usePointing } from "./Pointing.tsx";
+import { REF_COLORS } from "./pointing.ts";
 import type { RefTarget } from "./suggest.ts";
 import type { PanelCell } from "./ValuePanel.tsx";
 import type { FormRow } from "./FormPanel.tsx";
@@ -367,6 +368,9 @@ export function SheetView(p: SheetProps) {
     );
 
   const curView = cur ? g.cell(cur[1], cur[0]) : null;
+  // A spill's outline, as in Excel and Sheets, while its formula or one of its cells is selected.
+  const spillRange = cur ? g.spillAt(cur[1], cur[0]) : null;
+  const spillOutline: Highlight | null = spillRange && { color: `${REF_COLORS[0]}00`, range: spillRange, style: "solid" };
   const types = [...p.source.project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => t.def.name);
   return (
     <div className="sheet">
@@ -454,7 +458,7 @@ export function SheetView(p: SheetProps) {
         <PointingContext.Provider value={pt.pointing}>
         <RefEditorContext.Provider value={editing}>
         <DataEditor
-          highlightRegions={pt.regions}
+          highlightRegions={spillOutline ? [...pt.regions, spillOutline] : pt.regions}
           isOutsideClick={pt.isOutsideClick}
           provideEditor={provideEditor}
           ref={ref}

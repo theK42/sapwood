@@ -736,3 +736,25 @@ function ids(e: Engine, s: string, a1: string): [string, string] {
   const sh = e.wb.sheet(s);
   return [sh.rows.idAt(Number(m[2])), sh.cols.idAt(m[1]!.charCodeAt(0) - 64)];
 }
+
+describe("spillArea", () => {
+  it("gives a spill's formula and size from any of its cells", () => {
+    const { s, e } = setup();
+    e.batch(() => {
+      e.set(s, "H10", "end");
+      e.set(s, "B2", "=SEQUENCE(3, 2)");
+      e.set(s, "E1", "=SEQUENCE(1)"); // one cell: nothing to outline
+    });
+    const at = (a1: string) => {
+      const m = /^([A-Z])(\d+)$/.exec(a1)!;
+      const sh = e.wb.sheet(s);
+      return e.spillArea(s, sh.rows.idAt(Number(m[2])), sh.cols.idAt(m[1]!.charCodeAt(0) - 64));
+    };
+    const sh = e.wb.sheet(s);
+    const want = { row: sh.rows.idAt(2), col: sh.cols.idAt(2), rows: 3, cols: 2 };
+    expect(at("B2")).toEqual(want);
+    expect(at("C4")).toEqual(want);
+    expect(at("D2")).toBe(null);
+    expect(at("E1")).toBe(null);
+  });
+});
