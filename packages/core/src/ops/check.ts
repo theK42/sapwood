@@ -9,7 +9,7 @@
 import { durationSeconds } from "../formula/time.ts";
 import type { Content } from "../formula/content.ts";
 import type { BoundPoint, Expr } from "../formula/bind.ts";
-import { ERROR_CODES, type BinOp, type ErrorCode } from "../formula/parse.ts";
+import { ERROR_CODES, type BinOp, type ErrorCode, type Literal } from "../formula/parse.ts";
 import type { Layout, LayoutColumn } from "../project/layout.ts";
 import { isRowFlag, OpError, type Format, type SheetContents } from "./doc.ts";
 import type { Op } from "./ops.ts";
@@ -100,6 +100,19 @@ function expr(x: unknown, at: At, depth: number): Expr {
       return { k: "ref", sheet: str(o, "sheet", at), explicit: bool(o, "explicit", at), p: point(o.p, at.in("p")), ...(o.spill === true ? { spill: true as const } : {}) };
     case "omit":
       return { k: "omit" };
+    case "array": {
+      if (!Array.isArray(o.rows) || o.rows.length === 0) fail(at.in("rows"), "expected rows of values");
+      const rows = (o.rows as unknown[]).map((r, i) => {
+        if (!Array.isArray(r) || r.length === 0) fail(at.in("rows").in(i), "expected a row of values");
+        return (r as unknown[]).map((x, j) => {
+          const v = expr(x, at.in("rows").in(i).in(j), depth + 1);
+          if (v.k !== "num" && v.k !== "str" && v.k !== "bool" && v.k !== "err") fail(at.in("rows").in(i).in(j), "expected a number, text, TRUE/FALSE or an error");
+          return v as Literal;
+        });
+      });
+      if (rows.some((r) => r.length !== rows[0]!.length)) fail(at.in("rows"), "expected rows as long as each other");
+      return { k: "array", rows };
+    }
     case "range":
       return { k: "range", sheet: str(o, "sheet", at), explicit: bool(o, "explicit", at), a: point(o.a, at.in("a")), b: point(o.b, at.in("b")) };
     case "name":

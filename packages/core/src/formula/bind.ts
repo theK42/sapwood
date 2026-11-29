@@ -1,7 +1,7 @@
 // Raw (A1) AST <-> bound AST (stable IDs). The bound AST is what gets stored;
 // formula text is only ever produced by `render`.
 
-import type { A1Point, BinOp, ErrorCode, RawExpr, SheetText } from "./parse.ts";
+import type { A1Point, BinOp, ErrorCode, Literal, RawExpr, SheetText } from "./parse.ts";
 import { FormulaSyntaxError, numberToCol, parseFormula } from "./parse.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "./model.ts";
 
@@ -23,6 +23,7 @@ export type Expr =
   | { k: "range"; sheet: SheetId; explicit: boolean; a: BoundPoint; b: BoundPoint }
   | { k: "name"; name: string }
   | { k: "omit" }
+  | { k: "array"; rows: Literal[][] }
   | { k: "call"; fn: string; args: Expr[] }
   | { k: "bin"; op: BinOp; l: Expr; r: Expr }
   | { k: "neg"; e: Expr }
@@ -83,6 +84,7 @@ export function bind(raw: RawExpr, host: Host): Expr {
       case "err":
       case "name":
       case "omit":
+      case "array":
         return e;
       case "ref": {
         const sheet = sheetOf(e.sheet);
@@ -109,6 +111,12 @@ export function bind(raw: RawExpr, host: Host): Expr {
 
 // ---------------------------------------------------------------- render
 
+/** An array constant as written: {1,2;"a",TRUE}. */
+function renderArray(rows: Literal[][]): string {
+  const one = (x: Literal) => (x.k === "str" ? `"${x.v.replaceAll('"', '""')}"` : x.k === "bool" ? (x.v ? "TRUE" : "FALSE") : String(x.v));
+  return `{${rows.map((r) => r.map(one).join(",")).join(";")}}`;
+}
+
 const PREC: Record<BinOp, number> = {
   "=": 0, "<>": 0, "<": 0, ">": 0, "<=": 0, ">=": 0, "&": 1, "+": 2, "-": 2, "*": 3, "/": 3, "^": 4,
 };
@@ -134,6 +142,8 @@ function renderExpr(e: Expr, host: Host, outer: number): string {
       return e.name;
     case "omit":
       return "";
+    case "array":
+      return renderArray(e.rows);
     case "ref": {
       const p = renderPoint(host, e.sheet, e.p);
       return p === null ? "#REF!" : sheetPrefix(host, e.sheet, e.explicit) + p + (e.spill ? "#" : "");
@@ -273,6 +283,8 @@ function renderRaw(e: RawExpr, at: { row: number; col: number } | null, outer = 
       return e.name;
     case "omit":
       return "";
+    case "array":
+      return renderArray(e.rows);
     case "ref":
       return sheetText(e.sheet) + point(e.a, at) + (e.spill ? "#" : "");
     case "range":

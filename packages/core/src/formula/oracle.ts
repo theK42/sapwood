@@ -42,11 +42,16 @@ const FIN = [
  * Functions that make arrays: IronCalc can't spill one into a single test cell, so each call
  * reads three of its cells and its shape instead.
  */
-const ARRAY_RESULTS = new Set(["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE", "SEQUENCE", "FILTER"]);
+const ARRAY_RESULTS = new Set(["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE", "SEQUENCE", "FILTER", "TEXTSPLIT", "REGEXEXTRACT", "SORTBY", "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS", "MINVERSE", "TRIMRANGE"]);
 const fingerprint = (call: string): string => {
   const at = (r: number, c: number) => `IFERROR(ROUND(INDEX(${call},${r},${c}),9),"E")`;
   return `=${at(1, 1)}&"|"&${at(1, 2)}&"|"&${at(2, 1)}&"|"&IFERROR(ROWS(${call})&"x"&COLUMNS(${call}),"E")`;
 };
+/** Text with delimiters, patterns, wildcards and counts, for the text functions. 23 of them. */
+const TEXTS = [
+  '"a,b,c"', '"a-b--c"', '"Hello World"', '"x1y22z333"', '","', '"-"', '"b"', '"[a-z]+"', '"(\d)(\d)"', '"\d+"', '"*o*"', '"?b*"',
+  "1", "2", "-1", "0", "3", "TRUE", "D1:D6", "A1:A6", '""', '"A"', '"#"',
+];
 /** Numbers, and arguments left out between commas (`PV(0.1, 10, , 5)`). */
 const OMIT = ["0", "1", "2", "3", "0.5", "-1", "10", "100", "0.05", "4", "7", "A1:A6", "C1:C6", "", "", "", "", "", ""]; // 19: the generator repeats over a power of two
 const ANY = [
@@ -76,7 +81,7 @@ export interface Options {
   /** Calls per function. */
   per: number;
   /** "num": numbers only, to check the arithmetic; "any": ranges, text, TRUE/FALSE too; "date": dates and counts. */
-  pool: "num" | "any" | "date" | "complex" | "fin" | "omit";
+  pool: "num" | "any" | "date" | "complex" | "fin" | "omit" | "text";
   /** Only these functions (default: all of ours). */
   only?: string[];
   Model: IronCalcModel;
@@ -112,13 +117,20 @@ function complexParts(t: string): [number, number] | null {
 }
 const show = (v: Theirs) => (isErr(v) ? v.code : typeof v === "object" && v !== null ? v.code : JSON.stringify(v));
 
+/** The newer functions' single-value argument positions (for disputed). */
+const ONE_VALUE: Record<string, number[]> = {
+  TEXTSPLIT: [0, 3, 4, 5], TEXTBEFORE: [0, 2, 3, 4, 5], TEXTAFTER: [0, 2, 3, 4, 5], REGEXTEST: [0, 1, 2], REGEXEXTRACT: [0, 1, 2, 3],
+  REGEXREPLACE: [0, 1, 2, 3, 4], VALUETOTEXT: [0, 1], ARRAYTOTEXT: [1], ENCODEURL: [0], TOCOL: [1, 2], TOROW: [1, 2], WRAPROWS: [1, 2],
+  WRAPCOLS: [1, 2], TRIMRANGE: [1, 2], XLOOKUP: [0, 3, 4, 5], XMATCH: [0, 2, 3], ADDRESS: [0, 1, 2, 3, 4], SORTBY: [2, 4, 6],
+};
+
 /** IronCalc doesn't have it, or the result is an array (which can't spill here). */
 const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 
 /** Every call, compared, by function. */
 export function runOracle(o: Options): Map<string, Call[]> {
   const { Model } = o;
-  const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT }[o.pool];
+  const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT, text: TEXTS }[o.pool];
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
   const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n));
@@ -228,6 +240,21 @@ export function disputed(c: Call): string | null {
     return "a range as a criterion: IronCalc doesn't spill it";
   if (/^=SWITCH\([A-F]\d:/.test(c.f)) return "a range as SWITCH's value: IronCalc doesn't spill it";
   if (/^=IMPOWER\((0|"0"|),(0|)\)$/.test(c.f)) return "0 to the power 0: Excel's POWER(0,0) is #NUM!, and IMPOWER follows it";
+  // The newer functions' single-value arguments given a range: IronCalc spills there, as Excel 365 does.
+  for (const m of c.f.matchAll(/([A-Z][A-Z0-9.]*)\(([^()]*)\)/g)) {
+    const at = ONE_VALUE[m[1]!];
+    const args = m[2]!.split(",");
+    if (at?.some((i) => args[i]?.includes(":"))) return "a range where one value goes: IronCalc spills it";
+  }
+  // A fingerprinted single value: IronCalc's INDEX doesn't take one (Excel's INDEX(5,1,1) is 5).
+  if (/^=IFERROR\(ROUND\(INDEX\(/.test(c.f) && c.theirs.startsWith('"E|E|E|') && /\|1x1"$/.test(c.ours)) return "a single value: IronCalc's INDEX takes only ranges and arrays";
+  if (/^=(MDETERM|IFERROR\(ROUND\(INDEX\(MINVERSE)\(/.test(c.f) && /\((TRUE|FALSE|B2)\)/.test(c.f)) return "Excel: a matrix with anything but numbers in it is #VALUE!";
+  if (/^=HYPERLINK\(/.test(c.f)) return "HYPERLINK shows its name as it is; IronCalc makes it text";
+  if (/REGEXEXTRACT\([^,()]+,[^,()]+,(-?\d+|TRUE|"[^"]*")[,)]/.test(c.f) && c.ours.includes("E|E|E|E")) return "an invalid return_mode: #VALUE!";
+  if (/TEXTSPLIT\([^,()]+,(TRUE|FALSE)/.test(c.f)) return "TRUE as a delimiter: the text TRUE";
+  if (/^=SUMIF\([A-F]\d:[A-F]\d,[^,]+,[A-F]\d:[A-F]\d\)$/.test(c.f)) return "a sum range shaped unlike the range: Excel reads the range's shape from its top-left cell";
+  if (/(TOCOL|TOROW|TRIMRANGE)\(B2[,)]/.test(c.f) || /^=ARRAYTOTEXT\([^,():]+,/.test(c.f)) return "a single cell or value: Excel doesn't document it";
+  if (/^=IFERROR\(ROUND\(INDEX\(SORTBY\(/.test(c.f) && c.ours.includes("E|E|E|E")) return "SORTBY with a by_array that doesn't fit: #VALUE!";
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";
   return null;

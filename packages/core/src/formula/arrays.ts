@@ -33,6 +33,62 @@ function matrix(v: Value): number[][] | FError {
   return out;
 }
 
+/** A square matrix's determinant, by elimination with partial pivoting. */
+function determinant(a: number[][]): number {
+  const m = a.map((r) => [...r]);
+  const n = m.length;
+  let det = 1;
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[p]![c]!)) p = r;
+    if (m[p]![c] === 0) return 0;
+    if (p !== c) {
+      [m[c], m[p]] = [m[p]!, m[c]!];
+      det = -det;
+    }
+    det *= m[c]![c]!;
+    for (let r = c + 1; r < n; r++) {
+      const f = m[r]![c]! / m[c]![c]!;
+      for (let j = c; j < n; j++) m[r]![j]! -= f * m[c]![j]!;
+    }
+  }
+  return det;
+}
+
+/** TOCOL and TOROW: an array's cells in order (by row, or by column), some skipped. */
+function line(args: Expr[], ctx: Ctx, column: boolean): Value {
+  if (args.length < 1 || args.length > 3) return VALUE;
+  const a = asArray(ctx.eval(args[0]!));
+  const ignore = given(args[1]) ? trunc(ctx.eval(args[1])) : 0;
+  const byCol = given(args[2]) ? toBool(ctx.eval(args[2])) : false;
+  if (isErr(ignore)) return ignore;
+  if (isErr(byCol)) return byCol;
+  if (ignore < 0 || ignore > 3) return VALUE;
+  const w = a.rows[0]?.length ?? 0;
+  const cells = byCol ? Array.from({ length: w }, (_, c) => a.rows.map((r) => r[c] ?? null)).flat() : a.rows.flat();
+  const kept = cells.filter((x) => !((ignore & 1 && x === null) || (ignore & 2 && isErr(x))));
+  if (kept.length === 0) return EMPTY();
+  return array(column ? kept.map((x) => [x]) : [kept]);
+}
+
+/** WRAPROWS and WRAPCOLS. */
+function wrap(args: Expr[], ctx: Ctx, rows: boolean): Value {
+  if (args.length < 2 || args.length > 3) return VALUE;
+  const a = asArray(ctx.eval(args[0]!));
+  if (a.rows.length > 1 && (a.rows[0]?.length ?? 0) > 1) return VALUE; // a row or a column
+  const n = trunc(ctx.eval(args[1]!));
+  if (isErr(n)) return n;
+  if (n < 1) return NUM;
+  const pad: Scalar = given(args[2]) ? scalar(ctx.eval(args[2])) : NA;
+  const xs = a.rows.flat();
+  const lines: Scalar[][] = [];
+  for (let i = 0; i < xs.length; i += n) {
+    const l = xs.slice(i, i + n);
+    lines.push([...l, ...new Array<Scalar>(n - l.length).fill(pad)]);
+  }
+  return array(rows ? lines : Array.from({ length: n }, (_, r) => lines.map((l) => l[r]!)));
+}
+
 /** Inverse of a square matrix by Gauss-Jordan elimination; null if singular. */
 function inverse(a: number[][]): number[][] | null {
   const n = a.length;
@@ -270,6 +326,108 @@ export const ARRAYS: Record<string, Fn> = {
     const out = byRow && !(byCol && h === 1) ? a.rows.filter((_, r) => keep[r]) : a.rows.map((row) => row.filter((_, c) => keep[c]));
     if (out.length === 0 || out[0]!.length === 0) return given(args[2]) ? ctx.eval(args[2]) : new FError("#CALC!", "No rows match");
     return array(out);
+  },
+
+  /**
+   * SORTBY(array, by_array1, [sort_order1], ...): the array's rows sorted by columns as tall
+   * (or its columns by rows as wide), ascending (1) or descending (-1), ties kept in order.
+   * Blanks go last either way.
+   */
+  SORTBY: (args, ctx) => {
+    if (args.length < 2) return VALUE;
+    const a = asArray(ctx.eval(args[0]!));
+    const h = a.rows.length;
+    const w = a.rows[0]?.length ?? 0;
+    const keys: { v: Scalar[]; order: number }[] = [];
+    let byRows: boolean | null = null;
+    for (let i = 1; i < args.length; i += 2) {
+      const b = asArray(ctx.eval(args[i]!));
+      const order = given(args[i + 1]) ? toNumber(ctx.eval(args[i + 1]!)) : 1;
+      if (isErr(order)) return order;
+      if (order !== 1 && order !== -1) return VALUE;
+      // A column as tall as the array sorts its rows; a row as wide, its columns (one cell sorts one cell).
+      const col = b.rows.length === h && (b.rows[0]?.length ?? 0) === 1 && (h > 1 || w === 1);
+      const row = b.rows.length === 1 && (b.rows[0]?.length ?? 0) === w && w > 1;
+      const rowsHere = col ? true : row ? false : null;
+      if (rowsHere === null || (byRows !== null && byRows !== rowsHere)) return VALUE;
+      byRows = rowsHere;
+      keys.push({ v: b.rows.flat(), order });
+    }
+    const n = byRows ? h : w;
+    const idx = Array.from({ length: n }, (_, i) => i);
+    idx.sort((x, y) => {
+      for (const k of keys) {
+        const p = k.v[x]!;
+        const q = k.v[y]!;
+        if (p === null || q === null) {
+          if (p !== q) return p === null ? 1 : -1;
+          continue;
+        }
+        const c = compare(p, q);
+        const d = isErr(c) ? (isErr(p) ? 1 : -1) : c;
+        if (d !== 0) return d * k.order;
+      }
+      return x - y;
+    });
+    return array(byRows ? idx.map((i) => a.rows[i]!) : a.rows.map((r) => idx.map((i) => r[i] ?? null)));
+  },
+  /** TOCOL(array, [ignore], [scan_by_column]): one column; ignore 1 skips blanks, 2 errors, 3 both. */
+  TOCOL: (args, ctx) => line(args, ctx, true),
+  /** TOROW(array, [ignore], [scan_by_column]): one row, as TOCOL. */
+  TOROW: (args, ctx) => line(args, ctx, false),
+  /** WRAPROWS(vector, wrap_count, [pad_with]): a row or column into rows of wrap_count, the last padded (#N/A). */
+  WRAPROWS: (args, ctx) => wrap(args, ctx, true),
+  /** WRAPCOLS(vector, wrap_count, [pad_with]): into columns of wrap_count. */
+  WRAPCOLS: (args, ctx) => wrap(args, ctx, false),
+  /** MDETERM(array): a square matrix's determinant. */
+  MDETERM: (args, ctx) => {
+    if (args.length !== 1) return VALUE;
+    const m = matrix(ctx.eval(args[0]!));
+    if (isErr(m)) return m;
+    if (m.length === 0 || m.some((r) => r.length !== m.length)) return VALUE;
+    return determinant(m);
+  },
+  /** MINVERSE(array): a square matrix's inverse; #NUM! if it has none. */
+  MINVERSE: (args, ctx) => {
+    if (args.length !== 1) return VALUE;
+    const m = matrix(ctx.eval(args[0]!));
+    if (isErr(m)) return m;
+    if (m.length === 0 || m.some((r) => r.length !== m.length)) return VALUE;
+    if (determinant(m) === 0) return NUM;
+    const inv = inverse(m);
+    return inv ? array(inv) : NUM;
+  },
+  /** PERCENTOF(data_subset, data_all): the subset's sum as a fraction of the whole's. */
+  PERCENTOF: (args, ctx) => {
+    if (args.length !== 2) return VALUE;
+    const part = numberList(args[0]!, ctx.eval(args[0]!));
+    const whole = numberList(args[1]!, ctx.eval(args[1]!));
+    if (isErr(part)) return part;
+    if (isErr(whole)) return whole;
+    const total = whole.reduce((s, x) => s + x, 0);
+    return total === 0 ? err("#DIV/0!") : part.reduce((s, x) => s + x, 0) / total;
+  },
+  /**
+   * TRIMRANGE(range, [trim_rows], [trim_cols]): the range without its blank rows and columns at
+   * the edges: 0 none, 1 leading, 2 trailing, 3 both (the default).
+   */
+  TRIMRANGE: (args, ctx) => {
+    if (args.length < 1 || args.length > 3) return VALUE;
+    const a = asArray(ctx.eval(args[0]!));
+    const tr = given(args[1]) ? trunc(ctx.eval(args[1])) : 3;
+    const tc = given(args[2]) ? trunc(ctx.eval(args[2])) : 3;
+    if (isErr(tr)) return tr;
+    if (isErr(tc)) return tc;
+    if (tr < 0 || tr > 3 || tc < 0 || tc > 3) return VALUE;
+    const blankRow = (r: number) => a.rows[r]!.every((x) => x === null);
+    const blankCol = (c: number) => a.rows.every((r) => (r[c] ?? null) === null);
+    let [r0, r1, c0, c1] = [0, a.rows.length - 1, 0, (a.rows[0]?.length ?? 0) - 1];
+    if (tr & 1) while (r0 <= r1 && blankRow(r0)) r0++;
+    if (tr & 2) while (r1 >= r0 && blankRow(r1)) r1--;
+    if (tc & 1) while (c0 <= c1 && blankCol(c0)) c0++;
+    if (tc & 2) while (c1 >= c0 && blankCol(c1)) c1--;
+    if (r0 > r1 || c0 > c1) return EMPTY();
+    return array(a.rows.slice(r0, r1 + 1).map((r) => r.slice(c0, c1 + 1)));
   },
 
   /** DOLLAR(number, [decimals]): "$1,234.57", negatives in brackets: "($1,234.57)". */

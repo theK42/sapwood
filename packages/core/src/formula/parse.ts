@@ -46,6 +46,8 @@ export type RawExpr =
   | { k: "ref"; sheet: SheetText | null; a: A1Point; spill?: true }
   | { k: "range"; sheet: SheetText | null; a: A1Point; b: A1Point }
   | { k: "name"; name: string }
+  /** An array constant, `{1,2;3,4}`: rows of literal values (numbers, text, TRUE/FALSE, errors). */
+  | { k: "array"; rows: Literal[][] }
   /** An argument left out between commas, `PV(r, n, p, , 1)`: blank, or the default for some functions. */
   | { k: "omit" }
   | { k: "call"; fn: string; args: RawExpr[] }
@@ -53,6 +55,9 @@ export type RawExpr =
   | { k: "neg"; e: RawExpr }
   | { k: "pct"; e: RawExpr }
   | { k: "field"; e: RawExpr; field: string };
+
+/** A value written in an array constant. */
+export type Literal = { k: "num"; v: number } | { k: "str"; v: string } | { k: "bool"; v: boolean } | { k: "err"; v: ErrorCode };
 
 export class FormulaSyntaxError extends Error {
   override name = "FormulaSyntaxError";
@@ -78,7 +83,7 @@ type Tok =
 /** One piece of a duration literal: a number with its unit attached (`30s`, `1.5h`). */
 const DUR_PIECE = /(?:\d+(?:\.\d+)?|\.\d+)(?:ms|w|d|h|m|s)(?![A-Za-z_])/iy;
 
-const OPS = ["<=", ">=", "<>", "+", "-", "*", "/", "^", "&", "=", "<", ">", "%", "(", ")", ",", ":", "!", "."];
+const OPS = ["<=", ">=", "<>", "+", "-", "*", "/", "^", "&", "=", "<", ">", "%", "(", ")", ",", ":", "!", ".", "{", "}", ";"];
 
 function lex(src: string): Tok[] {
   const out: Tok[] = [];
@@ -297,6 +302,42 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
     return { k: "ref", sheet, a };
   }
 
+  /** `{1, 2; "a", TRUE}`: commas between columns, semicolons between rows, every row as long. */
+  function arrayConstant(): RawExpr {
+    i++; // {
+    const rows: Literal[][] = [[]];
+    for (;;) {
+      rows.at(-1)!.push(literal());
+      if (isOp(",")) i++;
+      else if (isOp(";")) {
+        i++;
+        rows.push([]);
+      } else break;
+    }
+    expectOp("}");
+    if (rows.some((r) => r.length !== rows[0]!.length)) fail("Every row of an array constant needs as many values");
+    return { k: "array", rows };
+  }
+
+  function literal(): Literal {
+    const tok = peek();
+    let sign = 1;
+    if (tok.t === "op" && (tok.v === "-" || tok.v === "+")) {
+      sign = tok.v === "-" ? -1 : 1;
+      i++;
+      const n = peek();
+      if (n.t !== "num") return fail("Expected a number after the sign");
+    }
+    const t = peek();
+    i++;
+    if (t.t === "num") return { k: "num", v: sign * t.v };
+    if (sign === 1 && t.t === "str") return { k: "str", v: t.v };
+    if (sign === 1 && t.t === "err") return { k: "err", v: t.v };
+    if (sign === 1 && t.t === "ident" && /^(TRUE|FALSE)$/i.test(t.v)) return { k: "bool", v: t.v.toUpperCase() === "TRUE" };
+    i--;
+    return fail("An array constant holds numbers, text, TRUE, FALSE and errors");
+  }
+
   function asRowOnly(tok: Tok, start: boolean): A1Point | null {
     // `3:5` whole-row range; the number token has been consumed already.
     if (tok.t !== "num" || !Number.isInteger(tok.v) || tok.v < 1 || (start && !isOp(":"))) return null;
@@ -362,6 +403,7 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
           expectOp(")");
           return e;
         }
+        if (tok.v === "{") return arrayConstant();
         return fail(`Unexpected '${tok.v}'`);
       case "eof":
         return fail("Unexpected end of formula");

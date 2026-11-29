@@ -6,7 +6,10 @@
 export const LIBRARY_ARITY: Readonly<Record<string, readonly [number, number]>> = {
   "AGGREGATE": [3, 255],
   // Written in Sapwood (not formula.js), and asked of IronCalc the same way.
-  "UNIQUE": [1, 3], "ERROR.TYPE": [1, 1], "XNPV": [3, 3], "XIRR": [2, 3], "ACCRINT": [6, 8], "SEQUENCE": [1, 4], "FILTER": [2, 3], "COUPDAYS": [3, 4],
+  "UNIQUE": [1, 3], "ERROR.TYPE": [1, 1], "XNPV": [3, 3], "XIRR": [2, 3], "ACCRINT": [6, 8], "SEQUENCE": [1, 4], "FILTER": [2, 3], "XLOOKUP": [3, 6], "XMATCH": [2, 4], "ADDRESS": [2, 5],
+  "TEXTBEFORE": [2, 6], "TEXTAFTER": [2, 6], "TEXTSPLIT": [2, 6], "REGEXTEST": [2, 3], "REGEXEXTRACT": [2, 4], "REGEXREPLACE": [3, 5],
+  "ARRAYTOTEXT": [1, 2], "VALUETOTEXT": [1, 2], "ENCODEURL": [1, 1], "HYPERLINK": [1, 2], "SORTBY": [2, 255], "TOCOL": [1, 3], "TOROW": [1, 3],
+  "WRAPROWS": [2, 3], "WRAPCOLS": [2, 3], "MDETERM": [1, 1], "MINVERSE": [1, 1], "PERCENTOF": [2, 2], "TRIMRANGE": [1, 3], "COUPDAYS": [3, 4],
   "DISC": [4, 5], "PRICEDISC": [4, 5], "TBILLEQ": [3, 3], "TBILLPRICE": [3, 3], "TBILLYIELD": [3, 3],
   "ACOS": [1, 1],
   "ACOSH": [1, 1],

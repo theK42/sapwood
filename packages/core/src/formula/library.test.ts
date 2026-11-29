@@ -320,6 +320,101 @@ describe("arrays and text (Excel's examples)", () => {
   ])("%s", (f, want) => expect(calc(f)).toBe(want));
 });
 
+describe("text, arrays and lookups (Excel's examples)", () => {
+  const hood = "Red riding hood's, red hood";
+  it.each([
+    [`=TEXTBEFORE("${hood}","hood")`, "Red riding "],
+    [`=TEXTBEFORE("${hood}","red",2,1)`, "Red riding hood's, "], // match_mode 1: any case
+    [`=TEXTBEFORE("${hood}","")`, ""],
+    [`=TEXTAFTER("${hood}","hood")`, "'s, red hood"],
+    [`=TEXTAFTER("${hood}","HOOD",,1)`, "'s, red hood"],
+    [`=TEXTAFTER("${hood}","red",2,1)`, " hood"],
+    [`=TEXTAFTER("${hood}","basket",,,,"none")`, "none"],
+    [`=TEXTAFTER("${hood}","basket")`, "#N/A"],
+    [`=TEXTBEFORE("a-b","-",2,,1)`, "a-b"], // match_end: the end counts as one more
+    ['=REGEXTEST("Alpha","^[A-Z]")', true],
+    ['=REGEXTEST("alpha","^[A-Z]")', false],
+    ['=REGEXTEST("alpha","^[A-Z]",1)', true],
+    ['=REGEXREPLACE("Sonia Bryant","([A-Z][a-z]+) ([A-Z][a-z]+)","$2, $1")', "Bryant, Sonia"],
+    ['=REGEXREPLACE("a1b2c3","[0-9]","#",2)', "a1b#c3"],
+    ['=REGEXREPLACE("a1b2c3","[0-9]","#",-1)', "a1b2c#"],
+    ['=REGEXEXTRACT("DylanWilliams","[A-Z][a-z]+")', "Dylan"],
+    ['=INDEX(REGEXEXTRACT("DylanWilliams","[A-Z][a-z]+",1),1,2)', "Williams"],
+    ['=REGEXEXTRACT("abc","[0-9]")', "#N/A"],
+    ['=VALUETOTEXT("abc",1)', '"abc"'],
+    ['=VALUETOTEXT(12.5)', "12.5"],
+    ['=ENCODEURL("http://contoso.sharepoint.com/Finance/Profit and Loss Statement.xlsx")', "http%3A%2F%2Fcontoso.sharepoint.com%2FFinance%2FProfit%20and%20Loss%20Statement.xlsx"],
+    ['=HYPERLINK("http://example.com","Example")', "Example"],
+    ["=ADDRESS(2,3)", "$C$2"],
+    ["=ADDRESS(2,3,2)", "C$2"],
+    ["=ADDRESS(2,3,2,FALSE)", "R2C[3]"],
+    ['=ADDRESS(2,3,1,FALSE,"[Book1]Sheet1")', "'[Book1]Sheet1'!R2C3"],
+    ['=ADDRESS(2,3,1,FALSE,"EXCEL SHEET")', "'EXCEL SHEET'!R2C3"],
+    ["=MDETERM({1,3,8,5;1,3,6,1;1,1,1,0;7,3,10,2})", 88],
+    ["=ERFC.PRECISE(1)", 0.157299207],
+  ])("%s", (f, want) => {
+    const v = calc(f);
+    if (typeof want === "number") expect(v).toBeCloseTo(want, 6);
+    else expect(v).toBe(want);
+  });
+  it("TEXTSPLIT into rows and columns, padding short rows", () => {
+    expect(calc('=COLUMNS(TEXTSPLIT("Dakota Lennon Sanchez"," "))')).toBe(3);
+    expect(calc('=INDEX(TEXTSPLIT("1,2,3;4,5,6",",",";"),2,3)')).toBe("6");
+    expect(calc('=INDEX(TEXTSPLIT("a,b;c",",",";"),2,2)')).toBe("#N/A");
+    expect(calc('=INDEX(TEXTSPLIT("a,b;c",",",";",,,"-"),2,2)')).toBe("-");
+    expect(calc('=COLUMNS(TEXTSPLIT("a,,b",","))')).toBe(3);
+    expect(calc('=COLUMNS(TEXTSPLIT("a,,b",",",,TRUE))')).toBe(2);
+    expect(calc('=COLUMNS(TEXTSPLIT("a,b-c",{",","-"}))')).toBe(3); // any of several delimiters
+  });
+  it("wildcards in criteria and exact lookups", () => {
+    const d = column("D", ["apple", "banana", "blueberry", "*star", "cherry"]);
+    expect(calc('=COUNTIF(D1:D5,"b*")', d)).toBe(2);
+    expect(calc('=COUNTIF(D1:D5,"?pple")', d)).toBe(1);
+    expect(calc('=COUNTIF(D1:D5,"<>b*")', d)).toBe(3);
+    expect(calc('=COUNTIF(D1:D5,"~**")', d)).toBe(1);
+    expect(calc('=MATCH("bl*",D1:D5,0)', d)).toBe(3);
+    expect(calc('=VLOOKUP("ch?rry",D1:D5,1,FALSE)', d)).toBe("cherry");
+    expect(calc('=XMATCH("bl*",D1:D5)', d)).toBe("#N/A"); // XMATCH wants match_mode 2 for wildcards
+    expect(calc('=XMATCH("bl*",D1:D5,2)', d)).toBe(3);
+  });
+  it("XLOOKUP and XMATCH: next smaller and larger, from the end, whole rows", () => {
+    const d = { ...column("A", [10, 20, 30, 20]), ...column("B", ["a", "b", "c", "d"]), ...column("C", [1, 2, 3, 4]) };
+    expect(calc("=XLOOKUP(25,A1:A4,B1:B4,,-1)", d)).toBe("b");
+    expect(calc("=XLOOKUP(25,A1:A4,B1:B4,,1)", d)).toBe("c");
+    expect(calc("=XLOOKUP(20,A1:A4,B1:B4,,0,-1)", d)).toBe("d");
+    expect(calc("=XLOOKUP(99,A1:A4,B1:B4)", d)).toBe("#N/A");
+    expect(calc("=INDEX(XLOOKUP(30,A1:A4,B1:C4),1,2)", d)).toBe(3); // the row: B3:C3
+    expect(calc("=XMATCH(20,A1:A4,0,-1)", d)).toBe(4);
+  });
+  it("SORTBY, TOCOL, WRAPROWS, MINVERSE, PERCENTOF, TRIMRANGE", () => {
+    const d = { ...column("A", ["x", "y", "z", "w"]), ...column("B", [3, 1, 2, 1]) };
+    expect(calc("=INDEX(SORTBY(A1:A4,B1:B4),1,1)", d)).toBe("y"); // ties keep their order
+    expect(calc("=INDEX(SORTBY(A1:A4,B1:B4),2,1)", d)).toBe("w");
+    expect(calc("=INDEX(SORTBY(A1:A4,B1:B4,-1),1,1)", d)).toBe("x");
+    expect(calc("=INDEX(TOCOL(A1:B2),2,1)", d)).toBe(3);
+    expect(calc("=INDEX(TOCOL(A1:B2,,TRUE),2,1)", d)).toBe("y");
+    expect(calc("=COLUMNS(TOROW(A1:B4))", d)).toBe(8);
+    expect(calc("=ROWS(WRAPROWS(A1:A4,3))", d)).toBe(2);
+    expect(calc("=INDEX(WRAPROWS(A1:A4,3),2,2)", d)).toBe("#N/A");
+    expect(calc("=INDEX(WRAPCOLS(A1:A4,3),1,2)", d)).toBe("w");
+    expect(calc("=INDEX(MINVERSE({4,-1;2,0}),1,2)")).toBeCloseTo(0.5, 12);
+    expect(calc("=INDEX(MINVERSE({4,-1;2,0}),2,2)")).toBeCloseTo(2, 12);
+    expect(calc("=MINVERSE({1,2;2,4})")).toBe("#NUM!");
+    expect(calc("=PERCENTOF(B1:B2,B1:B4)", d)).toBeCloseTo(4 / 7, 12);
+    expect(calc("=ROWS(TRIMRANGE(A1:B9))", d)).toBe(4);
+  });
+  it("SUMIF reads a smaller sum range in the criteria range's shape, from its top-left cell", () => {
+    const d = { ...column("A", [1, 5, 9]), ...column("C", [10, 20, 30]) };
+    expect(calc('=SUMIF(A1:A3,">2",C1)', d)).toBe(50);
+    expect(calc('=AVERAGEIF(A1:A3,">2",C1:C2)', d)).toBe(25);
+  });
+  it("the newer names formula.js lacks", () => {
+    const d = { ...column("A", [6, 7, 9, 15, 21]), ...column("B", [20, 28, 31, 38, 40]) };
+    expect(calc("=FORECAST.LINEAR(30,A1:A5,B1:B5)", d)).toBeCloseTo(10.60725309, 7);
+    expect(calc("=PERCENTRANK(A1:A5,9)", d)).toBe(0.5);
+  });
+});
+
 describe("arguments left out between commas", () => {
   const d = { ...column("A", [1, 9, 5, 7]), ...column("B", [0, 4, 2, 3]), ...column("C", [30, 10, 20, 40]) };
   it.each([

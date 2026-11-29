@@ -521,6 +521,25 @@ describe("wide readers computed before their inputs", () => {
   });
 });
 
+describe("array constants", () => {
+  it("parse, show again as written, and read as arrays", () => {
+    const { s, e } = setup();
+    e.batch(() => {
+      e.set(s, "A1", '=SUM({1,2;3,-4.5})');
+      e.set(s, "A2", '=VLOOKUP(2,{1,"one";2,"two"},2,FALSE)');
+      e.set(s, "A3", "=ISERROR(INDEX({1,#N/A},1,2))");
+      e.set(s, "A4", "={1,2;3}");
+      e.set(s, "A5", "={1,A1}");
+    });
+    expect(e.get(s, "A1")).toBe(1.5);
+    expect(e.formula(s, "A1")).toBe("=SUM({1,2;3,-4.5})");
+    expect(e.get(s, "A2")).toBe("two");
+    expect(e.get(s, "A3")).toBe(true);
+    expect(code(e.get(s, "A4"))).toBe("#ERROR!"); // rows of different lengths
+    expect(code(e.get(s, "A5"))).toBe("#ERROR!"); // only constants
+  });
+});
+
 describe("arguments left out", () => {
   it("parse between commas and show again as written", () => {
     const { s, e } = setup();

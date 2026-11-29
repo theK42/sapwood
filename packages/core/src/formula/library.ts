@@ -146,9 +146,13 @@ const LEGACY: Record<string, { as: string; extra?: unknown[] }> = {
   // formula.js has these only as groups (STDEV.S, STDEV.P), not as functions of their own.
   STDEV: { as: "STDEV.S" }, VAR: { as: "VAR.S" }, RANK: { as: "RANK.EQ" }, CONFIDENCE: { as: "CONFIDENCE.NORM" },
   WEIBULL: { as: "WEIBULL.DIST" },
+  // Newer names formula.js doesn't have.
+  "FORECAST.LINEAR": { as: "FORECAST" }, PERCENTRANK: { as: "PERCENTRANK.INC" }, "ERFC.PRECISE": { as: "ERFC" },
 };
 /** How many arguments those last ones take: IronCalc's table (library-arity.ts) is of formula.js's functions. */
-const LEGACY_ARITY: Record<string, readonly [number, number]> = { STDEV: [1, 255], VAR: [1, 255], RANK: [2, 3], CONFIDENCE: [3, 3], WEIBULL: [4, 4] };
+const LEGACY_ARITY: Record<string, readonly [number, number]> = {
+  STDEV: [1, 255], VAR: [1, 255], RANK: [2, 3], CONFIDENCE: [3, 3], WEIBULL: [4, 4], "FORECAST.LINEAR": [3, 3], PERCENTRANK: [2, 3], "ERFC.PRECISE": [1, 1],
+};
 
 const UPPER_RESULT = new Set(["DEC2HEX", "BIN2HEX", "OCT2HEX", "BASE"]);
 

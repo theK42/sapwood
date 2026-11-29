@@ -10,6 +10,8 @@ import { DATES } from "./dates.ts";
 import { COMPLEX } from "./complex.ts";
 import { FINANCE } from "./finance.ts";
 import { ARRAYS } from "./arrays.ts";
+import { numberToCol } from "./parse.ts";
+import { TEXT } from "./text.ts";
 import {
   type ArrayValue, type EntityValue, type FError, type Scalar, type Value,
   column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
@@ -23,6 +25,11 @@ export interface Ctx {
    * (`A1:A9 > 1` is a column of TRUE/FALSE) instead of reading the formula's row of them.
    */
   evalArray(e: Expr): Value;
+  /**
+   * The range of this many rows and columns from a reference's top-left cell, as SUMIF reads a
+   * sum range shaped unlike its criteria range; null if `e` isn't a reference.
+   */
+  area(e: Expr, rows: number, cols: number): Value | null;
   entity(id: string): EntityValue | FError;
   entityField(id: string, field: string): Value;
   /** Every entity of a type the formula can reach, in document order: their IDs, or one field of each. */
@@ -95,7 +102,13 @@ function ifs(args: Expr[], ctx: Ctx, how: "sum" | "average"): Value {
   if (bad) return bad;
   const range = asArray(ctx.eval(args[0]!));
   const test = criterion(scalar(ctx.eval(args[1]!)));
-  const values = args[2] ? asArray(ctx.eval(args[2])) : range;
+  let values = given(args[2]) ? asArray(ctx.eval(args[2])) : range;
+  const h = range.rows.length;
+  const w = range.rows[0]?.length ?? 0;
+  if (given(args[2]) && (values.rows.length !== h || (values.rows[0]?.length ?? 0) !== w)) {
+    const v = ctx.area(args[2], h, w); // the criteria range's shape, from the sum range's top-left cell
+    if (v !== null) values = asArray(v);
+  }
   let total = 0;
   let n = 0;
   range.rows.forEach((row, r) =>
@@ -165,7 +178,22 @@ const round = (mode: "half" | "up" | "down"): Fn => (args, ctx) => {
   return roundTo(x, Math.trunc(d), mode);
 };
 
-/** Criteria as used by COUNTIF/SUMIF: ">5", "<>x", "=x", "x". Wildcards are not in the spike. */
+/**
+ * Text with Excel's wildcards as a pattern: `*` any run, `?` any one character, `~` before
+ * either (or itself) a literal one. Case doesn't matter. Null if it has no wildcards.
+ */
+export function wildcard(p: string): RegExp | null {
+  if (!/[*?]/.test(p)) return null;
+  let re = "";
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i]!;
+    if (ch === "~" && i + 1 < p.length && "*?~".includes(p[i + 1]!)) re += "\\" + p[++i];
+    else re += ch === "*" ? "[\\s\\S]*" : ch === "?" ? "[\\s\\S]" : ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`, "i");
+}
+
+/** Criteria as used by COUNTIF/SUMIF: ">5", "<>x", "=x", "x", with wildcards in text ("b*", "<>?x"). */
 function criterion(c: Scalar): (v: Scalar) => boolean {
   if (typeof c === "string") {
     const m = /^(<=|>=|<>|<|>|=)?(.*)$/.exec(c)!;
@@ -173,6 +201,8 @@ function criterion(c: Scalar): (v: Scalar) => boolean {
     const rhsText = m[2]!;
     const n = rhsText.trim() === "" ? NaN : Number(rhsText);
     const rhs: Scalar = Number.isFinite(n) ? n : rhsText;
+    const wild = typeof rhs === "string" && (op === "=" || op === "<>") ? wildcard(rhs) : null;
+    if (wild) return (v) => (typeof v === "string" && wild.test(v)) === (op === "=");
     return (v) => {
       if (rhs === "" && op === "=") return v === null || v === "";
       if (typeof rhs === "number" && typeof v !== "number") return op === "<>";
@@ -191,10 +221,50 @@ function criterion(c: Scalar): (v: Scalar) => boolean {
   return (v) => compare(v, c) === 0 && typeof v === typeof c;
 }
 
-/** Exact match position (1-based) in a flat list, or 0. */
-function findExact(list: Scalar[], key: Scalar): number {
-  for (let i = 0; i < list.length; i++) if (compare(list[i]!, key) === 0 && list[i] !== null) return i + 1;
+/** Exact match position (1-based) in a flat list, or 0. With `wild`, text keys may use wildcards (MATCH, VLOOKUP). */
+function findExact(list: Scalar[], key: Scalar, wild = false): number {
+  const re = wild && typeof key === "string" ? wildcard(key) : null;
+  for (let i = 0; i < list.length; i++) {
+    const v = list[i]!;
+    if (re ? typeof v === "string" && re.test(v) : compare(v, key) === 0 && v !== null) return i + 1;
+  }
   return 0;
+}
+
+/**
+ * XLOOKUP's and XMATCH's search: a 1-based position, or 0. match_mode 0 exact, -1 exact or the
+ * next smaller, 1 exact or the next larger, 2 wildcards; search_mode 1 first to last, -1 last
+ * to first, 2 and -2 a binary search of sorted data (searched here in full, which finds the
+ * same for sorted data). Next smaller and larger go by Excel's order: numbers, then text, then TRUE/FALSE.
+ */
+function xfind(list: Scalar[], key: Scalar, mode: number, search: number): number | FError {
+  if (![0, -1, 1, 2].includes(mode) || ![1, -1, 2, -2].includes(search)) return err("#VALUE!");
+  const order = search === -1 ? list.map((_, i) => list.length - 1 - i) : list.map((_, i) => i);
+  const re = mode === 2 && typeof key === "string" ? wildcard(key) : null;
+  let best = -1;
+  for (const i of order) {
+    const v = list[i]!;
+    if (v === null || isErr(v)) continue;
+    if (re ? typeof v === "string" && re.test(v) : compare(v, key) === 0 && typeof v === typeof key) return i + 1;
+    if (mode !== 1 && mode !== -1) continue;
+    const c = compare(v, key) as number;
+    if (mode === -1 ? c > 0 : c < 0) continue;
+    if (best < 0) best = i;
+    else {
+      const d = compare(v, list[best]!) as number;
+      if (mode === -1 ? d > 0 : d < 0) best = i;
+    }
+  }
+  return best + 1;
+}
+
+/** XLOOKUP's and XMATCH's optional modes: match_mode (default 0) and search_mode (default 1). */
+function xmodes(args: Expr[], ctx: Ctx, from: number): [number, number] | FError {
+  const m = given(args[from]) ? toNumber(ctx.eval(args[from])) : 0;
+  const s = given(args[from + 1]) ? toNumber(ctx.eval(args[from + 1]!)) : 1;
+  if (isErr(m)) return m;
+  if (isErr(s)) return s;
+  return [Math.trunc(m), Math.trunc(s)];
 }
 
 /** Approximate match: last position whose value <= key, in an ascending list. */
@@ -594,7 +664,7 @@ export const FUNCTIONS: Record<string, Fn> = {
     const list = flat(asArray(ctx.eval(args[1]!)));
     const mode = args[2] ? toNumber(ctx.eval(args[2])) : 1;
     if (isErr(mode)) return mode;
-    const i = mode === 0 ? findExact(list, key) : mode < 0 ? findApproxDesc(list, key) : findApprox(list, key);
+    const i = mode === 0 ? findExact(list, key, true) : mode < 0 ? findApproxDesc(list, key) : findApprox(list, key);
     return i ? i : err("#N/A");
   },
   VLOOKUP: (args, ctx) => {
@@ -607,20 +677,69 @@ export const FUNCTIONS: Record<string, Fn> = {
     if (isErr(col)) return col;
     if (isErr(approx)) return approx;
     const first = table.rows.map((r) => r[0] ?? null);
-    const i = approx ? findApprox(first, key) : findExact(first, key);
+    const i = approx ? findApprox(first, key) : findExact(first, key, true);
     if (!i) return err("#N/A");
     const v = table.rows[i - 1]![col - 1];
     return v === undefined ? err("#REF!") : v;
   },
+  /**
+   * XLOOKUP(key, lookup_array, return_array, [if_not_found], [match_mode], [search_mode]): from
+   * a column, the return array's row where the key is (a whole row, if it's wider); from a
+   * row, its column.
+   */
   XLOOKUP: (args, ctx) => {
-    const bad = arity(args, 3, 4);
+    const bad = arity(args, 3, 6);
     if (bad) return bad;
     const key = scalar(ctx.eval(args[0]!));
-    const look = flat(asArray(ctx.eval(args[1]!)));
-    const ret = flat(asArray(ctx.eval(args[2]!)));
-    const i = findExact(look, key);
+    const look = asArray(ctx.eval(args[1]!));
+    const ret = asArray(ctx.eval(args[2]!));
+    const modes = xmodes(args, ctx, 4);
+    if (isErr(modes)) return modes;
+    const byRow = look.rows.length > 1 || (look.rows[0]?.length ?? 0) === 1; // a column (or one cell)
+    if (!byRow && look.rows.length !== 1) return err("#VALUE!");
+    const list = byRow ? look.rows.map((r) => r[0] ?? null) : look.rows[0]!;
+    if (byRow ? ret.rows.length !== list.length : (ret.rows[0]?.length ?? 0) !== list.length) return err("#VALUE!");
+    const i = xfind(list, key, modes[0], modes[1]);
+    if (isErr(i)) return i;
     if (!i) return given(args[3]) ? ctx.eval(args[3]) : err("#N/A");
-    return ret[i - 1] ?? err("#REF!");
+    const out: Scalar[][] = byRow ? [ret.rows[i - 1]!] : ret.rows.map((r) => [r[i - 1] ?? null]);
+    return out.length === 1 && out[0]!.length === 1 ? out[0]![0]! : { kind: "array", rows: out };
+  },
+  /** XMATCH(key, lookup_array, [match_mode], [search_mode]): XLOOKUP's search, as a position. */
+  XMATCH: (args, ctx) => {
+    const bad = arity(args, 2, 4);
+    if (bad) return bad;
+    const key = scalar(ctx.eval(args[0]!));
+    const look = asArray(ctx.eval(args[1]!));
+    if (look.rows.length > 1 && (look.rows[0]?.length ?? 0) > 1) return err("#N/A");
+    const modes = xmodes(args, ctx, 2);
+    if (isErr(modes)) return modes;
+    const i = xfind(flat(look), key, modes[0], modes[1]);
+    return isErr(i) ? i : i || err("#N/A");
+  },
+  /** ADDRESS(row, column, [abs_num], [a1], [sheet_text]): "$B$3", "B$3", "R3C[2]", "'My Sheet'!$B$3". */
+  ADDRESS: (args, ctx) => {
+    const bad = arity(args, 2, 5);
+    if (bad) return bad;
+    const r = toNumber(ctx.eval(args[0]!));
+    const c = toNumber(ctx.eval(args[1]!));
+    const abs = given(args[2]) ? toNumber(ctx.eval(args[2])) : 1;
+    const a1 = given(args[3]) ? toBool(ctx.eval(args[3])) : true;
+    const sheet = given(args[4]) ? toText(ctx.eval(args[4])) : "";
+    if (isErr(r)) return r;
+    if (isErr(c)) return c;
+    if (isErr(abs)) return abs;
+    if (isErr(a1)) return a1;
+    if (isErr(sheet)) return sheet;
+    const [row, col, mode] = [Math.trunc(r), Math.trunc(c), Math.trunc(abs)];
+    if (row < 1 || col < 1 || col > 16384 || row > 1048576 || mode < 1 || mode > 4) return err("#VALUE!");
+    const rowAbs = mode === 1 || mode === 2;
+    const colAbs = mode === 1 || mode === 3;
+    const at = a1
+      ? `${colAbs ? "$" : ""}${numberToCol(col)}${rowAbs ? "$" : ""}${row}`
+      : `R${rowAbs ? row : `[${row}]`}C${colAbs ? col : `[${col}]`}`;
+    if (sheet === "") return at;
+    return `${/^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheet) ? sheet : `'${sheet.replaceAll("'", "''")}'`}!${at}`;
   },
 
   // ---------------------------------------------------------- Sapwood
@@ -669,7 +788,7 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
 };
 
-Object.assign(FUNCTIONS, STATS, DATES, COMPLEX, FINANCE, ARRAYS);
+Object.assign(FUNCTIONS, STATS, DATES, COMPLEX, FINANCE, ARRAYS, TEXT);
 
 /** The rest of Excel's, from formula.js (library.ts): what FUNCTIONS doesn't have. */
 export const LIBRARY: Record<string, Fn> = libraryFunctions(new Set(Object.keys(FUNCTIONS)));

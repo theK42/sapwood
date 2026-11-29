@@ -1600,6 +1600,20 @@ export class Engine {
     },
     entity: (id) => this.entity(id),
     entityField: (id, field) => this.entityField(id, field),
+    area: (e, rows, cols) => {
+      if (e.k !== "ref" && e.k !== "range") return null;
+      if (!this.wb.sheets.has(e.sheet)) return err("#REF!");
+      const s = this.wb.sheet(e.sheet);
+      const [a, b] = e.k === "ref" ? [e.p, e.p] : [e.a, e.b];
+      if (a.row === null || a.col === null || b.row === null || b.col === null) return null; // whole rows or columns: as they are
+      const r = s.rows.span(a.row, b.row);
+      const c = s.cols.span(a.col, b.col);
+      if (!r || !c) return err("#REF!");
+      const ids = (from: number, n: number, axis: typeof s.rows) => [axis.idAt(from), axis.idAt(from + n - 1)];
+      const [r0, r1] = ids(r.from, rows, s.rows);
+      const [c0, c1] = ids(c.from, cols, s.cols);
+      return this.readRange({ k: "range", sheet: e.sheet, explicit: true, a: { row: r0!, col: c0!, rowAbs: false, colAbs: false }, b: { row: r1!, col: c1!, rowAbs: false, colAbs: false } });
+    },
     position: (e) => {
       // Position functions must re-run after any row or column change on their sheet.
       if (this.scope.owner) this.positional.add(this.scope.owner);
@@ -1654,6 +1668,8 @@ export class Engine {
         return e.v;
       case "omit":
         return null; // an argument left out reads as a blank cell, as in Excel
+      case "array":
+        return { kind: "array", rows: e.rows.map((r) => r.map((x) => (x.k === "err" ? err(x.v) : x.v))) };
       case "dur":
         return durationDays(e.text) ?? err("#VALUE!");
       case "err":
