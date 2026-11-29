@@ -321,6 +321,37 @@ describe("arrays and text (Excel's examples)", () => {
   ])("%s", (f, want) => expect(calc(f)).toBe(want));
 });
 
+describe("bonds and depreciation (Excel's examples)", () => {
+  const cp = "DATE(2011,1,25),DATE(2011,11,15),2,1";
+  it.each([
+    [`=COUPDAYBS(${cp})`, 71], [`=COUPDAYS(${cp})`, 181], [`=COUPDAYSNC(${cp})`, 110], [`=COUPNCD(${cp})`, 40678],
+    [`=COUPNUM(${cp})`, 2], [`=COUPPCD(${cp})`, 40497],
+    ["=PRICE(DATE(2008,2,15),DATE(2017,11,15),0.0575,0.065,100,2,0)", 94.63436162],
+    ["=YIELD(DATE(2008,2,15),DATE(2016,11,15),0.0575,95.04287,100,2,0)", 0.0650000069],
+    ["=DURATION(DATE(2018,7,1),DATE(2048,1,1),0.08,0.09,2,1)", 10.9191453],
+    ["=MDURATION(DATE(2008,1,1),DATE(2016,1,1),0.08,0.09,2,1)", 5.73566981],
+    ["=ACCRINTM(DATE(2008,4,1),DATE(2008,6,15),0.1,1000,3)", 20.54794521],
+    ["=INTRATE(DATE(2008,2,15),DATE(2008,5,15),1000000,1014420,2)", 0.05768],
+    ["=RECEIVED(DATE(2008,2,15),DATE(2008,5,15),1000000,0.0575,2)", 1014584.654],
+    ["=YIELDDISC(DATE(2008,2,16),DATE(2008,3,1),99.795,100,2)", 0.052823],
+    ["=PRICEMAT(DATE(2008,2,15),DATE(2008,4,13),DATE(2007,11,11),0.061,0.061,0)", 99.98449888],
+    ["=YIELDMAT(DATE(2008,3,15),DATE(2008,11,3),DATE(2007,11,8),0.0625,100.0123,0)", 0.060954],
+    ["=VDB(2400,300,10*365,0,1)", 1.32], ["=VDB(2400,300,10*12,0,1)", 40], ["=VDB(2400,300,10,0,1)", 480],
+    ["=VDB(2400,300,10*12,6,18)", 396.31], ["=VDB(2400,300,10*12,6,18,1.5)", 311.81], ["=VDB(2400,300,10,0,0.875,1.5)", 315],
+  ])("%s", (f, want) => {
+    const v = calc(f) as number;
+    // Excel's examples are rounded to the digits shown.
+    const digits = String(want).split(".")[1]?.length ?? 0;
+    expect(Math.abs(v - want)).toBeLessThanOrEqual(0.5 * 10 ** -Math.max(digits, 2) + 1e-12);
+  });
+  it("rejects what Excel does", () => {
+    expect(calc("=PRICE(DATE(2017,1,1),DATE(2008,1,1),0.05,0.06,100,2)")).toBe("#NUM!"); // settlement after maturity
+    expect(calc("=COUPNUM(DATE(2011,1,25),DATE(2011,11,15),3)")).toBe("#NUM!"); // frequency 1, 2 or 4
+    expect(calc("=VDB(2400,300,10,5,3)")).toBe("#NUM!"); // start after end
+    expect(calc("=YIELD(DATE(2008,2,15),DATE(2016,11,15),0.0575,-1,100,2)")).toBe("#NUM!");
+  });
+});
+
 describe("TEXT's formats", () => {
   it.each([
     // Excel's documentation of TEXT

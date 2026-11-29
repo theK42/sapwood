@@ -129,7 +129,9 @@ const BOUNDARY: Record<string, number[]> = { "BINOM.INV": [1, 2], CRITBINOM: [1,
 /** Date positions (for disputed). */
 const DATED: Record<string, number[]> = {
   DISC: [0, 1], PRICEDISC: [0, 1], TBILLEQ: [0], TBILLPRICE: [0], TBILLYIELD: [0], XNPV: [2], DAY: [0], MONTH: [0], YEAR: [0], WEEKNUM: [0],
-  ISOWEEKNUM: [0], WEEKDAY: [0], YEARFRAC: [0, 1], "WORKDAY.INTL": [0], "NETWORKDAYS.INTL": [0, 1], WORKDAY: [0, 2], ACCRINT: [0, 1, 2],
+  ISOWEEKNUM: [0], WEEKDAY: [0], COUPPCD: [0, 1], COUPNCD: [0, 1], COUPNUM: [0, 1], COUPDAYBS: [0, 1], COUPDAYSNC: [0, 1], COUPDAYS: [0, 1],
+  PRICE: [0, 1], YIELD: [0, 1], DURATION: [0, 1], MDURATION: [0, 1], ACCRINTM: [0, 1], INTRATE: [0, 1], RECEIVED: [0, 1], YIELDDISC: [0, 1],
+  PRICEMAT: [0, 1, 2], YIELDMAT: [0, 1, 2], YEARFRAC: [0, 1], "WORKDAY.INTL": [0], "NETWORKDAYS.INTL": [0, 1], WORKDAY: [0, 2], ACCRINT: [0, 1, 2],
 };
 /** Functions where a blank cell reads as 0 or "" (for disputed). */
 const BLANK_IS_ZERO = new Set(["HEX2BIN", "HEX2OCT", "HEX2DEC", "OCT2BIN", "OCT2DEC", "OCT2HEX", "IMCOS", "IMCOSH", "IMSIN", "IMSINH", "IMEXP", "DECIMAL", "NUMBERVALUE", "MAXA", "MINA", "COUNTIFS", "SUMIF", "SUMIFS", "COUNTIF", "DAY", "WEEKNUM", "ISOWEEKNUM", "YEARFRAC"]);
@@ -212,6 +214,8 @@ export function disputed(c: Call): string | null {
   const fn = c.fn;
   const args = /^=[A-Z0-9.]+\((.*)\)$/.exec(c.f)?.[1]?.split(",") ?? [];
   const theirErr = c.theirs.startsWith("#") || c.theirs.startsWith('"E|');
+  /** An argument as the number it reads as: TRUE 1, a blank (B2) 0. */
+  const num = (a: string | undefined) => (a === "TRUE" ? 1 : a === "FALSE" || a === "B2" || a === "" ? 0 : Number(a));
   // IronCalc stricter than Excel's documentation:
   if (theirErr && ONE_IS_AN_ARRAY.has(fn) && !/[:{]/.test(c.f)) return "a single value is a 1×1 array to Excel (COVAR(3, 2), LOOKUP(5, 0.05))";
   if ((fn === "IMSUM" || fn === "IMPRODUCT") && args.length !== 2) return "Excel's IMSUM and IMPRODUCT take up to 255 numbers; IronCalc's two";
@@ -228,10 +232,9 @@ export function disputed(c: Call): string | null {
   if (theirErr && fn === "TEXT" && args[1] !== undefined && !args[1].startsWith('"')) return "TEXT with a number for a format (TEXT(1.5, 3)): its digits are literal text";
   if (theirErr && /^(PMT|IPMT|PPMT)$/.test(fn) && Number(args[0]) <= -1) return "a rate of -1: Excel's formula gives 0, not an error";
   if (theirErr && fn === "ACCRINT" && Number(args[1]) < Number(args[0])) return "first_interest before issue: Excel doesn't reject it";
-  if (theirErr && fn === "SERIESSUM" && args[0] === "0") return "SERIESSUM at x = 0 is 0 for positive powers";
+  if (theirErr && fn === "SERIESSUM" && num(args[0]) === 0) return "SERIESSUM at x = 0 is 0 for positive powers";
   if (theirErr && /^(RATE|PMT)$/.test(fn) && c.ours !== "" && !c.ours.startsWith("#")) return "a rate IronCalc's iteration doesn't reach (or overflows on); ours is checked to be a root";
   if (fn === "DECIMAL" && c.ours === "#NUM!" && /^-/.test(args[0] ?? "")) return "Excel: DECIMAL's text is digits of the radix, and - isn't one";
-  const num = (a: string | undefined) => (a === "TRUE" ? 1 : a === "FALSE" || a === "B2" || a === "" ? 0 : Number(a));
   if (/^(PPMT|IPMT)$/.test(fn) && c.ours === "#NUM!" && !(num(args[1]) >= 1 && num(args[1]) <= num(args[2]))) return "Excel: per must be between 1 and nper";
   if (/^"[^"]*"$/.test(c.ours) && c.ours.length === c.theirs.length && [...c.ours].filter((ch, i) => ch !== c.theirs[i]).every((ch) => /\d/.test(ch)) && [...c.ours].filter((ch, i) => ch !== c.theirs[i]).length <= 2)
     return "the 15th digit of a complex number, a unit apart";
@@ -246,6 +249,9 @@ export function disputed(c: Call): string | null {
   if (theirErr && fn === "FIND" && /^=FIND\("",/.test(c.f)) return "Excel: FIND of empty text is the start position";
   if (theirErr && fn === "NUMBERVALUE" && /^=NUMBERVALUE\(("")?[,)]/.test(c.f)) return "Excel: NUMBERVALUE of empty text is 0";
   if (fn === "TEXT" && /^"(TRUE|FALSE)"$/.test(c.ours) && /^(true|false)$/i.test(c.theirs)) return "TEXT gives text, \"TRUE\" or \"FALSE\"; IronCalc the value itself";
+  if (/^COUP|^(PRICE|YIELD|M?DURATION)$/.test(fn) && c.ours === "#NUM!" && num(args[0]) < 400) return "a coupon date before 1899-12-30, which isn't a date (IronCalc gives a negative serial)";
+  if (fn === "VDB" && c.ours === "0" && num(args[1]) > num(args[0])) return "VDB with salvage above cost: nothing to depreciate, 0 (IronCalc goes negative)";
+  if (theirErr && fn === "VDB" && num(args[3]) === num(args[2]) && num(args[4]) === num(args[2])) return "VDB from the end of its life to the end: no depreciation, 0";
   if (theirErr && fn === "SHEET" && args[0] === "B2") return "SHEET of a cell is its sheet's number";
   if (/^=(MAX|MIN|CONCAT)\(\)$/.test(c.f)) return "Excel needs at least one argument";
   if (/^=(CUMIPMT|CUMPRINC)\([^,]+,[^,]+,[^,]+,0\.\d+,/.test(c.f)) return "Excel: a start period below 1 is #NUM!";

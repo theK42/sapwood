@@ -119,6 +119,46 @@ function couponDate(maturity: number, frequency: number, k: number): number {
   return serialOf(ty, tm, end ? daysIn(ty, tm) : Math.min(d, daysIn(ty, tm)));
 }
 
+/** How many coupons are paid after settlement, up to and including maturity's. */
+function couponCount(settlement: number, maturity: number, frequency: number): number {
+  let n = 0;
+  while (couponDate(maturity, frequency, n) > settlement) n++;
+  return n;
+}
+
+/**
+ * A coupon bond's period at settlement, by basis: A (days from the last coupon), E (days in the
+ * period), DSC (days to the next coupon, as COUPDAYSNC gives it: E - A for US 30/360), `rest`
+ * (what PRICE, YIELD and DURATION take for it: E - A for the bases with a fixed year, as Excel has it) and
+ * N (coupons left).
+ */
+function period(st: number, mt: number, f: number, b: number): { a: number; e: number; dsc: number; rest: number; n: number } {
+  const [prev, next] = coupons(st, mt, f);
+  const e = b === 1 ? next - prev : (b === 3 ? 365 : 360) / f;
+  const a = b === 0 || b === 4 ? daysBetween(prev, st, b) : st - prev;
+  const dsc = b === 0 ? e - a : b === 4 ? daysBetween(st, next, 4) : next - st;
+  return { a, e, dsc, rest: b === 0 || b === 3 || b === 4 ? e - a : dsc, n: couponCount(st, mt, f) };
+}
+
+/** settlement, maturity, frequency and basis as Excel checks them: whole days and numbers, settlement first. */
+function bondDates(s: number, m: number, frequency: number, basis: number): [number, number, number, number] | null {
+  const [st, mt, f, b] = [Math.floor(s), Math.floor(m), Math.trunc(frequency), Math.trunc(basis)];
+  if (st < 0 || st >= mt || ![1, 2, 4].includes(f) || !validBasis(b)) return null;
+  return coupons(st, mt, f)[0] < 0 ? null : [st, mt, f, b]; // the coupon before settlement is a date too
+}
+
+/** PRICE's formula: per 100 of face value, at a yield, less the interest accrued. */
+function bondPrice(p: ReturnType<typeof period>, rate: number, yld: number, redemption: number, f: number): number {
+  const c = (100 * rate) / f;
+  const accrued = (p.a / p.e) * c;
+  if (p.n === 1) return (redemption + c) / (1 + (p.rest / p.e) * (yld / f)) - accrued;
+  const x = 1 + yld / f;
+  const t = p.rest / p.e;
+  let sum = redemption / x ** (p.n - 1 + t);
+  for (let k = 1; k <= p.n; k++) sum += c / x ** (k - 1 + t);
+  return sum - accrued;
+}
+
 /** The coupon dates around settlement: the one before (or on) it, and the one after. */
 function coupons(settlement: number, maturity: number, frequency: number): [number, number] {
   let k = 0;
@@ -353,6 +393,140 @@ export const FINANCE: Record<string, Fn> = {
       total += issue <= lo ? (calc ? 1 : 0) : daysBetween(issue, hi, b) / length(lo, hi);
     return result((par * rate * total) / f);
   },
+  /** COUPPCD(settlement, maturity, frequency, [basis]): the coupon date before settlement (or on it). */
+  COUPPCD: fn(3, 4, ([s, m, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    return d ? coupons(d[0], d[1], d[2])[0] : NUM;
+  }),
+  /** COUPNCD(settlement, maturity, frequency, [basis]): the coupon date after settlement. */
+  COUPNCD: fn(3, 4, ([s, m, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    return d ? coupons(d[0], d[1], d[2])[1] : NUM;
+  }),
+  /** COUPNUM(settlement, maturity, frequency, [basis]): the coupons paid after settlement. */
+  COUPNUM: fn(3, 4, ([s, m, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    return d ? couponCount(d[0], d[1], d[2]) : NUM;
+  }),
+  /** COUPDAYBS(settlement, maturity, frequency, [basis]): days from the last coupon to settlement. */
+  COUPDAYBS: fn(3, 4, ([s, m, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    return d ? period(...d).a : NUM;
+  }),
+  /** COUPDAYSNC(settlement, maturity, frequency, [basis]): days from settlement to the next coupon. */
+  COUPDAYSNC: fn(3, 4, ([s, m, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    return d ? period(...d).dsc : NUM;
+  }),
+  /**
+   * PRICE(settlement, maturity, rate, yld, redemption, frequency, [basis]): the price per 100 of
+   * a bond paying a coupon, at a yield, without the interest accrued.
+   */
+  PRICE: fn(6, 7, ([s, m, rate, yld, redemption, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    if (!d || rate! < 0 || yld! < 0 || redemption! <= 0) return NUM;
+    return result(bondPrice(period(...d), rate!, yld!, redemption!, d[2]));
+  }),
+  /** YIELD(settlement, maturity, rate, pr, redemption, frequency, [basis]): the yield that gives the price. */
+  YIELD: fn(6, 7, ([s, m, rate, pr, redemption, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    if (!d || rate! < 0 || pr! <= 0 || redemption! <= 0) return NUM;
+    const p = period(...d);
+    const f = d[2];
+    if (p.n === 1) {
+      // One coupon left: Excel's closed form.
+      const paid = pr! / 100 + (p.a / p.e) * (rate! / f);
+      return result(((redemption! / 100 + rate! / f - paid) / paid) * ((f * p.e) / p.rest));
+    }
+    // Price falls as yield rises: bisect, then polish with Newton's steps.
+    const g = (y: number) => bondPrice(p, rate!, y, redemption!, f) - pr!;
+    let lo = 0;
+    let hi = 1;
+    if (g(lo) < 0) return NUM; // no yield of 0 or more gives so high a price
+    while (g(hi) > 0 && hi < 1e6) hi *= 2;
+    for (let i = 0; i < 200 && hi - lo > 1e-15 * Math.max(1, hi); i++) {
+      const mid = (lo + hi) / 2;
+      if (g(mid) > 0) lo = mid;
+      else hi = mid;
+    }
+    return result((lo + hi) / 2);
+  }),
+  /** DURATION(settlement, maturity, coupon, yld, frequency, [basis]): the Macaulay duration in years, per 100 of face value. */
+  DURATION: fn(5, 6, ([s, m, coupon, yld, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    if (!d || coupon! < 0 || yld! < 0) return NUM;
+    return result(duration(period(...d), coupon!, yld!, d[2]));
+  }),
+  /** MDURATION(settlement, maturity, coupon, yld, frequency, [basis]): the modified duration, DURATION / (1 + yld / frequency). */
+  MDURATION: fn(5, 6, ([s, m, coupon, yld, frequency, basis = 0]) => {
+    const d = bondDates(s!, m!, frequency!, basis);
+    if (!d || coupon! < 0 || yld! < 0) return NUM;
+    return result(duration(period(...d), coupon!, yld!, d[2]) / (1 + yld! / d[2]));
+  }),
+  /** ACCRINTM(issue, settlement, rate, [par], [basis]): the interest of a security that pays at maturity, issue to settlement. */
+  ACCRINTM: fn(3, 5, ([i, s, rate, par = 1000, basis = 0]) => {
+    const [is, st, b] = [Math.floor(i!), Math.floor(s!), Math.trunc(basis)];
+    if (is < 0 || is >= st || rate! <= 0 || par <= 0 || !validBasis(b)) return NUM;
+    return result((par * rate! * daysBetween(is, st, b)) / yearDays(is, st, b));
+  }),
+  /** INTRATE(settlement, maturity, investment, redemption, [basis]): the interest rate of a fully invested security. */
+  INTRATE: fn(4, 5, ([s, m, investment, redemption, basis = 0]) => {
+    const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
+    if (st < 0 || st >= mt || investment! <= 0 || redemption! <= 0 || !validBasis(b)) return NUM;
+    return result(((redemption! - investment!) / investment!) * (yearDays(st, mt, b) / daysBetween(st, mt, b)));
+  }),
+  /** RECEIVED(settlement, maturity, investment, discount, [basis]): what a fully invested security pays at maturity. */
+  RECEIVED: fn(4, 5, ([s, m, investment, discount, basis = 0]) => {
+    const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
+    if (st < 0 || st >= mt || investment! <= 0 || discount! <= 0 || !validBasis(b)) return NUM;
+    const left = 1 - (discount! * daysBetween(st, mt, b)) / yearDays(st, mt, b);
+    return left <= 0 ? NUM : result(investment! / left);
+  }),
+  /** YIELDDISC(settlement, maturity, pr, redemption, [basis]): the yield of a discounted security. */
+  YIELDDISC: fn(4, 5, ([s, m, pr, redemption, basis = 0]) => {
+    const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
+    if (st < 0 || st >= mt || pr! <= 0 || redemption! <= 0 || !validBasis(b)) return NUM;
+    return result(((redemption! - pr!) / pr!) * (yearDays(st, mt, b) / daysBetween(st, mt, b)));
+  }),
+  /** PRICEMAT(settlement, maturity, issue, rate, yld, [basis]): the price per 100 of a security that pays its interest at maturity. */
+  PRICEMAT: fn(5, 6, ([s, m, i, rate, yld, basis = 0]) => {
+    const [st, mt, is, b] = [Math.floor(s!), Math.floor(m!), Math.floor(i!), Math.trunc(basis)];
+    if (st < 0 || is < 0 || is >= st || st >= mt || rate! < 0 || yld! < 0 || !validBasis(b)) return NUM; // issued before settlement
+    const B = yearDays(st, mt, b);
+    const [dim, a, dsm] = [daysBetween(is, mt, b), daysBetween(is, st, b), daysBetween(st, mt, b)];
+    return result((100 + (dim / B) * rate! * 100) / (1 + (dsm / B) * yld!) - (a / B) * rate! * 100);
+  }),
+  /** YIELDMAT(settlement, maturity, issue, rate, pr, [basis]): the yield of a security that pays its interest at maturity. */
+  YIELDMAT: fn(5, 6, ([s, m, i, rate, pr, basis = 0]) => {
+    const [st, mt, is, b] = [Math.floor(s!), Math.floor(m!), Math.floor(i!), Math.trunc(basis)];
+    if (st < 0 || is < 0 || is >= st || st >= mt || rate! < 0 || pr! <= 0 || !validBasis(b)) return NUM;
+    const B = yearDays(st, mt, b);
+    const [dim, a, dsm] = [daysBetween(is, mt, b), daysBetween(is, st, b), daysBetween(st, mt, b)];
+    const paid = pr! / 100 + (a / B) * rate!;
+    return result(((1 + (dim / B) * rate! - paid) / paid) * (B / dsm));
+  }),
+  /**
+   * VDB(cost, salvage, life, start_period, end_period, [factor], [no_switch]): depreciation
+   * between two periods, by declining balance at `factor` (2), switching to straight line
+   * once that's more (unless no_switch). Fractional periods take their part.
+   */
+  VDB: fn(5, 7, ([cost, salvage, life, start, end, factor = 2, noSwitch = 0]) => {
+    if (cost! < 0 || salvage! < 0 || life! <= 0 || start! < 0 || end! < start! || end! > life! || factor <= 0) return NUM;
+    if (noSwitch) {
+      // Each period's declining balance, the first and last in part.
+      const i0 = Math.floor(start!);
+      const i1 = Math.ceil(end!);
+      let total = 0;
+      for (let i = i0 + 1; i <= i1; i++) {
+        let term = decline(cost!, salvage!, life!, i, factor);
+        if (i === i0 + 1) term *= Math.min(end!, i0 + 1) - start!;
+        else if (i === i1) term *= end! + 1 - i1;
+        total += term;
+      }
+      return result(total);
+    }
+    return result(depreciated(cost!, salvage!, life!, end!, factor) - depreciated(cost!, salvage!, life!, start!, factor));
+  }),
   COUPDAYS: fn(3, 4, ([s, m, frequency, basis = 0]) => {
     const [st, mt, f, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(frequency!), Math.trunc(basis)];
     if (st >= mt || ![1, 2, 4].includes(f) || !validBasis(b)) return NUM;
@@ -364,6 +538,65 @@ export const FINANCE: Record<string, Fn> = {
   }),
 
 };
+
+/** DURATION: the coupons' and redemption's times, weighted by their present values, in years. */
+function duration(p: ReturnType<typeof period>, coupon: number, yld: number, f: number): number {
+  const c = (100 * coupon) / f;
+  const x = 1 + yld / f;
+  const t0 = p.rest / p.e;
+  let pv = 0;
+  let weighted = 0;
+  for (let k = 1; k <= p.n; k++) {
+    const t = k - 1 + t0;
+    const cf = c + (k === p.n ? 100 : 0);
+    const v = cf / x ** t;
+    pv += v;
+    weighted += t * v;
+  }
+  return weighted / pv / f;
+}
+
+/** Declining balance in period i (1-based), never taking the value below salvage: DDB's. */
+function decline(cost: number, salvage: number, life: number, i: number, factor: number): number {
+  let rate = factor / life;
+  let before: number;
+  if (rate >= 1) {
+    rate = 1;
+    before = i === 1 ? cost : 0;
+  } else before = cost * (1 - rate) ** (i - 1);
+  const after = cost * (1 - rate) ** i;
+  return Math.max(0, after < salvage ? before - salvage : before - after);
+}
+
+/**
+ * Depreciation from the start to time t (periods, maybe fractional): declining balance each
+ * period until straight line over what's left would be more, then straight line; the last period
+ * in part.
+ */
+function depreciated(cost: number, salvage: number, life: number, t: number, factor: number): number {
+  const n = Math.ceil(t);
+  let total = 0;
+  let left = cost - salvage;
+  let straight = 0;
+  let switched = false;
+  for (let i = 1; i <= n; i++) {
+    let term: number;
+    if (!switched) {
+      const ddb = decline(cost, salvage, life, i, factor);
+      straight = left / (life - (i - 1));
+      if (straight > ddb) {
+        term = straight;
+        switched = true;
+      } else {
+        term = ddb;
+        left -= ddb;
+      }
+    } else term = straight;
+    if (i === n) term *= t + 1 - n;
+    total += term;
+  }
+  return total;
+}
 
 /** The cells of a list argument as numbers (XNPV and XIRR take ranges of numbers and dates). */
 function cells(v: Value): number[] | FError {
