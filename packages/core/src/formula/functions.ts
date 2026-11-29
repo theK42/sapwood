@@ -1066,8 +1066,21 @@ export function callFunction(name: string, args: Expr[], ctx: Ctx): Value {
   if (n && (args.length < n[0] || args.length > n[1])) return err("#VALUE!");
   // Object.hasOwn: not "constructor".
   const f = Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : Object.hasOwn(LIBRARY, name) ? LIBRARY[name] : undefined;
-  // (ACCRINT's calc_method is TRUE/FALSE.)
-  if (f && isToolPak(name) && args.some((a, i) => !(name === "ACCRINT" && i === 7) && typeof ctx.eval(a) === "boolean"))
-    return new FError("#VALUE!", `${name} doesn't take TRUE or FALSE`);
+  if (f && isToolPak(name)) {
+    // Each argument evaluated once, for the check and then the function: evaluating twice
+    // would double the work at every level of QUOTIENT(QUOTIENT(...)).
+    const seen = new Map<Expr, Value>();
+    const once: Ctx = {
+      ...ctx,
+      eval: (e) => {
+        if (!args.includes(e)) return ctx.eval(e);
+        if (!seen.has(e)) seen.set(e, ctx.eval(e));
+        return seen.get(e)!;
+      },
+    };
+    // (ACCRINT's calc_method is TRUE/FALSE.)
+    if (args.some((a, i) => !(name === "ACCRINT" && i === 7) && typeof once.eval(a) === "boolean")) return new FError("#VALUE!", `${name} doesn't take TRUE or FALSE`);
+    return f(args, once);
+  }
   return f ? f(args, ctx) : new FError("#NAME?", NOT_OFFERED[name] ?? `There's no function ${name}`);
 }

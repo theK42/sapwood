@@ -403,6 +403,12 @@ describe("inputs Excel rejects", () => {
     if (typeof want === "number") expect(v).toBeCloseTo(want, 12);
     else expect(v).toBe(want);
   });
+  it("nested ToolPak calls evaluate each argument once (not 2^depth times)", () => {
+    const f = Array.from({ length: 20 }).reduce<string>((x) => `QUOTIENT(${x}+7,1)`, "1");
+    const t = performance.now();
+    expect(calc(`=${f}`)).toBe(141);
+    expect(performance.now() - t).toBeLessThan(500); // twice per level was about a second at this depth
+  });
   it("COUNTIFS and the rest test cells as COUNTIF does", () => {
     const d = { ...column("A", [1, 2.5, 3, 4, 10, -2]), B1: "3", B3: "x", B4: "TRUE", B5: "7", B6: "1" };
     expect(calc('=COUNTIFS(B1:B6,"<5")', d)).toBe(2); // not TRUE, not the blank

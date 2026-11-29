@@ -32,7 +32,13 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: "react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 3 },
+            { name: "react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 4 },
+            // The grid, and what it brings: its editors' markdown and image carousel, lodash.
+            {
+              name: "grid",
+              test: /node_modules[\\/](@glideapps|marked|react-responsive-carousel|react-easy-swipe|lodash|react-number-format|canvas-hypertxt|@linaria|@emotion)[\\/]/,
+              priority: 3,
+            },
             { name: "libs", test: /node_modules[\\/]/, priority: 2 },
             { name: "core", test: /packages[\\/]core[\\/]/, priority: 1 },
           ],
