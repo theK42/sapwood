@@ -27,7 +27,7 @@ export interface TreeActions {
 
 /** What's being typed in the tree: one thing at a time. */
 type Typing =
-  | { kind: "renamePack" | "newSheet" | "newPack" | "movePack"; pack: string }
+  | { kind: "renamePack" | "newSheet" | "newScratch" | "newPack" | "movePack"; pack: string }
   | { kind: "renameSheet" | "moveSheet"; sheet: string; pack: string }
   | null;
 
@@ -140,6 +140,8 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
   const isRoot = depth === 0;
   const menu = [
     ...(a.sheets ? [{ label: "New sheet…", run: () => (setOpen(true), setTyping({ kind: "newSheet", pack: node.id })) }] : []),
+    // A scratch sheet holds no entities: notes, totals and working, free of column A's rules (DESIGN §6.1).
+    ...(a.sheets ? [{ label: "New scratch sheet…", run: () => (setOpen(true), setTyping({ kind: "newScratch", pack: node.id })) }] : []),
     ...(a.packs ? [{ label: "New pack inside…", run: () => (setOpen(true), setTyping({ kind: "newPack", pack: node.id })) }] : []),
     ...(a.packs ? [{ label: "Rename…", run: () => setTyping({ kind: "renamePack", pack: node.id }) }] : []),
     ...(a.suggest && node.packs.length > 0 ? [{ label: "Suggest moves down…", run: () => a.suggest!(node.name) }] : []),
@@ -199,12 +201,16 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
           {node.sheets.map((s) => (
             <SheetRow key={s.id} sheet={s} pack={node} tree={tree} />
           ))}
-          {mine === "newSheet" && (
+          {(mine === "newSheet" || mine === "newScratch") && (
             <li>
-              <NameBox start="" label="New sheet's name" done={(n) => (setTyping(null), n !== null && a.act((s) => s.createSheet(n, { pack: node.name })))} />
+              <NameBox
+                start=""
+                label={mine === "newScratch" ? "New scratch sheet's name" : "New sheet's name"}
+                done={(n) => (setTyping(null), n !== null && a.act((s) => s.createSheet(n, { pack: node.name, kind: mine === "newScratch" ? "scratch" : "data" })))}
+              />
             </li>
           )}
-          {empty && mine !== "newSheet" && mine !== "newPack" && <li className="muted small">Empty</li>}
+          {empty && mine !== "newSheet" && mine !== "newScratch" && mine !== "newPack" && <li className="muted small">Empty</li>}
           {node.packs.map((q) => (
             <li key={q.id} className="sub">
               <Pack node={q} parent={node.id} depth={depth + 1} tree={tree} siblings={node.packs} />
