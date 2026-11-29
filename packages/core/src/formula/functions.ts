@@ -4,6 +4,8 @@
 // special casing in the evaluator.
 
 import type { Expr } from "./bind.ts";
+import { libraryFunctions } from "./library.ts";
+import { STATS } from "./stats.ts";
 import {
   type ArrayValue, type EntityValue, type FError, type Scalar, type Value,
   column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
@@ -62,6 +64,26 @@ function asArray(v: Value): ArrayValue {
   return isArray(v) ? v : { kind: "array", rows: [[scalar(v)]] };
 }
 
+/** Two arguments as numbers, or the first error. */
+function nums2(args: Expr[], ctx: Ctx): [number, number] | FError {
+  if (args.length !== 2) return err("#VALUE!");
+  const a = toNumber(ctx.eval(args[0]!));
+  const b = toNumber(ctx.eval(args[1]!));
+  return isErr(a) ? a : isErr(b) ? b : [a, b];
+}
+
+/** `n` arguments as whole numbers (truncated, as Excel does), or the first error. */
+function ints(args: Expr[], ctx: Ctx, n: number): number[] | FError {
+  if (args.length !== n) return err("#VALUE!");
+  const out: number[] = [];
+  for (const a of args) {
+    const x = toNumber(ctx.eval(a));
+    if (isErr(x)) return x;
+    out.push(Math.trunc(x));
+  }
+  return out;
+}
+
 const num1 = (f: (x: number) => number): Fn => (args, ctx) => {
   const bad = arity(args, 1);
   if (bad) return bad;
@@ -79,6 +101,9 @@ const text1 = (f: (s: string) => Value): Fn => (args, ctx) => {
 };
 
 function roundTo(x: number, digits: number, mode: "half" | "up" | "down"): number {
+  // Past what a double holds, rounding changes nothing (or leaves nothing).
+  if (digits > 15) return x;
+  if (digits < -308) return 0;
   const f = 10 ** digits;
   const y = Math.abs(x) * f;
   // Nudge by an epsilon so 2.675 rounds as Excel does, not as binary floats do.
@@ -145,6 +170,17 @@ function findApprox(list: Scalar[], key: Scalar): number {
   return best;
 }
 
+/** Approximate match in a descending list: the last position whose value >= key. */
+function findApproxDesc(list: Scalar[], key: Scalar): number {
+  let best = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = compare(list[i]!, key);
+    if (isErr(c) || c < 0) break;
+    best = i + 1;
+  }
+  return best;
+}
+
 const flat = (a: ArrayValue): Scalar[] =>
   a.rows.length === 1 ? a.rows[0]! : a.rows.map((r) => r[0] ?? null);
 
@@ -158,7 +194,45 @@ export const FUNCTIONS: Record<string, Fn> = {
   PRODUCT: (args, ctx) => {
     const xs: number[] = [];
     const e = numbers(args, ctx, xs);
-    return e ?? xs.reduce((a, b) => a * b, 1);
+    return e ?? (xs.length ? xs.reduce((a, b) => a * b, 1) : 0); // no numbers at all: 0, as in Excel
+  },
+  /** Elementwise products, summed. Arrays the same shape; what isn't a number counts as 0. */
+  SUMPRODUCT: (args, ctx) => {
+    if (args.length === 0) return err("#VALUE!");
+    const arrays = args.map((a) => asArray(ctx.eval(a)));
+    const h = arrays[0]!.rows.length;
+    const w = arrays[0]!.rows[0]?.length ?? 0;
+    if (arrays.some((a) => a.rows.length !== h || (a.rows[0]?.length ?? 0) !== w)) return err("#VALUE!");
+    let total = 0;
+    for (let r = 0; r < h; r++)
+      for (let c = 0; c < w; c++) {
+        let p = 1;
+        for (const a of arrays) {
+          const x = a.rows[r]![c] ?? null;
+          if (isErr(x)) return x;
+          p *= typeof x === "number" ? x : 0;
+        }
+        total += p;
+      }
+    return total;
+  },
+  COMBIN: (args, ctx) => {
+    const ab = ints(args, ctx, 2);
+    if (isErr(ab)) return ab;
+    const [n, k] = ab as [number, number];
+    if (n < 0 || k < 0 || k > n) return err("#NUM!");
+    let r = 1;
+    for (let i = 1; i <= Math.min(k, n - k); i++) r = (r * (n - Math.min(k, n - k) + i)) / i;
+    return Number.isFinite(r) ? Math.round(r) : err("#NUM!");
+  },
+  PERMUT: (args, ctx) => {
+    const ab = ints(args, ctx, 2);
+    if (isErr(ab)) return ab;
+    const [n, k] = ab as [number, number];
+    if (n < 0 || k < 0 || k > n) return err("#NUM!");
+    let r = 1;
+    for (let i = 0; i < k; i++) r *= n - i;
+    return Number.isFinite(r) ? r : err("#NUM!");
   },
   AVERAGE: (args, ctx) => {
     const xs: number[] = [];
@@ -176,7 +250,17 @@ export const FUNCTIONS: Record<string, Fn> = {
     const e = numbers(args, ctx, xs);
     return e ?? (xs.length ? Math.max(...xs) : 0);
   },
-  COUNT: (args, ctx) => all(args, ctx).filter((v) => typeof v === "number").length,
+  // From references and arrays, numbers; typed in, anything that reads as one (TRUE, "10").
+  COUNT: (args, ctx) => {
+    let n = 0;
+    for (const a of args) {
+      const v = ctx.eval(a);
+      if (isArray(v)) for (const row of v.rows) n += row.filter((x) => typeof x === "number").length;
+      else if (isRefExpr(a)) n += typeof v === "number" ? 1 : 0;
+      else n += isErr(toNumber(v)) || scalar(v) === null ? 0 : 1;
+    }
+    return n;
+  },
   COUNTA: (args, ctx) => all(args, ctx).filter((v) => v !== null).length,
   COUNTBLANK: (args, ctx) => all(args, ctx).filter((v) => v === null || v === "").length,
   COUNTIF: (args, ctx) => {
@@ -200,11 +284,60 @@ export const FUNCTIONS: Record<string, Fn> = {
     return total;
   },
   ABS: num1(Math.abs),
+  /** ATAN2(x, y): the angle of the point (x, y). formula.js has x and y the other way round. */
+  ATAN2: (args, ctx) => {
+    const xy = nums2(args, ctx);
+    if (isErr(xy)) return xy;
+    const [x, y] = xy;
+    return x === 0 && y === 0 ? err("#DIV/0!") : Math.atan2(y, x);
+  },
+  TANH: num1(Math.tanh),
+  COTH: num1((x) => (x === 0 ? NaN : 1 / Math.tanh(x))),
+  FISHERINV: num1(Math.tanh),
+  /**
+   * LOOKUP(key, lookup, [result]): the last position whose value <= key, in an ascending
+   * list. With one array, it searches its first row if it's wider than tall, else its first
+   * column, and returns from the last row or column.
+   */
+  LOOKUP: (args, ctx) => {
+    const bad = arity(args, 2, 3);
+    if (bad) return bad;
+    const key = scalar(ctx.eval(args[0]!));
+    if (isErr(key)) return key;
+    const a = asArray(ctx.eval(args[1]!));
+    const h = a.rows.length;
+    const w = a.rows[0]?.length ?? 0;
+    let look: Scalar[];
+    let ret: Scalar[];
+    if (args[2]) {
+      look = a.rows.flat();
+      ret = asArray(ctx.eval(args[2])).rows.flat();
+    } else if (w > h) {
+      look = a.rows[0]!;
+      ret = a.rows[h - 1]!;
+    } else {
+      look = a.rows.map((r) => r[0] ?? null);
+      ret = a.rows.map((r) => r[w - 1] ?? null);
+    }
+    const i = findApprox(look, key);
+    return i ? (ret[i - 1] ?? err("#N/A")) : err("#N/A");
+  },
+  /** ACOT: between 0 and pi, as in Excel (formula.js goes negative for x < 0). */
+  ACOT: num1((x) => Math.PI / 2 - Math.atan(x)),
   SQRT: num1((x) => (x < 0 ? NaN : Math.sqrt(x))),
   INT: num1(Math.floor),
   EXP: num1(Math.exp),
   LN: num1((x) => (x <= 0 ? NaN : Math.log(x))),
   ROUND: round("half"),
+  TRUNC: (args, ctx) => {
+    const bad = arity(args, 1, 2);
+    if (bad) return bad;
+    const x = toNumber(ctx.eval(args[0]!));
+    const d = args[1] ? toNumber(ctx.eval(args[1])) : 0;
+    if (isErr(x)) return x;
+    if (isErr(d)) return d;
+    return x < 0 ? -roundTo(-x, Math.trunc(d), "down") : roundTo(x, Math.trunc(d), "down");
+  },
   ROUNDUP: round("up"),
   ROUNDDOWN: round("down"),
   MOD: (args, ctx) => {
@@ -244,6 +377,27 @@ export const FUNCTIONS: Record<string, Fn> = {
       if (c) return ctx.eval(args[i + 1]!);
     }
     return err("#N/A");
+  },
+  /** CHOOSE(i, a, b, ...): only the one chosen is evaluated. */
+  CHOOSE: (args, ctx) => {
+    if (args.length < 2) return err("#VALUE!");
+    const i = toNumber(ctx.eval(args[0]!));
+    if (isErr(i)) return i;
+    const k = Math.trunc(i);
+    return k >= 1 && k < args.length ? ctx.eval(args[k]!) : err("#VALUE!");
+  },
+  /** SWITCH(x, v1, r1, v2, r2, ..., [default]): the result for the first value equal to x. */
+  SWITCH: (args, ctx) => {
+    if (args.length < 3) return err("#VALUE!");
+    const x = scalar(ctx.eval(args[0]!));
+    if (isErr(x)) return x;
+    let i = 1;
+    for (; i + 1 < args.length; i += 2) {
+      const v = scalar(ctx.eval(args[i]!));
+      if (isErr(v)) return v;
+      if (compare(x, v) === 0) return ctx.eval(args[i + 1]!); // a blank is 0 or "", as in Excel
+    }
+    return i < args.length ? ctx.eval(args[i]!) : err("#N/A");
   },
   IFERROR: (args, ctx) => {
     const bad = arity(args, 2);
@@ -288,6 +442,13 @@ export const FUNCTIONS: Record<string, Fn> = {
   ISERROR: (args, ctx) => isErr(scalar(ctx.eval(args[0]!))),
   ISNUMBER: (args, ctx) => typeof scalar(ctx.eval(args[0]!)) === "number",
   ISTEXT: (args, ctx) => typeof scalar(ctx.eval(args[0]!)) === "string",
+  /** 1 number (a blank too), 2 text, 4 TRUE/FALSE, 16 an error, 64 an array. */
+  TYPE: (args, ctx) => {
+    const v = ctx.eval(args[0]!);
+    if (isArray(v)) return 64;
+    const s = scalar(v);
+    return isErr(s) ? 16 : typeof s === "string" ? 2 : typeof s === "boolean" ? 4 : 1;
+  },
 
   // ---------------------------------------------------------- text
   CONCAT: (args, ctx) => {
@@ -309,14 +470,17 @@ export const FUNCTIONS: Record<string, Fn> = {
     const n = args[1] ? toNumber(ctx.eval(args[1])) : 1;
     if (isErr(s)) return s;
     if (isErr(n)) return n;
-    return s.slice(0, Math.max(0, n));
+    if (n < 0) return err("#VALUE!");
+    return s.slice(0, Math.trunc(n));
   },
   RIGHT: (args, ctx) => {
     const s = toText(ctx.eval(args[0]!));
     const n = args[1] ? toNumber(ctx.eval(args[1])) : 1;
     if (isErr(s)) return s;
     if (isErr(n)) return n;
-    return n <= 0 ? "" : s.slice(-n);
+    if (n < 0) return err("#VALUE!");
+    const k = Math.trunc(n);
+    return k === 0 ? "" : s.slice(-k);
   },
   MID: (args, ctx) => {
     const bad = arity(args, 3);
@@ -328,7 +492,8 @@ export const FUNCTIONS: Record<string, Fn> = {
     if (isErr(start)) return start;
     if (isErr(n)) return n;
     if (start < 1 || n < 0) return err("#VALUE!");
-    return s.slice(start - 1, start - 1 + n);
+    const from = Math.trunc(start) - 1;
+    return s.slice(from, from + Math.trunc(n));
   },
 
   // ---------------------------------------------------------- lookup
@@ -361,7 +526,7 @@ export const FUNCTIONS: Record<string, Fn> = {
     const list = flat(asArray(ctx.eval(args[1]!)));
     const mode = args[2] ? toNumber(ctx.eval(args[2])) : 1;
     if (isErr(mode)) return mode;
-    const i = mode === 0 ? findExact(list, key) : findApprox(list, key);
+    const i = mode === 0 ? findExact(list, key) : mode < 0 ? findApproxDesc(list, key) : findApprox(list, key);
     return i ? i : err("#N/A");
   },
   VLOOKUP: (args, ctx) => {
@@ -436,7 +601,28 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
 };
 
+Object.assign(FUNCTIONS, STATS);
+
+/** The rest of Excel's, from formula.js (library.ts): what FUNCTIONS doesn't have. */
+export const LIBRARY: Record<string, Fn> = libraryFunctions(new Set(Object.keys(FUNCTIONS)));
+
+/** Every function a formula can call, by name. */
+export function functionNames(): string[] {
+  return [...Object.keys(FUNCTIONS), ...Object.keys(LIBRARY)].sort();
+}
+
+/** How many arguments these take, [min, max], for those that don't check for themselves. */
+const ARITY: Record<string, [number, number]> = {
+  SUM: [1, 255], PRODUCT: [1, 255], AVERAGE: [1, 255], MIN: [1, 255], MAX: [1, 255], COUNT: [1, 255], COUNTA: [1, 255],
+  COUNTBLANK: [1, 1], AND: [1, 255], OR: [1, 255], CONCAT: [1, 255], CONCATENATE: [1, 255], TYPE: [1, 1],
+  ISBLANK: [1, 1], ISERROR: [1, 1], ISNUMBER: [1, 1], ISTEXT: [1, 1],
+  LEFT: [1, 2], RIGHT: [1, 2], ROWS: [1, 1], COLUMNS: [1, 1], ROW: [0, 1], COLUMN: [0, 1],
+};
+
 export function callFunction(name: string, args: Expr[], ctx: Ctx): Value {
-  const f = Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : undefined; // not "constructor"
+  const n = Object.hasOwn(ARITY, name) ? ARITY[name]! : null;
+  if (n && (args.length < n[0] || args.length > n[1])) return err("#VALUE!");
+  // Object.hasOwn: not "constructor".
+  const f = Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : Object.hasOwn(LIBRARY, name) ? LIBRARY[name] : undefined;
   return f ? f(args, ctx) : err("#NAME?");
 }

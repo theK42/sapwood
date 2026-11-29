@@ -114,7 +114,8 @@ function lex(src: string): Tok[] {
       continue;
     }
     if (/[A-Za-z_$]/.test(c)) {
-      const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(i))!;
+      // A function's name may have dots (STDEV.S, NORM.S.DIST): only right before a "(".
+      const m = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z0-9]+)+(?=\s*\()/.exec(src.slice(i)) ?? /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(i))!;
       out.push({ t: "ident", v: m[0], p });
       i += m[0].length;
       continue;
