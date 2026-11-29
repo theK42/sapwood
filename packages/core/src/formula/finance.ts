@@ -186,8 +186,8 @@ export const FINANCE: Record<string, Fn> = {
     const t = type !== 0 ? 1 : 0;
     const f = (r: number) => {
       if (Math.abs(r) < 1e-12) return pv! + pmt! * n! + fv;
-      const g = (1 + r) ** n!;
-      return pv! * g + (pmt! * (1 + r * t) * (g - 1)) / r + fv;
+      const g1 = Math.expm1(n! * Math.log1p(r)); // (1+r)^n - 1, precise near r = 0
+      return pv! * (g1 + 1) + (pmt! * (1 + r * t) * g1) / r + fv;
     };
     const df = (r: number) => {
       const h = 1e-7 * Math.max(1, Math.abs(r));

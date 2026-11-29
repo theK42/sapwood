@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { Engine } from "./engine.ts";
+import { moveFormula } from "./bind.ts";
 import { functionNames } from "./functions.ts";
 import { Workbook } from "./model.ts";
 import { isErr } from "./values.ts";
@@ -318,6 +319,66 @@ describe("arrays and text (Excel's examples)", () => {
     ["=ERROR.TYPE(NA())", 7],
     ["=ERROR.TYPE(1)", "#N/A"],
   ])("%s", (f, want) => expect(calc(f)).toBe(want));
+});
+
+describe("LET and LAMBDA", () => {
+  it.each([
+    ["=LET(x,5,SUM(x,1))", 6],
+    ["=LET(x,1,y,x+1,x*10+y)", 12], // a value can use the names before it
+    ['=LET(filterCriteria,"Fred",filterCriteria&"!")', "Fred!"],
+    ["=LET(x,2,LET(x,3,x)+x)", 5], // the inner x shadows the outer
+    ["=LET(X,4,x)", 4], // names ignore case
+    ["=LET(x,1)", "#VALUE!"],
+    ["=LET(A1,1,A1)", "#NAME?"],
+    ["=LAMBDA(x,y,x*y)(3,4)", 12],
+    ["=LAMBDA(x,x)", "#CALC!"], // uncalled
+    ["=LAMBDA(temp,(5/9)*(temp-32))(104)", 40],
+    ["=LET(f,LAMBDA(x,x*2),f(21))", 42],
+    ["=LET(n,10,add,LAMBDA(x,x+n),LET(n,1,add(1)))", 11], // n where the LAMBDA was made
+    ["=LAMBDA(x,y,IF(ISOMITTED(y),x,x+y))(5)", 5],
+    ["=LAMBDA(x,y,IF(ISOMITTED(y),x,x+y))(5,)", 5],
+    ["=LAMBDA(x,y,IF(ISOMITTED(y),x,x+y))(5,2)", 7],
+    ["=LAMBDA(x,x)(1,2)", "#VALUE!"],
+    ["=LAMBDA(x,x,x)(1)", "#VALUE!"],
+    ["=ISOMITTED(1)", false],
+    ["=LET(f,5,f(1))", "#NAME?"], // not a LAMBDA, and no function F
+    ["=LET(sum,5,SUM(sum,1))", 6], // a name may share a function's
+    // Recursion by passing a LAMBDA to itself.
+    ["=LET(fact,LAMBDA(self,n,IF(n<=1,1,n*self(self,n-1))),fact(fact,5))", 120],
+    ["=LET(loop,LAMBDA(self,self(self)),loop(loop))", "#NUM!"],
+    // The functions that take a LAMBDA.
+    ["=SUM(MAP({1,2;3,4},LAMBDA(x,x*x)))", 30],
+    ["=INDEX(MAP({1,2,3},{10,20,30},LAMBDA(a,b,a+b)),1,3)", 33],
+    ["=MAP({1,2},LAMBDA(a,b,a))", "#VALUE!"], // two parameters, one array
+    ["=REDUCE(0,{1,2,3,4},LAMBDA(acc,v,acc+v*v))", 30],
+    ["=REDUCE(,{1,2,3},LAMBDA(a,v,a+v))", 6],
+    ['=REDUCE("",{"a","b"},LAMBDA(a,v,a&v))', "ab"],
+    ["=INDEX(SCAN(0,{1,2,3},LAMBDA(a,v,a+v)),1,3)", 6],
+    ['=INDEX(SCAN("",{"a","b","c"},LAMBDA(a,v,a&v)),1,2)', "ab"],
+    ["=INDEX(BYROW({1,2;3,4},LAMBDA(r,SUM(r))),2,1)", 7],
+    ["=INDEX(BYCOL({1,2;3,4},LAMBDA(c,MAX(c))),1,2)", 4],
+    ["=BYROW({1,2;3,4},LAMBDA(r,r))", "#CALC!"], // an array where one value goes
+    ["=INDEX(MAKEARRAY(3,3,LAMBDA(r,c,r*c)),2,3)", 6],
+    ["=ROWS(MAKEARRAY(4,2,LAMBDA(r,c,0)))", 4],
+    ["=MAKEARRAY(0,2,LAMBDA(r,c,0))", "#VALUE!"],
+  ])("%s", (f, want) => {
+    const v = calc(f);
+    if (typeof want === "number") expect(v).toBeCloseTo(want, 9);
+    else expect(v).toBe(want);
+  });
+  it("a name for a range stays a reference, read from the cells", () => {
+    const d = column("A", [1, 2, 3]);
+    expect(calc("=LET(r,A1:A3,SUM(r)*ROWS(r))", d)).toBe(18);
+    expect(calc("=LET(r,A2,ROW(r))", d)).toBe(2);
+    expect(calc("=LAMBDA(r,COUNTIF(r,\">1\"))(A1:A3)", d)).toBe(2);
+    expect(calc("=SUM(MAP(A1:A3,LAMBDA(x,x*10)))", d)).toBe(60);
+    expect(calc("=SUM(MAP(A1:A3*2,LAMBDA(x,x)))", d)).toBe(12); // in array mode
+  });
+  it("formulas with them render as typed", () => {
+    expect(moveFormula("=LAMBDA(x, x+1)(5)", 0, 0)).toBe("=LAMBDA(x, x+1)(5)");
+    expect(moveFormula("=LET(f, LAMBDA(x, x*2), f(A1))", 1, 0)).toBe("=LET(f, LAMBDA(x, x*2), F(A2))"); // calls are written upper case
+    expect(moveFormula("=(A1)(2)", 0, 0)).toBe("=(A1)(2)");
+  });
 });
 
 describe("text, arrays and lookups (Excel's examples)", () => {

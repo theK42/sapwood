@@ -359,6 +359,8 @@ describe("entities", () => {
     expect(e.evalRule('=ROWS(ENTITIES("Ammo"))')).toBe(2);
     // REFS follows a ref field; `hp1` would be a cell in a sheet formula, but is a name in a rule.
     expect(e.evalRule('=COUNTA(REFS(ammo, "id"))', "Cannon")).toBe(1);
+    expect(e.evalRule("=LET(c, cooldown * 2, c > 0.1)", "Blaster")).toBe(e.evalRule("=cooldown * 2 > 0.1", "Blaster"));
+    expect(e.evalRule("=LET(cooldown, 99, cooldown)", "Blaster")).toBe(99); // a LET name hides the field
     e.set(weapons, "E3", '["Cell","Shell"]');
     expect(e.evalRule('=COUNTA(REFS(ammo, "id"))', "Cannon")).toBe(2);
   });
@@ -632,6 +634,21 @@ describe("spilling, on scratch sheets", () => {
     return { wb, s, e };
   }
   const col = (e: Engine, s: string, c: string, n: number) => Array.from({ length: n }, (_, i) => e.get(s, `${c}${i + 1}`));
+
+  it("a LAMBDA's array spills, and follows the cells it reads", () => {
+    const { s, e } = data();
+    e.batch(() => {
+      e.set(s, "B1", "1");
+      e.set(s, "B2", "2");
+      e.set(s, "C1", "=MAP(B1:B2, LAMBDA(x, x * 10))");
+      e.set(s, "D1", "=LET(r, B1:B2, LAMBDA(v, v + 1)(r))");
+    });
+    expect(col(e, s, "C", 2)).toEqual([10, 20]);
+    expect(col(e, s, "D", 2)).toEqual([2, 3]); // in a LAMBDA, v + 1 of a column is a column
+    e.set(s, "B2", "5");
+    expect(col(e, s, "C", 2)).toEqual([10, 50]);
+    expect(col(e, s, "D", 2)).toEqual([2, 6]);
+  });
 
   it("shows an array in the cells below and to the right, which formulas read", () => {
     const { s, e } = data();

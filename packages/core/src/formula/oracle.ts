@@ -42,7 +42,7 @@ const FIN = [
  * Functions that make arrays: IronCalc can't spill one into a single test cell, so each call
  * reads three of its cells and its shape instead.
  */
-const ARRAY_RESULTS = new Set(["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE", "SEQUENCE", "FILTER", "TEXTSPLIT", "REGEXEXTRACT", "SORTBY", "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS", "MINVERSE", "TRIMRANGE"]);
+const ARRAY_RESULTS = new Set(["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE", "SEQUENCE", "FILTER", "TEXTSPLIT", "REGEXEXTRACT", "SORTBY", "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS", "MINVERSE", "TRIMRANGE", "MAP", "SCAN", "BYROW", "BYCOL", "MAKEARRAY"]);
 const fingerprint = (call: string): string => {
   const at = (r: number, c: number) => `IFERROR(ROUND(INDEX(${call},${r},${c}),9),"E")`;
   return `=${at(1, 1)}&"|"&${at(1, 2)}&"|"&${at(2, 1)}&"|"&IFERROR(ROWS(${call})&"x"&COLUMNS(${call}),"E")`;
@@ -52,6 +52,11 @@ const TEXTS = [
   '"a,b,c"', '"a-b--c"', '"Hello World"', '"x1y22z333"', '","', '"-"', '"b"', '"[a-z]+"', '"(\d)(\d)"', '"\d+"', '"*o*"', '"?b*"',
   "1", "2", "-1", "0", "3", "TRUE", "D1:D6", "A1:A6", '""', '"A"', '"#"',
 ];
+/** LAMBDAs of one and two parameters, and arrays and numbers for them. */
+const LAMBDAS = [
+  "LAMBDA(x,x*2)", "LAMBDA(x,SUM(x))", "LAMBDA(a,b,a+b)", "LAMBDA(a,b,a*b-1)", "LAMBDA(a,b,MAX(a,b))", "LAMBDA(r,c,r*10+c)", "LAMBDA(x,IF(x>2,x,-x))",
+  "{1,2,3}", "{1,2;3,4}", "A1:A6", "A1:C3", "0", "1", "2", "3", "5", "-1",
+]; // 17: not a power of two
 /** Numbers, and arguments left out between commas (`PV(0.1, 10, , 5)`). */
 const OMIT = ["0", "1", "2", "3", "0.5", "-1", "10", "100", "0.05", "4", "7", "A1:A6", "C1:C6", "", "", "", "", "", ""]; // 19: the generator repeats over a power of two
 const ANY = [
@@ -81,7 +86,7 @@ export interface Options {
   /** Calls per function. */
   per: number;
   /** "num": numbers only, to check the arithmetic; "any": ranges, text, TRUE/FALSE too; "date": dates and counts. */
-  pool: "num" | "any" | "date" | "complex" | "fin" | "omit" | "text";
+  pool: "num" | "any" | "date" | "complex" | "fin" | "omit" | "text" | "lambda";
   /** Only these functions (default: all of ours). */
   only?: string[];
   Model: IronCalcModel;
@@ -130,7 +135,7 @@ const SKIP = new Set(["#NAME?", "#N/IMPL!", "#SPILL!"]);
 /** Every call, compared, by function. */
 export function runOracle(o: Options): Map<string, Call[]> {
   const { Model } = o;
-  const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT, text: TEXTS }[o.pool];
+  const pool = { num: NUMS, date: DATES, complex: COMPLEX, fin: FIN, any: ANY, omit: OMIT, text: TEXTS, lambda: LAMBDAS }[o.pool];
   let seed = 42;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
   const names = (o.only?.length ? o.only : functionNames()).filter((n) => !["ENTITY", "ENTITIES", "REFS"].includes(n));
@@ -255,6 +260,13 @@ export function disputed(c: Call): string | null {
   if (/^=SUMIF\([A-F]\d:[A-F]\d,[^,]+,[A-F]\d:[A-F]\d\)$/.test(c.f)) return "a sum range shaped unlike the range: Excel reads the range's shape from its top-left cell";
   if (/(TOCOL|TOROW|TRIMRANGE)\(B2[,)]/.test(c.f) || /^=ARRAYTOTEXT\([^,():]+,/.test(c.f)) return "a single cell or value: Excel doesn't document it";
   if (/^=IFERROR\(ROUND\(INDEX\(SORTBY\(/.test(c.f) && c.ours.includes("E|E|E|E")) return "SORTBY with a by_array that doesn't fit: #VALUE!";
+  if (/^=IFERROR\(ROUND\(INDEX\((MAP|SCAN|BYROW|BYCOL|MAKEARRAY)\(/.test(c.f) && c.ours === '"E|E|E|E"' && /^"E\|E\|E\|\d+x\d+"$/.test(c.theirs))
+    return "a LAMBDA argument that isn't one, or takes the wrong number: Excel documents one #VALUE!; IronCalc gives an array of them";
+  if (/^=IFERROR\(ROUND\(INDEX\(BYROW\([A-Z]1:[A-Z]6,/.test(c.f)) return "BYROW of a column: each row is one cell, and x*2 of it one value (Excel's example); IronCalc errs";
+  if (/^=(IFERROR\(ROUND\(INDEX\()?(REDUCE|SCAN)\(LAMBDA\(/.test(c.f)) return "a LAMBDA as a value (REDUCE's initial value): #CALC!, as Excel shows one";
+  if (/^=IFERROR\(ROUND\(INDEX\(SCAN\([^,]+,A1:C3,/.test(c.f) && c.theirs === '"E|E|E|E"') return "SCAN over blank and text cells: IronCalc fails the whole array; Excel carries the error on from where it starts";
+  if (c.theirs.replaceAll("-0|", "0|") === c.ours) return "-0: the same number";
+  if (/^=(REDUCE|SCAN)\([^,]*,[^,]*\)$/.test(c.f)) return "REDUCE and SCAN without their LAMBDA: Excel's #VALUE!; IronCalc gives the initial value";
   if (/^=TEXT\(-/.test(c.f)) return "IronCalc drops the sign, or rounds half to even";
   if (/^=F\.DIST\(0,1,/.test(c.f)) return "the density at 0 for 1 degree of freedom is infinite";
   return null;

@@ -50,6 +50,7 @@ export type RawExpr =
   | { k: "array"; rows: Literal[][] }
   /** An argument left out between commas, `PV(r, n, p, , 1)`: blank, or the default for some functions. */
   | { k: "omit" }
+  /** A function call; with `fn` "", a value called (`LAMBDA(x, x+1)(5)`), the callee first in `args`. */
   | { k: "call"; fn: string; args: RawExpr[] }
   | { k: "bin"; op: BinOp; l: RawExpr; r: RawExpr }
   | { k: "neg"; e: RawExpr }
@@ -302,6 +303,30 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
     return { k: "ref", sheet, a };
   }
 
+  /** `(a, , b)`: a call's arguments, any left out between commas. */
+  function callArgs(): RawExpr[] {
+    i++; // (
+    const args: RawExpr[] = [];
+    if (!isOp(")")) {
+      for (;;) {
+        args.push(isOp(",") || isOp(")") ? { k: "omit" } : binary(0));
+        if (isOp(",")) {
+          i++;
+          continue;
+        }
+        break;
+      }
+    }
+    expectOp(")");
+    return args;
+  }
+
+  /** `LAMBDA(x, x+1)(5)`: a value called with arguments, as a call with no name and the callee first. */
+  function invoked(e: RawExpr): RawExpr {
+    while (isOp("(")) e = { k: "call", fn: "", args: [e, ...callArgs()] };
+    return e;
+  }
+
   /** `{1, 2; "a", TRUE}`: commas between columns, semicolons between rows, every row as long. */
   function arrayConstant(): RawExpr {
     i++; // {
@@ -368,20 +393,8 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
       case "ident": {
         const nt = toks[i + 1]!;
         if (isOp("(", nt)) {
-          i += 2;
-          const args: RawExpr[] = [];
-          if (!isOp(")")) {
-            for (;;) {
-              args.push(isOp(",") || isOp(")") ? { k: "omit" } : binary(0));
-              if (isOp(",")) {
-                i++;
-                continue;
-              }
-              break;
-            }
-          }
-          expectOp(")");
-          return { k: "call", fn: tok.v.toUpperCase(), args };
+          i++;
+          return invoked({ k: "call", fn: tok.v.toUpperCase(), args: callArgs() });
         }
         if (!rule && isOp("!", nt)) {
           i += 2;
@@ -401,7 +414,7 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
           i++;
           const e = binary(0);
           expectOp(")");
-          return e;
+          return invoked(e);
         }
         if (tok.v === "{") return arrayConstant();
         return fail(`Unexpected '${tok.v}'`);

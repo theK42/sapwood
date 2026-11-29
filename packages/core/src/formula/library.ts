@@ -15,7 +15,7 @@ import * as F from "@formulajs/formulajs";
 import type { Expr } from "./bind.ts";
 import { LIBRARY_ARITY } from "./library-arity.ts";
 import type { ErrorCode } from "./parse.ts";
-import { type FError, type Scalar, type Value, err, formatNumber, isArray, isEntity, isErr } from "./values.ts";
+import { type FError, type Scalar, type Value, err, formatNumber, isArray, isEntity, isErr, isLambda, scalar } from "./values.ts";
 
 type Ctx = { eval(e: Expr): Value };
 type Fn = (args: Expr[], ctx: Ctx) => Value;
@@ -160,6 +160,7 @@ const UPPER_RESULT = new Set(["DEC2HEX", "BIN2HEX", "OCT2HEX", "BASE"]);
 function toFj(v: Value): unknown {
   if (isArray(v)) return v.rows.map((r) => r.map(toFjScalar));
   if (isEntity(v)) return ERRORS.value;
+  if (isLambda(v)) return toFjScalar(scalar(v));
   return toFjScalar(v);
 }
 const toFjScalar = (s: Scalar): unknown => (isErr(s) ? (TO_FJ.get(s.code) ?? ERRORS.value) : s);
@@ -183,6 +184,7 @@ function aList(e: Expr, v: Value, out: number[]): FError | null {
     return null;
   }
   if (isEntity(v)) return err("#VALUE!");
+  if (isLambda(v)) return scalar(v) as FError;
   if (e.k === "ref") return cell(v);
   if (isErr(v)) return v;
   if (v === null) return null;
@@ -224,7 +226,7 @@ function fromFj(r: unknown): Value {
   }
   return err("#VALUE!"); // undefined, a Date, anything else
 }
-const scalarOf = (v: Value): Scalar => (isArray(v) ? (v.rows[0]?.[0] ?? null) : isEntity(v) ? err("#VALUE!") : v);
+const scalarOf = (v: Value): Scalar => (isArray(v) ? (v.rows[0]?.[0] ?? null) : scalar(v));
 
 /** Numbers from a list argument, as Excel reads them (see NUMBER_LISTS); or the first error. */
 export function numberList(e: Expr, v: Value): number[] | FError {
@@ -237,6 +239,7 @@ export function numberList(e: Expr, v: Value): number[] | FError {
     return out;
   }
   if (isEntity(v)) return err("#VALUE!");
+  if (isLambda(v)) return scalar(v) as FError;
   if (isErr(v)) return v;
   if (e.k === "omit") return [0]; // left out between commas: 0, counted (STDEV(1,,3))
   if (e.k === "ref") return typeof v === "number" ? [v] : []; // a single cell is a range too

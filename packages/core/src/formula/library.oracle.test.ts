@@ -19,7 +19,7 @@ describe("functions against IronCalc", () => {
     expect(bad).toEqual([]);
   }, 60_000);
   /** Calls in a pool that give a wrong answer, or an error where IronCalc has a value. */
-  const bad = (pool: "date" | "complex" | "fin" | "any", only: string[]): string[] => {
+  const bad = (pool: "date" | "complex" | "fin" | "any" | "lambda", only: string[]): string[] => {
     const out: string[] = [];
     for (const calls of runOracle({ per: 60, pool, Model, only }).values())
       for (const c of calls) if ((c.kind === "wrong" || c.kind === "strict") && !disputed(c)) out.push(`${c.f}: ours ${c.ours}, IronCalc ${c.theirs}`);
@@ -28,5 +28,6 @@ describe("functions against IronCalc", () => {
   it("give the same answers for dates", () => expect(bad("date", Object.keys(DATES))).toEqual([]), 60_000);
   it("give the same answers for complex numbers", () => expect(bad("complex", Object.keys(COMPLEX))).toEqual([]), 60_000);
   it("give the same answers for money", () => expect(bad("fin", Object.keys(FINANCE))).toEqual([]), 60_000);
+  it("give the same answers for LAMBDAs", () => expect(bad("lambda", ["MAP", "REDUCE", "SCAN", "BYROW", "BYCOL", "MAKEARRAY"])).toEqual([]), 60_000);
   it("give the same answers for arrays and text, with ranges", () => expect(bad("any", Object.keys(ARRAYS))).toEqual([]), 60_000);
 });

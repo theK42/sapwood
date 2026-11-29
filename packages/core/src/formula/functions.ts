@@ -12,6 +12,7 @@ import { FINANCE } from "./finance.ts";
 import { ARRAYS } from "./arrays.ts";
 import { numberToCol } from "./parse.ts";
 import { TEXT } from "./text.ts";
+import { LAMBDAS } from "./lambda.ts";
 import {
   type ArrayValue, type EntityValue, type FError, type Scalar, type Value,
   column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
@@ -25,6 +26,8 @@ export interface Ctx {
    * (`A1:A9 > 1` is a column of TRUE/FALSE) instead of reading the formula's row of them.
    */
   evalArray(e: Expr): Value;
+  /** A LAMBDA called with these values (#VALUE! if `fn` isn't one). */
+  apply(fn: Value, args: Value[]): Value;
   /**
    * The range of this many rows and columns from a reference's top-left cell, as SUMIF reads a
    * sum range shaped unlike its criteria range; null if `e` isn't a reference.
@@ -788,7 +791,7 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
 };
 
-Object.assign(FUNCTIONS, STATS, DATES, COMPLEX, FINANCE, ARRAYS, TEXT);
+Object.assign(FUNCTIONS, STATS, DATES, COMPLEX, FINANCE, ARRAYS, TEXT, LAMBDAS);
 
 /** The rest of Excel's, from formula.js (library.ts): what FUNCTIONS doesn't have. */
 export const LIBRARY: Record<string, Fn> = libraryFunctions(new Set(Object.keys(FUNCTIONS)));

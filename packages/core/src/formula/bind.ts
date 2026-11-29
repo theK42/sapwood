@@ -24,6 +24,7 @@ export type Expr =
   | { k: "name"; name: string }
   | { k: "omit" }
   | { k: "array"; rows: Literal[][] }
+  /** With `fn` "", a value called (`LAMBDA(x, x+1)(5)`): the callee is `args[0]`. */
   | { k: "call"; fn: string; args: Expr[] }
   | { k: "bin"; op: BinOp; l: Expr; r: Expr }
   | { k: "neg"; e: Expr }
@@ -111,6 +112,13 @@ export function bind(raw: RawExpr, host: Host): Expr {
 
 // ---------------------------------------------------------------- render
 
+/** `SUM(a, b)`; a value called is its callee and then the arguments: `LAMBDA(x, x+1)(5)`. */
+function renderCall(fn: string, args: string[], callee: string | undefined): string {
+  if (fn !== "") return `${fn}(${args.join(", ")})`;
+  const [f = "", ...rest] = args;
+  return `${callee === "call" ? f : `(${f})`}(${rest.join(", ")})`;
+}
+
 /** An array constant as written: {1,2;"a",TRUE}. */
 function renderArray(rows: Literal[][]): string {
   const one = (x: Literal) => (x.k === "str" ? `"${x.v.replaceAll('"', '""')}"` : x.k === "bool" ? (x.v ? "TRUE" : "FALSE") : String(x.v));
@@ -166,7 +174,7 @@ function renderExpr(e: Expr, host: Host, outer: number): string {
       );
     }
     case "call":
-      return `${e.fn}(${e.args.map((a) => renderExpr(a, host, -1)).join(", ")})`;
+      return renderCall(e.fn, e.args.map((a) => renderExpr(a, host, -1)), e.args[0]?.k);
     case "bin": {
       const p = PREC[e.op];
       // Left-associative: the right operand needs parens at equal precedence.
@@ -290,7 +298,7 @@ function renderRaw(e: RawExpr, at: { row: number; col: number } | null, outer = 
     case "range":
       return sheetText(e.sheet) + point(e.a, at) + ":" + point(e.b, at);
     case "call":
-      return `${e.fn}(${e.args.map((a) => sub(a, -1)).join(", ")})`;
+      return renderCall(e.fn, e.args.map((a) => sub(a, -1)), e.args[0]?.k);
     case "bin": {
       const p = PREC[e.op];
       const s = `${sub(e.l, p - 0.5)}${e.op}${sub(e.r, p)}`;

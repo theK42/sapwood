@@ -25,8 +25,8 @@ import { colToNumber, FormulaSyntaxError, numberToCol, parseFormula } from "./pa
 import { DATE_RESULTS, DURATION_RESULTS } from "./dates.ts";
 import { dateSerial, durationDays, type TimeKind } from "./time.ts";
 import {
-  type ArrayValue, type EntityValue, type Scalar, type Value,
-  compare, err, FError, isArray, isEntity, isErr, scalar, toNumber, toText,
+  type ArrayValue, type Binding, type EntityValue, type Env, type Scalar, type Value,
+  compare, err, FError, isArray, isEntity, isErr, isLambda, scalar, toNumber, toText,
 } from "./values.ts";
 
 type Key = string;
@@ -36,6 +36,8 @@ const fieldKey = (type: string, field: string): string => `${type}\u0000${field}
 // Constant cells share these rather than each holding empty sets.
 const NONE: ReadonlySet<never> = new Set();
 const NO_RANGES: readonly RangeDep[] = [];
+/** How deep LAMBDAs may call each other (one passed to itself recurses). */
+const LAMBDA_DEPTH = 1000;
 /** The most cells one formula's array may spill into. */
 const SPILL_LIMIT = 100_000;
 /** Past this many changed cells (or rows), readers of changes are told "all" instead. */
@@ -1587,6 +1589,10 @@ export class Engine {
 
   /** Array mode's depth (Ctx.evalArray): operators work cell by cell. */
   private lift = 0;
+  /** LET and LAMBDA names in scope while evaluating; null outside any. */
+  private env: Env | null = null;
+  /** How deep LAMBDA calls are nested. */
+  private depth = 0;
 
   private readonly ctx: Ctx = {
     eval: (e) => this.eval(e),
@@ -1598,6 +1604,7 @@ export class Engine {
         this.lift--;
       }
     },
+    apply: (fn, args) => this.invoke(fn, args.map((value) => ({ value }))),
     entity: (id) => this.entity(id),
     entityField: (id, field) => this.entityField(id, field),
     area: (e, rows, cols) => {
@@ -1678,12 +1685,15 @@ export class Engine {
         return this.checkReach(e.sheet) ?? (e.spill ? this.readSpill(e) : this.readCell(e.sheet, e.p.row!, e.p.col!));
       case "range":
         return this.readRange(e);
-      case "name":
+      case "name": {
+        const b = this.env ? this.lookup(e.name) : undefined;
+        if (b) return this.read(b);
         return this.scope.ruleEntity !== null
           ? this.entityField(this.scope.ruleEntity, e.name)
           : new FError("#NAME?", `Unknown name '${e.name}'`);
+      }
       case "call":
-        return callFunction(e.fn, e.args, this.ctx);
+        return this.call(e.fn, e.args);
       case "field": {
         const base = this.eval(e.e);
         if (isErr(base)) return base;
@@ -1706,12 +1716,117 @@ export class Engine {
     }
   }
 
+  // ------------------------------------------------------------ LET and LAMBDA
+
+  private call(fn: string, args: Expr[]): Value {
+    switch (fn) {
+      case "LET":
+        return this.let(args);
+      case "LAMBDA":
+        return this.lambda(args);
+      case "ISOMITTED": {
+        if (args.length !== 1) return err("#VALUE!");
+        const a = args[0]!;
+        return a.k === "name" && this.env !== null && this.lookup(a.name)?.omitted === true;
+      }
+      case "": // a value called: LAMBDA(x, x+1)(5)
+        return args.length === 0 ? err("#VALUE!") : this.invoke(this.eval(args[0]!), args.slice(1).map((a) => this.binding(a)));
+    }
+    if (this.env === null) return callFunction(fn, args, this.ctx);
+    // A name LET gave a LAMBDA, called; other names a function gets are what they stand for.
+    const b = this.lookup(fn);
+    if (b) {
+      const f = this.read(b);
+      if (isLambda(f)) return this.invoke(f, args.map((a) => this.binding(a)));
+    }
+    return callFunction(fn, args.map((a) => (a.k === "name" ? (this.lookup(a.name)?.ref ?? a) : a)), this.ctx);
+  }
+
+  private lookup(name: string): Binding | undefined {
+    const n = name.toUpperCase();
+    for (let e = this.env; e; e = e.up) {
+      const b = e.names.get(n);
+      if (b) return b;
+    }
+    return undefined;
+  }
+
+  /**
+   * What an argument or LET value binds a name to: a reference stays one, so ROW(x) and
+   * OFFSET(x, 1) see the cells; anything else is evaluated once, here.
+   */
+  private binding(e: Expr): Binding {
+    if (e.k === "ref" || e.k === "range") return { ref: e };
+    if (e.k === "omit") return { value: null, omitted: true };
+    if (e.k === "name") {
+      const b = this.lookup(e.name);
+      if (b?.ref) return b;
+    }
+    return { value: this.eval(e) };
+  }
+
+  private read(b: Binding): Value {
+    return b.ref ? this.eval(b.ref) : (b.value ?? null);
+  }
+
+  /** LET(name1, value1, [name2, value2, ...], calculation): each value can use the names before it. */
+  private let(args: Expr[]): Value {
+    if (args.length < 3 || args.length % 2 === 0) return new FError("#VALUE!", "LET takes names and values in pairs, then a calculation");
+    const saved = this.env;
+    const names = new Map<string, Binding>();
+    this.env = { names, up: saved };
+    try {
+      for (let i = 0; i < args.length - 1; i += 2) {
+        const n = args[i]!;
+        if (n.k !== "name") return new FError("#NAME?", "LET's names must be names, not cell references or values");
+        names.set(n.name.toUpperCase(), this.binding(args[i + 1]!));
+      }
+      return this.eval(args.at(-1)!);
+    } finally {
+      this.env = saved;
+    }
+  }
+
+  /** LAMBDA([parameter1, ...], calculation): a function, called later with values for its parameters. */
+  private lambda(args: Expr[]): Value {
+    if (args.length === 0) return err("#VALUE!");
+    const params: string[] = [];
+    for (const p of args.slice(0, -1)) {
+      if (p.k !== "name") return new FError("#VALUE!", "LAMBDA's parameters must be names, not cell references or values");
+      const n = p.name.toUpperCase();
+      if (params.includes(n)) return new FError("#VALUE!", `LAMBDA names '${p.name}' twice`);
+      params.push(n);
+    }
+    return { kind: "lambda", params, body: args.at(-1)!, env: this.env };
+  }
+
+  /** A LAMBDA called, in the scope it was made in, in array mode. Parameters left out at the end are omitted (ISOMITTED). */
+  private invoke(fn: Value, args: Binding[]): Value {
+    if (isErr(fn)) return fn;
+    if (!isLambda(fn)) return new FError("#VALUE!", "Only a LAMBDA can be called");
+    if (args.length > fn.params.length) return new FError("#VALUE!", `The LAMBDA takes ${fn.params.length} argument${fn.params.length === 1 ? "" : "s"}`);
+    if (this.depth >= LAMBDA_DEPTH) return new FError("#NUM!", "LAMBDAs call each other too deeply");
+    const saved = this.env;
+    this.env = { names: new Map(fn.params.map((p, i) => [p, args[i] ?? { value: null, omitted: true }])), up: fn.env };
+    // In array mode, as Excel 365 has it: no LAMBDA predates dynamic arrays, so nothing in one
+    // reads a range's single cell (x*2 of a row is a row).
+    this.depth++;
+    this.lift++;
+    try {
+      return this.eval(fn.body);
+    } finally {
+      this.env = saved;
+      this.depth--;
+      this.lift--;
+    }
+  }
+
   /**
    * An operator cell by cell, in array mode. A single value, row or column stretches to the
    * other side's size (A1:A3 * B1:D1 is 3 by 3), as in Excel; cells beyond a side's size are #N/A.
    */
   private lifted(op: string, l: Value, r: Value): Value {
-    const grid = (v: Value): Scalar[][] => (isArray(v) ? v.rows : [[isEntity(v) ? err("#VALUE!") : v]]);
+    const grid = (v: Value): Scalar[][] => (isArray(v) ? v.rows : [[scalar(v)]]);
     const a = grid(l);
     const b = grid(r);
     const h = Math.max(a.length, b.length);

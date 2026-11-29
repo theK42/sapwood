@@ -1,3 +1,4 @@
+import type { Expr } from "./bind.ts";
 import type { ErrorCode } from "./parse.ts";
 import { dateSerial } from "./time.ts";
 
@@ -40,11 +41,37 @@ export interface EntityValue {
   id: string;
 }
 
-export type Value = Scalar | ArrayValue | EntityValue;
+/**
+ * A LAMBDA: its parameters (upper case), its body, and the names in scope where it was made.
+ * A cell can't hold one: a LAMBDA left uncalled is #CALC!.
+ */
+export interface LambdaValue {
+  kind: "lambda";
+  params: string[];
+  body: Expr;
+  env: Env | null;
+}
+
+/** What a LET or LAMBDA name stands for: a reference (read when used), or a value. */
+export interface Binding {
+  value?: Value;
+  ref?: Expr;
+  /** A LAMBDA's parameter its call left out (ISOMITTED). */
+  omitted?: boolean;
+}
+
+/** LET and LAMBDA names in scope, by upper-case name; `up` is the scope around this one. */
+export interface Env {
+  names: Map<string, Binding>;
+  up: Env | null;
+}
+
+export type Value = Scalar | ArrayValue | EntityValue | LambdaValue;
 
 export const isErr = (v: unknown): v is FError => v instanceof FError;
 export const isArray = (v: Value): v is ArrayValue => typeof v === "object" && v !== null && !isErr(v) && v.kind === "array";
 export const isEntity = (v: Value): v is EntityValue => typeof v === "object" && v !== null && !isErr(v) && v.kind === "entity";
+export const isLambda = (v: Value): v is LambdaValue => typeof v === "object" && v !== null && !isErr(v) && v.kind === "lambda";
 
 export function column(values: Scalar[]): ArrayValue {
   return { kind: "array", rows: values.map((v) => [v]) };
@@ -54,6 +81,7 @@ export function column(values: Scalar[]): ArrayValue {
 export function scalar(v: Value): Scalar {
   if (isArray(v)) return v.single ? v.single() : (v.rows[0]?.[0] ?? null);
   if (isEntity(v)) return err("#VALUE!");
+  if (isLambda(v)) return new FError("#CALC!", "A LAMBDA needs calling: its arguments in parentheses after it");
   return v;
 }
 
