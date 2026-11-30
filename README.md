@@ -2,7 +2,7 @@
 
 Version-controlled, validated game data, edited as a spreadsheet, a form, or JSON.
 
-Status: early development. Nothing usable yet.
+Status: usable, not yet 1.0. The core, the CLI, the server (tasks, branches, history, GitHub sign-in), the MCP server and the web app all work, and a full round trip of a real game's data has been done by hand in both the CLI and the browser. Expect rough edges and changes to the file and database formats; the [roadmap](docs/ROADMAP.md) says what's done and what's next.
 
 - [Design](docs/DESIGN.md)
 - [Roadmap](docs/ROADMAP.md)
@@ -48,7 +48,7 @@ npx sapwood task land -m "Faster Blaster"
 
 The database is one SQLite file, `sapwood.sqlite` (or `--db`, or `$SAPWOOD_DB`). Edits go into tasks and land onto branches; [DESIGN §9.4](docs/DESIGN.md) lists the HTTP API.
 
-`serve` also serves the web app, once it's built with `npm run build:web`, at the server's own address. Sign in there with GitHub, or with a Sapwood token on a server without GitHub sign-in. The web app is early: it has the home page (the packs and sheets with their validation, recent commits, other people's tasks), your task with undo, redo and Land, and the spreadsheet: typing, formulas, validation on the cells, formatting, copy and paste (with Sheets and Excel too), fill, and inserting, deleting and moving rows and columns.
+`serve` also serves the web app, once it's built with `npm run build:web`, at the server's own address. Sign in there with GitHub, or with a Sapwood token on a server without GitHub sign-in. It has the home page (the packs and sheets with their validation, recent commits, other people's tasks), your task with undo, redo and Land, and the spreadsheet: typing, formulas, validation on the cells, formatting, copy and paste (with Sheets and Excel too), fill, and inserting, deleting and moving rows and columns. Beyond the sheet: forms for entities (one or several at once) with ref pickers, type views, search, wizards, moving entities between packs, the history of a branch, a task, an entity or a cell, a Schema page with a rule editor, and an Admin page for people and tokens.
 
 ## With an LLM
 
@@ -59,6 +59,14 @@ claude mcp add sapwood -- npx sapwood-mcp
 ```
 
 (On Windows: `claude mcp add sapwood -- cmd /c npx sapwood-mcp`.) The LLM can read, query, validate and edit. On a server its edits go into your current task, next to yours; it can't land, so check its work with `sapwood task` and land it yourself.
+
+A Sapwood server also hosts the MCP server itself, at `<server url>/mcp`, so people on a server need nothing installed. Each person connects their own Claude, which signs in as them:
+
+- **Claude Desktop or claude.ai:** Settings, Connectors, Add custom connector, with the address `<server url>/mcp`. Connect opens the server: sign in with GitHub, then Allow. Claude reaches the server from Anthropic's side, so the server must be on the internet.
+- **Claude Code:** `claude mcp add --transport http sapwood <server url>/mcp`, then connect from `/mcp` in Claude Code, which signs in the same way.
+- **Other MCP clients:** send a Sapwood token as `Authorization: Bearer <token>`.
+
+The connection shows under Your tokens (click your name in the top bar) as "Claude (connector)", and revoking it disconnects Claude. That page also shows the address to copy. [Hosting](docs/HOSTING.md#connecting-claude) has more. The local `sapwood-mcp` is still the way to work on a `sapwood.json` project file.
 
 ## Development
 
