@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { docFromJson, Sapwood } from "@thek42/sapwood-core";
+import { docFromJson, Sapwood, SAPWOOD_VERSION } from "@thek42/sapwood-core";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -46,6 +46,7 @@ const HELP = `Usage: sapwood-server <command> [options]
                          empty, or the KRBSG sample with $SAPWOOD_INIT_PROJECT=krbsg
 
 Every command takes --db <file> (default: $SAPWOOD_DB, else ./sapwood.sqlite).
+sapwood-server --version gives Sapwood's version.
 
 GitHub sign-in needs a GitHub OAuth app, with its device flow enabled. serve reads:
   $SAPWOOD_SIGNUP_ROLE           viewer, editor or developer: anyone signing in with GitHub
@@ -105,6 +106,11 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
     case "help":
     case "--help":
       io.out(HELP);
+      return 0;
+
+    case "--version":
+    case "-v":
+      io.out(SAPWOOD_VERSION);
       return 0;
 
     case "init": {

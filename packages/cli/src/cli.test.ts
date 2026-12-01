@@ -262,6 +262,7 @@ wizards:
     expect((await sw("frobnicate")).code).toBe(2);
     expect((await sw("set", "w1", "damage"))).toMatchObject({ code: 2, err: expect.stringContaining("Expected field=value") });
     expect((await sw("help")).out).toContain("Usage: sapwood");
+    expect(await sw("--version")).toMatchObject({ code: 0, out: "dev" });
     const lost = (await run(["get", "w1"], { cwd: mkdtempSync(join(tmpdir(), "sapwood-none-")), env: { SAPWOOD_CONFIG: join(dir, "none.json") }, out: () => {}, err: () => {} }));
     expect(lost).toBe(2);
   });

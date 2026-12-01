@@ -94,5 +94,6 @@ describe("sapwood-server", () => {
     expect(run("init").r).toBe(2);
     expect(run("frobnicate").r).toBe(2);
     expect(run("help").out).toContain("Usage: sapwood-server");
+    expect(run("--version")).toMatchObject({ r: 0, out: "dev" });
   });
 });

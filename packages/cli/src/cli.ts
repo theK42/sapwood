@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { ApiError, Sapwood, type CellAddress, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
+import { ApiError, Sapwood, SAPWOOD_VERSION, type CellAddress, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
 import { Client, configPath, enc, readConfig, RemoteBackend, ServerError, serverUrl, writeConfig, type Config, type Fetch, type ReadAt, type TaskJson } from "./remote.ts";
 import { findProject, loadProjectFile, PROJECT_FILE, saveProjectFile } from "./store.ts";
@@ -95,7 +95,9 @@ Options for every command
                                   (default: the nearest ${PROJECT_FILE} at or above here)
   --server <url>                  A server you've logged in to (default: the last one)
   --branch <name>                 The branch (default: the one you switched to, else main)
-On a server, reads also take --head, --task <id> or --commit <id>, and writes --task <id>.`;
+On a server, reads also take --head, --task <id> or --commit <id>, and writes --task <id>.
+
+sapwood --version gives Sapwood's version.`;
 
 type Options = NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 type Parsed = { values: Record<string, string | boolean | string[] | undefined>; positionals: string[] };
@@ -218,6 +220,11 @@ async function command(argv: string[], io: Io): Promise<number> {
     case "--help":
     case "-h":
       io.out(HELP);
+      return 0;
+
+    case "--version":
+    case "-v":
+      io.out(SAPWOOD_VERSION);
       return 0;
 
     case "init": {

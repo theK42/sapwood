@@ -78,6 +78,7 @@ try {
   sh(`npm install --no-audit --no-fund "${join(tmp, tarball!)}"`, app);
   for (const bin of ["sapwood", "sapwood-server", "sapwood-mcp"]) {
     check(existsSync(join(app, "node_modules/.bin", bin)), `${bin} is linked`);
+    check(run(bin, "--version", app).trim() === version, `${bin} --version gives ${version}`);
   }
   const installed = join(app, "node_modules/@thek42/sapwood/dist");
   cpSync(join(installed, "sample"), proj, { recursive: true });
