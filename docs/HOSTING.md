@@ -10,8 +10,9 @@ publishes. The same image runs on any host with Docker and a volume.
 ## The image
 
 Each push to `main` builds the image and publishes it to GitHub's container registry as
-`ghcr.io/thek42/sapwood:latest` (and `:<commit sha>`), with `.github/workflows/image.yml`.
-You can also run that workflow by hand from the repo's Actions tab.
+`ghcr.io/thek42/sapwood:latest` (and `:<commit sha>`), with `.github/workflows/ci.yml`, once
+the types, tests and npm package check have passed: a push that fails them publishes nothing.
+You can also run that workflow by hand on `main` from the repo's Actions tab.
 
 If the repo is private, its image package starts private too, and Fly can't pull it. Once,
 after the first build: on GitHub, open your profile's **Packages**, then **sapwood**, then
@@ -103,7 +104,7 @@ disconnects Claude. The same page (click your name in the top bar) shows the add
 
 ## Updating
 
-Push to `main`, wait for the **Image** workflow to finish, then:
+Push to `main`, wait for the **CI** workflow to finish (its **image** job publishes), then:
 
 ```powershell
 fly deploy
