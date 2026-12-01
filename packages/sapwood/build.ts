@@ -28,7 +28,7 @@ const { version } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")) 
 
 await build({
   input: {
-    "sapwood": join(root, "packages/cli/src/main.ts"),
+    "sapwood": join(pkg, "src/sapwood.ts"),
     "sapwood-server": join(pkg, "src/server.ts"),
     "sapwood-mcp": join(root, "packages/mcp/src/main.ts"),
   },

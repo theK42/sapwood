@@ -217,6 +217,13 @@ wizards:
     expect(readdirSync(dir)).not.toContain("sapwood.json");
   });
 
+  it("init --sample starts the KRBSG sample", async () => {
+    const { sw, json } = await setup(false);
+    expect((await sw("init", "--sample")).out).toContain("38 entities, 0 errors, 0 warnings");
+    expect((await json("get", "Blaster")).$sheet).toBe("Weapons");
+    expect((await sw("init", "--sample", "--schema", "schema.yaml")).code).toBe(2);
+  });
+
   it("a project's first entity gets a sheet of its own", async () => {
     const { sw, json } = (await setup(false));
     expect((await sw("init", "--schema", "schema.yaml")).out).toContain("0 entities, 0 errors");

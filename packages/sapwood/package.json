@@ -1,6 +1,6 @@
 {
   "name": "@thek42/sapwood",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "license": "MIT",
   "description": "Version-controlled, validated game data, edited as a spreadsheet, a form, or JSON. The sapwood, sapwood-server and sapwood-mcp commands, with the web app.",
   "keywords": [

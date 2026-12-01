@@ -90,6 +90,9 @@ try {
   check(run("sapwood", "query Projectile").includes("\"$type\""), "query lists entities");
   run("sapwood", "export --out out");
   check(existsSync(join(proj, "out")) && readdirSync(join(proj, "out")).length > 0, "export wrote files");
+  const sampled = join(app, "sampled");
+  mkdirSync(sampled);
+  check(run("sapwood", "init --sample", sampled).includes("38 entities, 0 errors"), "init --sample starts the KRBSG sample");
 
   step("sapwood-mcp, over stdio");
   const mcp = start("sapwood-mcp", ["--project", "sapwood.json"]);
@@ -105,7 +108,7 @@ try {
 
   step("sapwood-server");
   const db = "--db server.sqlite";
-  run("sapwood-server", `init --admin checker --schema schema.yaml --from project.yaml ${db}`);
+  run("sapwood-server", `init --admin checker --sample ${db}`);
   const token = run("sapwood-server", `token checker --name check ${db}`).trim().split(/\r?\n/).pop()!;
   check(token.length > 10, "token made");
   const port = 20000 + Math.floor(Math.random() * 20000);

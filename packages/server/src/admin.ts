@@ -33,8 +33,9 @@ export interface AdminFiles {
 
 const HELP = `Usage: sapwood-server <command> [options]
 
-  init --admin <github login> [--schema <file>] [--from <project.yaml> | --doc <sapwood.json>]
-                         Make the database, its first Admin and the project's first commit
+  init --admin <github login> [--schema <file>] [--from <project.yaml> | --doc <sapwood.json> | --sample]
+                         Make the database, its first Admin and the project's first commit;
+                         --sample starts it from the KRBSG sample, a small game's data
   user add <login> --role <viewer|editor|developer|admin>
   token <login> --name <name> [--role <r>] [--read-only] [--no-land] [--branch <b>]… [--expires <date>]
                          Make a personal access token; it is shown once
@@ -157,11 +158,14 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       return 0;
 
     case "init": {
-      const p = parse(rest, { admin: { type: "string" }, schema: { type: "string" }, from: { type: "string" }, doc: { type: "string" } });
+      const p = parse(rest, { admin: { type: "string" }, schema: { type: "string" }, from: { type: "string" }, doc: { type: "string" }, sample: { type: "boolean" } });
       if (p.values.admin === undefined) throw new Usage("Expected --admin <github login>");
-      if (p.values.doc !== undefined && (p.values.schema !== undefined || p.values.from !== undefined)) throw new Usage("Pass --doc, or --schema and --from, not both");
+      const sources = [p.values.doc !== undefined, p.values.schema !== undefined || p.values.from !== undefined, p.values.sample === true].filter(Boolean).length;
+      if (sources > 1) throw new Usage("Pass one of --doc, --sample, or --schema and --from");
       const s =
-        p.values.doc !== undefined
+        p.values.sample
+          ? Sapwood.load(...sample(io.files))
+          : p.values.doc !== undefined
           ? Sapwood.fromDoc(docFromJson(JSON.parse(read(p.values.doc))))
           : Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), p.values.from === undefined ? { sheets: [] } : read(p.values.from));
       const db = open(p.values);

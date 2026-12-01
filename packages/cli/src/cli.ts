@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { ApiError, Sapwood, SAPWOOD_VERSION, type CellAddress, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
@@ -22,7 +23,14 @@ export interface Io {
   fetch?: Fetch;
   /** For waiting between sign-in polls (default: a timer). */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The KRBSG sample's folder (schema.yaml and project.yaml), for init --sample. Default: the
+   * one in the source (packages/core/fixtures/krbsg); the npm package gives its own copy.
+   */
+  sample?: string;
 }
+
+const SOURCE_SAMPLE = () => fileURLToPath(new URL("../../core/fixtures/krbsg/", import.meta.url));
 
 const HELP = `Usage: sapwood <command> [options]
 
@@ -48,6 +56,8 @@ Working with a server
 A local project file
   init [--schema <file>] [--from <project.yaml>] [--force]
                                   Start a project in ${PROJECT_FILE} here
+  init --sample [--force]         Start one from the KRBSG sample: a small space shooter's
+                                  data, with traits, unions, rules and a wizard, to explore
 Data (on a server: reads show your current task, writes go into it)
   get <id>                        An entity, or a singleton by type name, as JSON
   query <type|trait> [--where <field><op><value>]… [--pack <p>] [--inactive] [--ids]
@@ -228,14 +238,17 @@ async function command(argv: string[], io: Io): Promise<number> {
       return 0;
 
     case "init": {
-      const p = parse(args, { schema: { type: "string" }, from: { type: "string" }, force: { type: "boolean" } });
+      const p = parse(args, { schema: { type: "string" }, from: { type: "string" }, sample: { type: "boolean" }, force: { type: "boolean" } });
       positionals(p, []);
+      if (p.values.sample && (p.values.schema !== undefined || p.values.from !== undefined)) throw new UsageError("Pass --sample, or --schema and --from, not both");
       const dir = resolve(io.cwd, (p.values.project as string | undefined) ?? ".");
       const file = dir.endsWith(".json") ? dir : join(dir, PROJECT_FILE);
       if (existsSync(file) && !p.values.force) throw new UsageError(`${file} exists: pass --force to replace it`);
       const read = (f: unknown) => readFileSync(resolve(io.cwd, f as string), "utf8");
-      const schema = p.values.schema === undefined ? "" : read(p.values.schema);
-      const s = Sapwood.loadChecked(schema, p.values.from === undefined ? { sheets: [] } : read(p.values.from));
+      const sample = io.sample ?? SOURCE_SAMPLE();
+      const s = p.values.sample
+        ? Sapwood.loadChecked(read(join(sample, "schema.yaml")), read(join(sample, "project.yaml")))
+        : Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), p.values.from === undefined ? { sheets: [] } : read(p.values.from));
       mkdirSync(dirname(file), { recursive: true });
       saveProjectFile(file, s);
       const v = s.validate();

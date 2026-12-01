@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runAdmin } from "./admin.ts";
 import { Db, DB_VERSION } from "./db.ts";
+import { Repo } from "./repo.ts";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 
 const dirs: string[] = [];
@@ -27,6 +28,18 @@ function setup() {
 }
 
 describe("sapwood-server", () => {
+  it("init --sample starts the KRBSG sample", () => {
+    const { dir, run } = setup();
+    expect(run("init", "--admin", "ada", "--sample", "--schema", "schema.yaml").r).toBe(2);
+    expect(run("init", "--admin", "ada", "--sample").out).toMatch(/^Started the project on main/);
+    const db = new Db(join(dir, "sapwood.sqlite"));
+    try {
+      expect(new Repo(db).head("main").get("Blaster").$sheet).toBe("Weapons");
+    } finally {
+      db.close();
+    }
+  });
+
   it("init refuses a schema with problems", () => {
     const { dir, run } = setup();
     writeFileSync(join(dir, "bad.yaml"), "rules:\n  - trait: Weapon\n    expr: =TRUE\n    message: m\n");

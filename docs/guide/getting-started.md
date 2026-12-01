@@ -13,6 +13,19 @@ That gives three commands: `sapwood` (the data, from the command line), `sapwood
 `sapwood --version`. On Windows, if PowerShell says running scripts is disabled, type
 `sapwood.cmd` in place of `sapwood`.
 
+## A sample to explore
+
+```bash
+mkdir krbsg && cd krbsg
+sapwood init --sample
+sapwood query Weapon
+```
+
+That starts a project from the KRBSG sample: the data of a small space shooter (textures,
+sprites, enemies, weapons and their projectiles, fonts, starfield layers), with traits, a
+union for collision shapes, rules and a wizard. `sapwood schema get` shows its schema. For a
+server with the sample, `sapwood-server init --admin <your GitHub login> --sample`.
+
 ## A first project
 
 Start with a schema: what kinds of things the game has. Save this as `schema.yaml`:

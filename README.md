@@ -29,7 +29,7 @@ sapwood validate
 sapwood export --out build/data
 ```
 
-`sapwood help` lists the commands. Without a server, `sapwood init` keeps the project in a local `sapwood.json`.
+`sapwood help` lists the commands. Without a server, `sapwood init` keeps the project in a local `sapwood.json`; `sapwood init --sample` starts one from the KRBSG sample, a small game's data, to explore. The [guide](docs/guide/README.md) starts from there.
 
 ## The server
 
