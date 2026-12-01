@@ -163,7 +163,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       const s =
         p.values.doc !== undefined
           ? Sapwood.fromDoc(docFromJson(JSON.parse(read(p.values.doc))))
-          : Sapwood.load(p.values.schema === undefined ? "" : read(p.values.schema), p.values.from === undefined ? { sheets: [] } : read(p.values.from));
+          : Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), p.values.from === undefined ? { sheets: [] } : read(p.values.from));
       const db = open(p.values);
       try {
         const repo = new Repo(db);

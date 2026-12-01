@@ -235,7 +235,7 @@ async function command(argv: string[], io: Io): Promise<number> {
       if (existsSync(file) && !p.values.force) throw new UsageError(`${file} exists: pass --force to replace it`);
       const read = (f: unknown) => readFileSync(resolve(io.cwd, f as string), "utf8");
       const schema = p.values.schema === undefined ? "" : read(p.values.schema);
-      const s = Sapwood.load(schema, p.values.from === undefined ? { sheets: [] } : read(p.values.from));
+      const s = Sapwood.loadChecked(schema, p.values.from === undefined ? { sheets: [] } : read(p.values.from));
       mkdirSync(dirname(file), { recursive: true });
       saveProjectFile(file, s);
       const v = s.validate();

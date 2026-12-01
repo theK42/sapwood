@@ -207,6 +207,16 @@ wizards:
     expect((await sw("query", "Ammo", "--ids")).out).toBe("bolt\na3");
   });
 
+  it("init refuses a schema with problems, saving nothing", async () => {
+    const { dir, sw } = await setup(false);
+    writeFileSync(join(dir, "bad.yaml"), "types:\n  Ammo:\n    fields: { speed: { type: flaot } }\nrules:\n  - trait: Ammo\n    expr: =TRUE\n    message: m\n");
+    const r = await sw("init", "--schema", "bad.yaml");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("The schema has problems:");
+    expect(r.err).toContain('rules.0.trait: Unknown property "trait"');
+    expect(readdirSync(dir)).not.toContain("sapwood.json");
+  });
+
   it("a project's first entity gets a sheet of its own", async () => {
     const { sw, json } = (await setup(false));
     expect((await sw("init", "--schema", "schema.yaml")).out).toContain("0 entities, 0 errors");

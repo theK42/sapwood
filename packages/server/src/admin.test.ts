@@ -27,6 +27,15 @@ function setup() {
 }
 
 describe("sapwood-server", () => {
+  it("init refuses a schema with problems", () => {
+    const { dir, run } = setup();
+    writeFileSync(join(dir, "bad.yaml"), "rules:\n  - trait: Weapon\n    expr: =TRUE\n    message: m\n");
+    const r = run("init", "--admin", "ada", "--schema", "bad.yaml");
+    expect(r.r).toBe(1);
+    expect(r.err).toContain('rules.0.trait: Unknown property "trait"');
+    expect(run("init", "--admin", "ada", "--schema", "schema.yaml", "--from", "project.yaml").r).toBe(0); // nothing was started
+  });
+
   it("refuses a database a newer Sapwood moved forward", () => {
     const { dir, run } = setup();
     expect(run("init", "--admin", "ada", "--schema", "schema.yaml", "--from", "project.yaml").r).toBe(0);

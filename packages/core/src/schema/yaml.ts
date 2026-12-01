@@ -263,7 +263,9 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
           issue(path, "Expected a map");
           continue;
         }
-        unknownKeys(v, ["id", "type", "severity", "expr", "message"], path);
+        // A rule for a trait names it in "type"; "trait" reads naturally, so it says so.
+        if ("trait" in v) issue(`${path}.trait`, 'Unknown property "trait": a rule for a trait names it in "type", as for a type');
+        unknownKeys(v, ["id", "type", "severity", "expr", "message", "trait"], path);
         const severity = v.severity ?? "error";
         if (severity !== "error" && severity !== "warning") issue(`${path}.severity`, 'Severity is "error" or "warning"');
         if (typeof v.expr !== "string" || !v.expr.startsWith("=")) issue(`${path}.expr`, 'A rule needs an expression starting with "="');

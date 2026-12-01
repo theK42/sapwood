@@ -105,6 +105,12 @@ widgets: {}
     has(list, "widgets", 'Unknown section "widgets"');
   });
 
+  it("says a rule for a trait names it in type", () => {
+    const list = problems("rules:\n  - trait: Visual\n    expr: =TRUE\n    message: m\n");
+    has(list, "rules.0.trait", 'Unknown property "trait": a rule for a trait names it in "type", as for a type');
+    expect(list).toHaveLength(1);
+  });
+
   it("reports duplicate keys and broken YAML instead of throwing", () => {
     expect(problems("types:\n  A: {}\n  A: {}\n").length).toBeGreaterThan(0);
     expect(problems("types: [unclosed").length).toBeGreaterThan(0);

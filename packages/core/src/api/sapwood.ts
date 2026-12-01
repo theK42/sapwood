@@ -22,7 +22,8 @@ import { renameFieldMentions, renameIdFormulas, renameMemberMentions, renameType
 import { isSection, schemaNodes } from "../ops/schema.ts";
 import { schemaChanges, schemaRemovals, schemaRenames } from "../ops/schemaDiff.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
-import type { FieldDef, FieldType } from "../schema/model.ts";
+import type { FieldDef, FieldType, Schema } from "../schema/model.ts";
+import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
 import { canSplit, canSpread, fieldColumns, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
 import { loadProject, type ProjectDef } from "../project/load.ts";
@@ -203,6 +204,15 @@ export interface QueryOptions {
 
 const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere"]);
 
+/** Schema text, and its problems: what doesn't read, or, when it all reads, what doesn't hold together. */
+function checkSchemaText(yaml: string, existing?: Schema): { schema: Schema; bad: SchemaIssue[] } {
+  const { schema, issues } = parseSchema(yaml, existing ? { existing } : {});
+  return { schema, bad: issues.length ? issues : resolveSchema(schema).issues };
+}
+
+const badSchema = (bad: SchemaIssue[]): ApiError =>
+  new ApiError("bad-schema", `The schema has problems:\n${bad.map((i) => `- ${i.path ? `${i.path}: ` : ""}${i.message}`).join("\n")}`);
+
 export class Sapwood {
   readonly project: Project;
   private done: Change[] = [];
@@ -214,9 +224,20 @@ export class Sapwood {
     this.project = project;
   }
 
-  /** A project from schema YAML and a project definition (see loadProject). */
+  /** A project from schema YAML and a project definition (see loadProject). A schema with problems loads as far as it can. */
   static load(schemaYaml: string, def: ProjectDef | string): Sapwood {
     return new Sapwood(loadProject(schemaYaml, def).project);
+  }
+
+  /**
+   * A new project, as `load`, but refusing a schema with problems (`bad-schema`), as
+   * `applySchema` does: for `init`, where a problem let through would be saved, and then no
+   * longer said.
+   */
+  static loadChecked(schemaYaml: string, def: ProjectDef | string): Sapwood {
+    const { bad } = checkSchemaText(schemaYaml);
+    if (bad.length) throw badSchema(bad);
+    return Sapwood.load(schemaYaml, def);
   }
 
   static fromDoc(doc: Doc): Sapwood {
@@ -988,9 +1009,8 @@ export class Sapwood {
   private schemaPlan(yaml: string, force: boolean, extra: { rules: string[]; scratch: CellAddress[]; notes: string[] }): Planned {
     const doc = this.project.doc;
     const cur = doc.schema;
-    const { schema: next, issues } = parseSchema(yaml, { existing: cur });
-    const bad = issues.length ? issues : resolveSchema(next).issues;
-    if (bad.length) throw new ApiError("bad-schema", `The schema has problems:\n${bad.map((i) => `- ${i.path ? `${i.path}: ` : ""}${i.message}`).join("\n")}`);
+    const { schema: next, bad } = checkSchemaText(yaml, cur);
+    if (bad.length) throw badSchema(bad);
 
     // Removals, then renames, then the rest, each against what the ones before leave.
     const work = cloneDoc(doc);
