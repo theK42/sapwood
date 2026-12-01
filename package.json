@@ -1,5 +1,6 @@
 {
   "name": "sapwood-monorepo",
+  "version": "0.0.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -17,7 +18,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "bench": "node packages/core/bench/engine.bench.ts",
-    "bench:server": "node packages/server/bench/land.bench.ts"
+    "bench:server": "node packages/server/bench/land.bench.ts",
+    "release": "npm publish --workspace=packages/sapwood --access public"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

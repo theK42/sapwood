@@ -1,0 +1,2 @@
+# npm publishes what package.json's "files" lists (dist), plus README.md and LICENSE.
+# This file only stops npm from falling back to .gitignore, which leaves those two out of git.

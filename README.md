@@ -90,7 +90,7 @@ npm test
 
 In a clone, the commands run from the TypeScript source as it is: `node packages/cli/src/main.ts`, `node packages/server/src/main.ts` and `node packages/mcp/src/main.ts`. The server serves the web app once it's built with `npm run build:web`.
 
-The npm package is `packages/sapwood`: `npm run build --workspace=packages/sapwood` bundles the commands and copies the web app in, and `node packages/sapwood/check.ts` packs it, installs the tarball into an empty folder and tries each command, as CI does. To publish, from `packages/sapwood`: `npm publish --access public` (it builds first).
+The npm package is `packages/sapwood`: `npm run build --workspace=packages/sapwood` bundles the commands and copies the web app in, and `node packages/sapwood/check.ts` packs it, installs the tarball into an empty folder and tries each command, as CI does. To publish, `npm run release` from the repository's root (it builds first); the root itself is private and can't be published.
 
 To work on the web app, run a server, then `npm run dev:web`: Vite serves the app on http://localhost:5173 and passes `/api` and `/auth` on to the server (`$SAPWOOD_SERVER`, default http://127.0.0.1:8417), so changes show at once.
 

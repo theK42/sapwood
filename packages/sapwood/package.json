@@ -3,7 +3,12 @@
   "version": "0.9.0",
   "license": "MIT",
   "description": "Version-controlled, validated game data, edited as a spreadsheet, a form, or JSON. The sapwood, sapwood-server and sapwood-mcp commands, with the web app.",
-  "keywords": ["game data", "spreadsheet", "version control", "mcp"],
+  "keywords": [
+    "game data",
+    "spreadsheet",
+    "version control",
+    "mcp"
+  ],
   "homepage": "https://github.com/theK42/sapwood#readme",
   "repository": {
     "type": "git",
@@ -14,9 +19,9 @@
     "node": ">=24"
   },
   "bin": {
-    "sapwood": "./dist/sapwood.js",
-    "sapwood-server": "./dist/sapwood-server.js",
-    "sapwood-mcp": "./dist/sapwood-mcp.js"
+    "sapwood": "dist/sapwood.js",
+    "sapwood-server": "dist/sapwood-server.js",
+    "sapwood-mcp": "dist/sapwood-mcp.js"
   },
   "files": [
     "dist"
