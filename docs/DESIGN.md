@@ -990,6 +990,13 @@ At ≤100k entities, a branch's full state fits comfortably in memory. The serve
 
 Loading a branch means: nearest snapshot, then replay ops. This is closer to a git server than to a CRUD app.
 
+**Versions and migrations** (2026-12-01). Data outlives the Sapwood that wrote it, so both stored forms carry a version, and a newer Sapwood reads an older one while an older Sapwood refuses a newer one:
+
+- **The database** keeps its version in `meta` (`db_version`, and `db_version_by`, the Sapwood that set it). `MIGRATIONS` in `packages/server/src/db.ts` are numbered steps; opening a database runs the ones past its version, in one transaction with setting the new version, so a failed step changes nothing. Before an older database (one that has a version) is moved forward, a copy is made beside it with `VACUUM INTO` (`sapwood.sqlite.v<n>.bak`), and `sapwood-server` says what it did. A database at a newer version than this Sapwood knows is refused, naming both versions. Version 1 is the tables as of 2026-12-01; a database from before versions were kept is brought to it in place, as the server did on every start before.
+- **The document form** (`DocJson`: a `sapwood.json` project file, and the server's snapshots) has `version`, `DOC_VERSION` in `packages/core/src/ops/doc.ts`. `DOC_STEPS[n]` turns version `n` into `n + 1`; `docFromJson` takes an older document through them and refuses a newer one. A project file is written back at the current version when it's next saved.
+- **Ops** are stored as JSON in `commit_ops`, `task_changes` and `branches.net`, and replayed whenever history is read, so their form is part of the database's version. A change to an op that old JSON wouldn't still read as meant (a field renamed, a meaning changed) is a database migration that rewrites the stored ops; a new op, or a new optional field that defaults to the old behaviour, needs none. The same holds for other JSON stored in the database (token scopes, OAuth clients).
+- **Rules:** a released step is never edited (a fix is a further step); the frozen `SCHEMA_V1` is never edited; each step says, in its `what`, what it changes. Tests open databases at each older version, one at a newer version, and a failing step (`db.test.ts`), and documents at older and newer versions (`docversion.test.ts`).
+
 Performance targets at 10k entities (to be checked as we go):
 
 - Single-cell edit: recompute and validate in under 50 ms. **Met** (2026-11-20): 8–15 ms, including edits that change an ID or move a row.

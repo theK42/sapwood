@@ -98,7 +98,15 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       throw new Usage((e as Error).message);
     }
   };
-  const open = (v: Record<string, unknown>) => new Db(resolve(io.cwd, (v.db as string | undefined) ?? io.env.SAPWOOD_DB ?? "sapwood.sqlite"));
+  const open = (v: Record<string, unknown>) => {
+    const db = new Db(resolve(io.cwd, (v.db as string | undefined) ?? io.env.SAPWOOD_DB ?? "sapwood.sqlite"));
+    const m = db.migrated;
+    if (m && m.from > 0) {
+      io.out(`Moved the database from version ${m.from} to ${m.to}: ${m.steps.join("; ")}.`);
+      if (m.backup) io.out(`A copy from before is in ${m.backup}.`);
+    }
+    return db;
+  };
   const read = (f: unknown) => readFileSync(resolve(io.cwd, f as string), "utf8");
 
   switch (cmd) {

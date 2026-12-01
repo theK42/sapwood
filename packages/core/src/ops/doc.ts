@@ -286,12 +286,22 @@ export function primeResolved(schema: ResolvedSchema): void {
 // ------------------------------------------------------------ as JSON
 
 /**
+ * The version of DocJson this Sapwood writes. A change to the form is a new version, with a
+ * step in DOC_STEPS that turns the one before into it: older documents (project files, and the
+ * server's snapshots) are read through the steps, and newer ones refused.
+ */
+export const DOC_VERSION = 1;
+
+/** Steps between versions: DOC_STEPS[n] turns a version n document into version n + 1. Never changed once released. */
+const DOC_STEPS: Record<number, (json: Record<string, unknown>) => Record<string, unknown>> = {};
+
+/**
  * A document as JSON, exactly: tombstones, cell contents (formulas as bound expressions,
  * over stable row and column IDs), formats and layouts. For a project kept in a file.
  */
 export interface DocJson {
   format: "sapwood-doc";
-  version: 1;
+  version: typeof DOC_VERSION;
   schema: Schema;
   packs: PackDoc[];
   sheets: {
@@ -315,7 +325,7 @@ export function docToJson(doc: Doc): DocJson {
   const axis = (a: AxisDoc) => ({ order: [...a.order], dead: a.order.filter((id) => a.dead.has(id)) });
   return {
     format: "sapwood-doc",
-    version: 1,
+    version: DOC_VERSION,
     schema: doc.schema,
     packs: [...doc.packs.values()].map((p) => ({ ...p })),
     sheets: [...doc.sheets.values()].map((s) => ({
@@ -333,10 +343,23 @@ export function docToJson(doc: Doc): DocJson {
   };
 }
 
-export function docFromJson(json: unknown): Doc {
-  const j = json as Partial<DocJson> | null;
+/** A document's JSON at DOC_VERSION: an older one is taken through the steps; a newer one is refused. */
+export function upgradeDocJson(json: unknown, steps: Record<number, (json: Record<string, unknown>) => Record<string, unknown>> = DOC_STEPS, latest: number = DOC_VERSION): DocJson {
+  let j = json as Record<string, unknown> | null;
   if (!j || typeof j !== "object" || j.format !== "sapwood-doc") throw new Error("Not a Sapwood document");
-  if (j.version !== 1) throw new Error(`Unsupported Sapwood document version ${String(j.version)}`);
+  const version = j.version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) throw new Error(`Unreadable Sapwood document version: ${String(version)}`);
+  if (version > latest) throw new Error(`This Sapwood document is version ${version}; this Sapwood reads up to version ${latest}. Use a newer Sapwood.`);
+  for (let v = version; v < latest; v++) {
+    const step = steps[v];
+    if (!step) throw new Error(`No step from Sapwood document version ${v} to ${v + 1}`);
+    j = { ...step(j), version: v + 1 };
+  }
+  return j as unknown as DocJson;
+}
+
+export function docFromJson(json: unknown): Doc {
+  const j: Partial<DocJson> = upgradeDocJson(json);
   const axis = (a: { order: string[]; dead: string[] }): AxisDoc => ({ order: [...a.order], dead: new Set(a.dead) });
   return {
     // Sections added since (wizards) are missing from older documents: empty, then.

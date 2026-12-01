@@ -3,8 +3,13 @@
 // so the server's writes, lands among them, happen one at a time.
 
 import { DatabaseSync } from "node:sqlite";
+import { SAPWOOD_VERSION } from "@thek42/sapwood-core";
 
-const SCHEMA = `
+/**
+ * The tables as of database version 1. Frozen: a change to the tables (or to the JSON stored in
+ * them: ops, documents, scopes) is a new migration in MIGRATIONS, never an edit here.
+ */
+const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS branches (
   name TEXT PRIMARY KEY,
@@ -86,6 +91,56 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 `;
 
+/**
+ * A step of the database's layout: from version `to - 1` to `to`. `up` runs inside the
+ * transaction that sets the new version, so a step that fails leaves the database as it was.
+ * Steps are applied in order and never changed once released; a fix is a further step.
+ */
+export interface Migration {
+  to: number;
+  /** What it changes, said to whoever runs the server. */
+  what: string;
+  up(db: Db): void;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    to: 1,
+    what: "the tables",
+    up(db) {
+      db.sql.exec(SCHEMA_V1);
+      // Databases from before versions were kept (before 2026-12-01) have the tables, but may
+      // be missing columns added since; these steps used to run on every open.
+      const has = (table: string, col: string) => db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((c) => c.name === col);
+      // Branches' net change (2026-11-21).
+      if (!has("branches", "net"))
+        db.sql.exec("ALTER TABLE branches ADD COLUMN base_commit TEXT; ALTER TABLE branches ADD COLUMN base_point TEXT; ALTER TABLE branches ADD COLUMN net TEXT NOT NULL DEFAULT '[]'; UPDATE branches SET base_commit = fork_commit, base_point = fork_commit WHERE parent IS NOT NULL;");
+      // A task's revision, which a browser's copy of the task is checked against (2026-11-22).
+      if (!has("tasks", "rev")) db.sql.exec("ALTER TABLE tasks ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;");
+      // When each token was last used (2026-11-26), for the admin page.
+      if (!has("tokens", "last_used")) db.sql.exec("ALTER TABLE tokens ADD COLUMN last_used TEXT;");
+      // The GitHub account a user signed in with first, by its numeric ID (logins can be renamed).
+      if (!has("users", "github_id")) db.sql.exec("ALTER TABLE users ADD COLUMN github_id INTEGER; CREATE UNIQUE INDEX users_github_id ON users (github_id);");
+    },
+  },
+];
+
+/** The database version this Sapwood reads and writes: the last migration's. */
+export const DB_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.to;
+
+/** A database this Sapwood can't open: one a newer Sapwood has moved past what it knows. */
+export class DbVersionError extends Error {}
+
+/** What opening a database did to its version. */
+export interface Migrated {
+  from: number;
+  to: number;
+  /** Each step's `what`, in order. */
+  steps: string[];
+  /** The copy made before the steps ran, for a database that had data in it. */
+  backup?: string;
+}
+
 export type Row = Record<string, string | number | null>;
 type Param = string | number | null;
 
@@ -95,22 +150,53 @@ export class Db {
   /** Waiting for the transaction to commit (afterCommit). */
   private readonly committed: (() => void)[] = [];
 
-  /** Open (or create) the database file; ":memory:" for tests. */
-  constructor(path: string) {
+  /** What opening it did to the database's version, if anything (a new database counts, from 0). */
+  readonly migrated: Migrated | undefined;
+
+  /**
+   * Open (or create) the database file; ":memory:" for tests. A database at an older version
+   * is moved to DB_VERSION, after a copy of it is made beside it (`<file>.v<n>.bak`); one at a
+   * newer version is refused with a DbVersionError.
+   */
+  constructor(path: string, migrations: readonly Migration[] = MIGRATIONS) {
     this.sql = new DatabaseSync(path);
-    this.sql.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-    this.sql.exec(SCHEMA);
-    // Databases made before branches kept their net change (2026-11-21).
-    const cols = new Set(this.all<{ name: string }>("PRAGMA table_info(branches)").map((c) => c.name));
-    if (!cols.has("net"))
-      this.sql.exec("ALTER TABLE branches ADD COLUMN base_commit TEXT; ALTER TABLE branches ADD COLUMN base_point TEXT; ALTER TABLE branches ADD COLUMN net TEXT NOT NULL DEFAULT '[]'; UPDATE branches SET base_commit = fork_commit, base_point = fork_commit WHERE parent IS NOT NULL;");
-    // A task's revision, which a browser's copy of the task is checked against (2026-11-22).
-    if (!this.all<{ name: string }>("PRAGMA table_info(tasks)").some((c) => c.name === "rev")) this.sql.exec("ALTER TABLE tasks ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;");
-    // When each token was last used (2026-11-26), for the admin page.
-    if (!this.all<{ name: string }>("PRAGMA table_info(tokens)").some((c) => c.name === "last_used")) this.sql.exec("ALTER TABLE tokens ADD COLUMN last_used TEXT;");
-    // The GitHub account a user signed in with first, by its numeric ID (logins can be renamed).
-    if (!this.all<{ name: string }>("PRAGMA table_info(users)").some((c) => c.name === "github_id"))
-      this.sql.exec("ALTER TABLE users ADD COLUMN github_id INTEGER; CREATE UNIQUE INDEX users_github_id ON users (github_id);");
+    try {
+      this.sql.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+      this.migrated = this.migrate(path, migrations);
+    } catch (e) {
+      this.sql.close();
+      throw e;
+    }
+  }
+
+  private migrate(path: string, migrations: readonly Migration[]): Migrated | undefined {
+    const latest = migrations[migrations.length - 1]!.to;
+    const table = (name: string) => this.one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", name) !== undefined;
+    const stored = table("meta") ? this.meta("db_version") : undefined;
+    // No version kept: a new database (0), or one from before versions were kept, which
+    // migration 1 brings up to date in place.
+    const from = stored !== undefined ? Number(stored) : 0;
+    if (!Number.isInteger(from) || from < 0) throw new DbVersionError(`The database's version is unreadable: ${stored}`);
+    if (from > latest) {
+      const by = this.meta("db_version_by");
+      throw new DbVersionError(
+        `This database is at version ${from}${by ? `, from Sapwood ${by}` : ""}; this Sapwood (${SAPWOOD_VERSION}) reads up to version ${latest}. Use a newer Sapwood.`,
+      );
+    }
+    if (from === latest) return undefined;
+    const steps = migrations.filter((m) => m.to > from);
+    let backup: string | undefined;
+    if (from > 0 && path !== ":memory:" && path !== "") {
+      // VACUUM INTO can't run in a transaction, and makes a consistent copy while others read.
+      backup = `${path}.v${from}.bak`;
+      this.sql.exec(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
+    }
+    this.tx(() => {
+      for (const m of steps) m.up(this);
+      this.setMeta("db_version", String(latest));
+      this.setMeta("db_version_by", SAPWOOD_VERSION);
+    });
+    return { from, to: latest, steps: steps.map((m) => m.what), ...(backup !== undefined && { backup }) };
   }
 
   all<T = Row>(query: string, ...params: Param[]): T[] {

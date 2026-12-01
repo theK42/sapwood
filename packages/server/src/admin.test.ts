@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runAdmin } from "./admin.ts";
+import { Db, DB_VERSION } from "./db.ts";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 
 const dirs: string[] = [];
@@ -26,6 +27,17 @@ function setup() {
 }
 
 describe("sapwood-server", () => {
+  it("refuses a database a newer Sapwood moved forward", () => {
+    const { dir, run } = setup();
+    expect(run("init", "--admin", "ada", "--schema", "schema.yaml", "--from", "project.yaml").r).toBe(0);
+    const db = new Db(join(dir, "sapwood.sqlite"));
+    db.setMeta("db_version", String(DB_VERSION + 1));
+    db.close();
+    const r = run("user", "add", "bob", "--role", "editor");
+    expect(r.r).toBe(1);
+    expect(r.err).toContain(`This database is at version ${DB_VERSION + 1}`);
+  });
+
   it("init, users, tokens and serve", async () => {
     const { dir, run } = setup();
     expect(run("init", "--admin", "Ada", "--schema", "schema.yaml", "--from", "project.yaml").out).toMatch(/^Started the project on main \(commit [0-9a-f]+\), with ada as Admin/);
