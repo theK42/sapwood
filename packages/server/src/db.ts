@@ -2,6 +2,7 @@
 // file holds the commit graph, tasks, users and tokens. Everything here is synchronous,
 // so the server's writes, lands among them, happen one at a time.
 
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { SAPWOOD_VERSION } from "@thek42/sapwood-core";
 
@@ -188,8 +189,10 @@ export class Db {
     let backup: string | undefined;
     if (from > 0 && path !== ":memory:" && path !== "") {
       // VACUUM INTO can't run in a transaction, and makes a consistent copy while others read.
+      // A copy left by an earlier try that failed is kept; this one takes the next name.
       backup = `${path}.v${from}.bak`;
-      this.sql.exec(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
+      for (let n = 2; existsSync(backup); n++) backup = `${path}.v${from}-${n}.bak`;
+      this.backupTo(backup);
     }
     this.tx(() => {
       for (const m of steps) m.up(this);
@@ -236,6 +239,15 @@ export class Db {
   afterCommit(fn: () => void): void {
     if (this.depth > 0) this.committed.push(fn);
     else fn();
+  }
+
+  /**
+   * Copy the database to a new file, as it is at one moment, while others go on reading and
+   * writing (VACUUM INTO). The file must not exist yet. Not inside a transaction.
+   */
+  backupTo(path: string): void {
+    if (existsSync(path)) throw new Error(`${path} exists already: back up to a new file`);
+    this.sql.exec(`VACUUM INTO '${path.replaceAll("'", "''")}'`);
   }
 
   meta(key: string): string | undefined {

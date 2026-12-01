@@ -1,11 +1,11 @@
 // The sapwood-server command: set up a server's database, add users, make tokens, serve.
 // These run on the server's machine, with direct access to the database file.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { docFromJson, Sapwood, SAPWOOD_VERSION } from "@thek42/sapwood-core";
+import { docFromJson, docsEqual, Sapwood, SAPWOOD_VERSION } from "@thek42/sapwood-core";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -44,6 +44,11 @@ const HELP = `Usage: sapwood-server <command> [options]
                          --web says otherwise. On a database with no project, and with
                          $SAPWOOD_INIT_ADMIN set (a GitHub login), it starts one first:
                          empty, or the KRBSG sample with $SAPWOOD_INIT_PROJECT=krbsg
+  backup <file> [--verify]
+                         Copy the database to a new file, safely while the server runs;
+                         --verify then opens the copy and checks it against the database.
+                         To restore: stop the server, delete the database's -wal and -shm
+                         files, put the copy in its place, and start it again
 
 Every command takes --db <file> (default: $SAPWOOD_DB, else ./sapwood.sqlite).
 sapwood-server --version gives Sapwood's version.
@@ -55,9 +60,39 @@ GitHub sign-in needs a GitHub OAuth app, with its device flow enabled. serve rea
   $SAPWOOD_GITHUB_CLIENT_ID      the app's client ID: enough for sapwood login
   $SAPWOOD_GITHUB_CLIENT_SECRET  its secret, for signing in on the web
   $SAPWOOD_PUBLIC_URL (or --url) where browsers reach the server; the app's callback
-                                 URL is this plus /auth/github/callback`;
+                                 URL is this plus /auth/github/callback
+
+serve also reads $SAPWOOD_BACKUP: set it (to anything; the Docker image sets it to litestream
+when it replicates) to say backups are in hand, and serve stops reminding you at start.`;
+
+/** Where backups are explained, for people who installed the package and have no docs folder. */
+const BACKUPS_DOC = "https://github.com/theK42/sapwood/blob/main/docs/HOSTING.md#backups";
 
 class Usage extends Error {}
+
+/**
+ * Check a backup against the database it was copied from: SQLite's integrity check on the copy,
+ * then every branch's head in the copy read in full and compared with the same commit read from
+ * the database. Commits never change, so this holds while the server goes on landing.
+ */
+function verifyBackup(live: Db, path: string): string {
+  const copy = new Db(path);
+  try {
+    const check = copy.all<{ integrity_check: string }>("PRAGMA integrity_check").map((r) => r.integrity_check);
+    if (check.join() !== "ok") throw new Error(`The copy failed SQLite's integrity check: ${check.slice(0, 5).join("; ")}`);
+    const mine = new Repo(copy);
+    const theirs = new Repo(live);
+    const branches = mine.branches(true);
+    for (const b of branches) {
+      if (!live.one("SELECT 1 FROM commits WHERE id = ?", b.head)) throw new Error(`The copy's ${b.name} is at commit ${b.head}, which the database doesn't have`);
+      if (!docsEqual(mine.stateAt(b.head), theirs.stateAt(b.head))) throw new Error(`The copy's ${b.name} at commit ${b.head} reads differently from the database's`);
+    }
+    const n = (table: string) => copy.one<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)!.n;
+    return `Checked the copy: it reads, and its ${branches.length === 1 ? "branch matches" : `${branches.length} branches match`} the database (${n("commits")} commits, ${n("tasks")} tasks, ${n("users")} users).`;
+  } finally {
+    copy.close();
+  }
+}
 
 /** The KRBSG sample's schema and sheets (packages/core/fixtures/krbsg), for a demo server's first start. */
 function sample(files: AdminFiles | undefined): [string, string] {
@@ -137,6 +172,22 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
         const u = auth.addUser(p.values.admin as string, "admin", "sapwood-server");
         const c = repo.init(s.doc, u.login);
         io.out(`Started the project on main (commit ${c.id}), with ${u.login} as Admin. Next: sapwood-server token ${u.login} --name <name>`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+
+    case "backup": {
+      const p = parse(rest, { verify: { type: "boolean" } });
+      const [file, extra] = p.positionals;
+      if (file === undefined || extra !== undefined) throw new Usage("Expected backup <file>");
+      const target = resolve(io.cwd, file);
+      const db = open(p.values);
+      try {
+        db.backupTo(target);
+        io.out(`Backed up the database to ${target} (${(statSync(target).size / 1e6).toFixed(1)} MB).`);
+        if (p.values.verify) io.out(verifyBackup(db, target));
       } finally {
         db.close();
       }
@@ -256,6 +307,8 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
           : `GitHub sign-in is on: sapwood login${options.github!.clientSecret ? ", and the web" : " (the web needs $SAPWOOD_GITHUB_CLIENT_SECRET too)"}.`,
       );
       if (clientId && auth.signupRole) io.out(`Sign-up is open: anyone signing in with GitHub becomes a ${auth.signupRole}.`);
+      if (io.env.SAPWOOD_BACKUP) io.out(`Backups: ${io.env.SAPWOOD_BACKUP}.`);
+      else io.out(`No backups are set up: sapwood-server backup makes one, or the Docker image can replicate with Litestream (${BACKUPS_DOC}). Set $SAPWOOD_BACKUP once they're in hand.`);
       return {
         close() {
           events.stop();

@@ -56,7 +56,7 @@ sapwood task                           # its changes, conflicts and validation
 sapwood task land -m "Faster Blaster"
 ```
 
-The database is one SQLite file, `sapwood.sqlite` (or `--db`, or `$SAPWOOD_DB`). Edits go into tasks and land onto branches; [DESIGN §9.4](docs/DESIGN.md) lists the HTTP API.
+The database is one SQLite file, `sapwood.sqlite` (or `--db`, or `$SAPWOOD_DB`). Edits go into tasks and land onto branches; [DESIGN §9.4](docs/DESIGN.md) lists the HTTP API. `sapwood-server backup <file> --verify` copies it safely while the server runs; [Hosting](docs/HOSTING.md#backups) has restoring, and continuous backups with Litestream in the Docker image.
 
 `serve` also serves the web app, at the server's own address. Sign in there with GitHub, or with a Sapwood token on a server without GitHub sign-in. It has the home page (the packs and sheets with their validation, recent commits, other people's tasks), your task with undo, redo and Land, and the spreadsheet: typing, formulas, validation on the cells, formatting, copy and paste (with Sheets and Excel too), fill, and inserting, deleting and moving rows and columns. Beyond the sheet: forms for entities (one or several at once) with ref pickers, type views, search, wizards, moving entities between packs, the history of a branch, a task, an entity or a cell, a Schema page with a rule editor, and an Admin page for people and tokens.
 

@@ -104,6 +104,11 @@ describe("database versions", () => {
     expect(columns(db, "later")).toEqual([]);
     db.close();
     expect(existsSync(`${path}.v${DB_VERSION}.bak`)).toBe(true);
+
+    // Trying again keeps the first copy and makes another.
+    const later = new Db(path, next());
+    expect(later.migrated?.backup).toBe(`${path}.v${DB_VERSION}-2.bak`);
+    later.close();
   });
 
   it("migrations are numbered one after another", () => {

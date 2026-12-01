@@ -52,7 +52,7 @@ describe("sapwood-server", () => {
     const port = 20000 + Math.floor(Math.random() * 20000);
     const s = run("serve", "--port", String(port), "--web", "web");
     expect(s.out).toBe(
-      `Serving the Sapwood API on http://127.0.0.1:${port}/api\nThe web app is on http://127.0.0.1:${port}/\nGitHub sign-in is off ($SAPWOOD_GITHUB_CLIENT_ID isn't set): people need tokens from sapwood-server token.`,
+      `Serving the Sapwood API on http://127.0.0.1:${port}/api\nThe web app is on http://127.0.0.1:${port}/\nGitHub sign-in is off ($SAPWOOD_GITHUB_CLIENT_ID isn't set): people need tokens from sapwood-server token.\nNo backups are set up: sapwood-server backup makes one, or the Docker image can replicate with Litestream (https://github.com/theK42/sapwood/blob/main/docs/HOSTING.md#backups). Set $SAPWOOD_BACKUP once they're in hand.`,
     );
     const server = s.r as { close(): void };
     try {
@@ -60,6 +60,33 @@ describe("sapwood-server", () => {
       expect(res.status).toBe(200);
       expect(((await res.json()) as { damage: number }).damage).toBe(10);
       expect(await (await fetch(`http://127.0.0.1:${port}/branches/main`)).text()).toContain("<title>Sapwood");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("backup copies the database, checks the copy, and the copy serves", async () => {
+    const { dir, run, runWith } = setup();
+    run("init", "--admin", "ada", "--schema", "schema.yaml", "--from", "project.yaml");
+    const token = run("token", "ada", "--name", "laptop").out;
+    const b = run("backup", "copy.sqlite", "--verify");
+    expect(b.r).toBe(0);
+    const [backedUp, checked] = b.out.split("\n");
+    expect(backedUp).toMatch(/^Backed up the database to .*copy\.sqlite \(\d+\.\d MB\)\.$/);
+    expect(backedUp).toContain(join(dir, "copy.sqlite"));
+    expect(checked).toBe("Checked the copy: it reads, and its branch matches the database (1 commits, 0 tasks, 1 users).");
+    expect(run("backup", "copy.sqlite")).toMatchObject({ r: 1, err: expect.stringContaining("exists already: back up to a new file") });
+    expect(run("backup").r).toBe(2);
+
+    // Restored: the copy, served in the database's place, has the project and the token.
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const s = runWith({ SAPWOOD_BACKUP: "cron, nightly" }, "serve", "--port", String(port), "--db", "copy.sqlite");
+    expect(s.out).toContain("Backups: cron, nightly.");
+    expect(s.out).not.toContain("No backups are set up");
+    const server = s.r as { close(): void };
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/branches/main/entities/w1`, { headers: { authorization: `Bearer ${token}` } });
+      expect(res.status).toBe(200);
     } finally {
       server.close();
     }

@@ -31,6 +31,9 @@ The image runs `sapwood-server serve` and is configured by environment variables
 | `SAPWOOD_SIGNUP_ROLE` | Open sign-up: `viewer`, `editor` or `developer`. Anyone signing in with GitHub becomes a user with that role. Unset, people not yet added are refused, and their request for access waits on the Admin page. |
 | `SAPWOOD_INIT_ADMIN` | First start only: the GitHub login of the first Admin. |
 | `SAPWOOD_INIT_PROJECT` | First start only: `krbsg` for the sample project, or `empty` (the default). |
+| `SAPWOOD_LITESTREAM_URL` | Optional: where Litestream replicates the database, such as `s3://<bucket>/sapwood?endpoint=fly.storage.tigris.dev&region=auto`. Unset, there's no replication. See [Backups](#backups). |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The storage's credentials, for Litestream. Secrets. |
+| `SAPWOOD_BACKUP` | Set to anything to say backups are in hand, and the server stops reminding you at start. The image sets it when Litestream runs. |
 
 On its first start, with no project in the database and `SAPWOOD_INIT_ADMIN` set, the server
 starts the project itself. After that the two `INIT` variables do nothing, so they can stay.
@@ -113,14 +116,77 @@ fly deploy
 A deploy restarts the server: a few seconds where it isn't there. The project, on the
 volume, stays.
 
+## Backups
+
+Everything (the project and its history, tasks, users and tokens) is one SQLite file, so a
+copy of it is a whole backup. There are two ways to have one, and neither is on by default:
+`serve` says so at start until `SAPWOOD_BACKUP` is set.
+
+### A copy, now: `sapwood-server backup`
+
+```powershell
+sapwood-server backup backups/sapwood-2026-12-01.sqlite --verify
+```
+
+It's safe while the server runs: the copy is the database at one moment, even with lands
+going on. `--verify` opens the copy, runs SQLite's integrity check, and reads every
+branch's head in it against the database's. Run it from cron (or Task Scheduler) for a
+backup every night, then set `SAPWOOD_BACKUP` (to `nightly`, say). In the image:
+`docker exec <container> node packages/server/src/main.ts backup /data/<file> --verify`, or
+on Fly, `fly ssh console`, then the same command, and `fly ssh sftp get /data/<file>` to bring
+it home. A copy on the same volume doesn't survive losing the volume, so take copies off it.
+
+To restore a copy: stop the server, delete `sapwood.sqlite-wal` and `sapwood.sqlite-shm` next
+to the database if they're there, put the copy in the database's place, and start the server.
+
+### Continuously, off the machine: Litestream (the Docker image)
+
+The image comes with [Litestream](https://litestream.io), which streams each change of the
+database to S3-compatible storage (Tigris, Cloudflare R2, Backblaze B2, Amazon S3), about a
+second behind. With `SAPWOOD_LITESTREAM_URL` set, the image runs the server under Litestream,
+and when the volume has no database (a new machine, or a lost volume), it restores the latest
+from the replica before the server starts. Without it, the server runs on its own, as before.
+
+On Fly, with Tigris (Fly's storage):
+
+```powershell
+fly storage create
+```
+
+It makes a bucket and sets its credentials as the app's secrets (`AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, and others Litestream doesn't need). Then, in `fly.toml`'s `[env]`,
+with the bucket's name:
+
+```toml
+SAPWOOD_LITESTREAM_URL = 's3://<bucket>/sapwood?endpoint=fly.storage.tigris.dev&region=auto'
+```
+
+and `fly deploy`. The log then says `Backups: replicated by Litestream to …`. Give the
+endpoint in the URL, as here: Litestream's guide for Tigris says not to rely on
+`AWS_ENDPOINT_URL_S3`, which `fly storage create` sets. Elsewhere, set the same three things
+(the URL with your storage's endpoint, and the two credentials) on the container.
+
+To restore the latest, give the server an empty volume: it restores before it starts. To go
+back to an earlier moment, restore to a file and put it in place as above:
+`litestream restore -timestamp 2026-12-01T09:00:00Z -o /data/earlier.sqlite "$SAPWOOD_LITESTREAM_URL"`
+(in `fly ssh console`). Litestream keeps its own notes beside the database
+(`.sapwood.sqlite-litestream`): when replacing the database by hand, delete those too. Only
+one server may replicate into one place.
+
+### Copies made when Sapwood upgrades the database
+
+When a new Sapwood moves the database to a new version, it first copies it beside itself
+(`sapwood.sqlite.v1.bak`, say) and says so. Once the server runs well on the new version,
+the copy can be deleted.
+
 ## What it costs, and what it does when idle
 
 `fly.toml` asks for a shared CPU with 512 MB and a 1 GB volume. With `auto_stop_machines`,
 the server stops when nobody's used it for a while and starts on the next visit, in a few
 seconds, so a demo costs little; Fly's free allowance ($5 of usage a month) covers it.
 
-There are no backups in this setup: the project lives on one volume. Fly takes daily
-snapshots of volumes (`fly volumes snapshots list`), which is enough for a demo.
+The project lives on one volume. Fly takes daily snapshots of volumes
+(`fly volumes snapshots list`), which is enough for a demo; for more, see [Backups](#backups).
 
 ## Running it elsewhere
 

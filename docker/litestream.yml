@@ -1,0 +1,8 @@
+# Litestream's settings in the Docker image (docs/HOSTING.md, Backups), used only when
+# $SAPWOOD_LITESTREAM_URL is set. The database is replicated there continuously; credentials
+# come from the environment ($AWS_ACCESS_KEY_ID and $AWS_SECRET_ACCESS_KEY, or LITESTREAM_*).
+# To use settings of your own, mount a file and point $LITESTREAM_CONFIG at it.
+dbs:
+  - path: ${SAPWOOD_DB}
+    replica:
+      url: ${SAPWOOD_LITESTREAM_URL}

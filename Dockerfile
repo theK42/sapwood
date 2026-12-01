@@ -2,6 +2,8 @@
 #
 # Node runs the TypeScript source as it is (type stripping), so there's no compile step: only
 # the web app is built. The project lives in one SQLite file, at $SAPWOOD_DB, on a volume.
+# Litestream comes along, for continuous backups when $SAPWOOD_LITESTREAM_URL is set
+# (docker/entrypoint.sh); without it, the server runs on its own.
 
 FROM node:26-slim AS build
 WORKDIR /app
@@ -10,13 +12,31 @@ RUN npm ci --no-audit --no-fund \
  && npm run build:web \
  && npm prune --omit=dev --no-audit --no-fund
 
+# Litestream's release for this platform, checked against the release's own checksums.
+FROM debian:bookworm-slim AS litestream
+ARG TARGETARCH
+ARG LITESTREAM_VERSION=0.5.18
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && case "$TARGETARCH" in \
+      amd64) arch=x86_64; sum=d3687b9fd0f2e9426bbd3da828429ff3f1dfc5c9b74d54fdf028e4ee510e7dea ;; \
+      arm64) arch=arm64; sum=922a09e6a7ac67f2095571894dc6382e94e1dd4cdd9674883ddf1a8e74ab982d ;; \
+      *) echo "No Litestream build for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/litestream.tar.gz "https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}/litestream-${LITESTREAM_VERSION}-linux-${arch}.tar.gz" \
+ && echo "$sum  /tmp/litestream.tar.gz" | sha256sum -c - \
+ && mkdir /tmp/litestream \
+ && tar -xzf /tmp/litestream.tar.gz -C /tmp/litestream \
+ && install -m 0755 "$(find /tmp/litestream -type f -name litestream)" /usr/local/bin/litestream
+
 FROM node:26-slim
 WORKDIR /app
 COPY --from=build /app /app
+COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 ENV NODE_ENV=production \
     PORT=8080 \
     SAPWOOD_HOST=0.0.0.0 \
     SAPWOOD_DB=/data/sapwood.sqlite
 VOLUME /data
 EXPOSE 8080
-CMD ["node", "packages/server/src/main.ts", "serve"]
+ENTRYPOINT ["sh", "/app/docker/entrypoint.sh"]

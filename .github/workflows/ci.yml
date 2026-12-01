@@ -1,8 +1,8 @@
-# Checks every push and pull request: types, tests, and the npm package installed from its
-# tarball (packages/sapwood/check.ts). On main, once those pass, builds the server's Docker
-# image and publishes it to GitHub's container registry as ghcr.io/thek42/sapwood: `latest`
-# and the commit's SHA (docs/HOSTING.md). Run by hand from the Actions tab to publish the
-# image again.
+# Checks every push and pull request: types, tests, the npm package installed from its
+# tarball (packages/sapwood/check.ts), and the Docker image run with and without Litestream
+# (docker/check.sh). On main, once those pass, publishes the image to GitHub's container
+# registry as ghcr.io/thek42/sapwood: `latest` and the commit's SHA (docs/HOSTING.md). Run
+# by hand from the Actions tab to publish the image again.
 name: CI
 
 on:
@@ -29,7 +29,6 @@ jobs:
 
   image:
     needs: check
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,12 +36,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      # Built for this runner and tried (docker/check.sh) on every push and pull request.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: sapwood-check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - run: sh docker/check.sh
+        env:
+          IMAGE: sapwood-check
+      # Published from main only, once it works.
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
