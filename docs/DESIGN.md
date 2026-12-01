@@ -184,7 +184,7 @@ types:
 - Trait fields behave exactly like the type's own fields: they appear in layouts, forms, JSON and export, flattened into the entity. In export there is no nesting.
 - `ref<Visual>` accepts any entity whose type includes `Visual`.
 - Editing a trait (adding a field, changing a constraint) changes every type that includes it, in one schema op.
-- Rules can target a trait (`trait: Visual`) and then run for every entity that has it.
+- Rules can target a trait (`type: Visual`, as for a type) and then run for every entity that has it.
 - Field names must not collide between a type and its traits; that is a schema error.
 - **Traits can include other traits.** **Decided.** For example, `Collidable` includes `Visual`, so a type with `Collidable` has both sets of fields, and `ref<Visual>` accepts it.
   - Including the same trait by two paths (diamonds) is fine: its fields appear once.

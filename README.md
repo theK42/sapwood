@@ -2,8 +2,9 @@
 
 Version-controlled, validated game data, edited as a spreadsheet, a form, or JSON.
 
-Status: usable, not yet 1.0. The core, the CLI, the server (tasks, branches, history, GitHub sign-in), the MCP server and the web app all work, and a full round trip of a real game's data has been done by hand in both the CLI and the browser. Expect rough edges and changes to the file and database formats; the [roadmap](docs/ROADMAP.md) says what's done and what's next.
+Status: usable, not yet 1.0. The core, the CLI, the server (tasks, branches, history, GitHub sign-in), the MCP server and the web app all work, and a full round trip of a real game's data has been done by hand in both the CLI and the browser. Expect rough edges. Project files and databases carry a version, and a newer Sapwood upgrades them as it opens them (copying a database first); the [roadmap](docs/ROADMAP.md) says what's done and what's next.
 
+- [Guide](docs/guide/README.md): getting started, the schema, sheets and formulas, tasks and branches, and the export
 - [Design](docs/DESIGN.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Hosting](docs/HOSTING.md): a server on Fly.io, or anywhere with Docker
