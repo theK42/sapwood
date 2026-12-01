@@ -8,24 +8,34 @@ Status: usable, not yet 1.0. The core, the CLI, the server (tasks, branches, his
 - [Roadmap](docs/ROADMAP.md)
 - [Hosting](docs/HOSTING.md): a server on Fly.io, or anywhere with Docker
 
+## Installing
+
+Sapwood needs Node.js 24 or newer. One package has all three commands, `sapwood`, `sapwood-server` and `sapwood-mcp`, with the web app built in:
+
+```bash
+npm install -g @thek42/sapwood
+```
+
+On Windows, if PowerShell says running scripts is disabled, type `sapwood.cmd` (or `sapwood-server.cmd`) instead of `sapwood`: it is the same command, and needs no change to the policy. To run a command without installing, use `npx @thek42/sapwood <command>` for `sapwood`, or `npx -p @thek42/sapwood sapwood-server <command>` for the others.
+
 ## The command line
 
 ```bash
-npx sapwood init --schema schema.yaml
-npx sapwood create Weapon Blaster cooldown=0.5 projectiles=BlasterBolt
-npx sapwood query Weapon --where "cooldown<1"
-npx sapwood validate
-npx sapwood export --out build/data
+sapwood init --schema schema.yaml
+sapwood create Weapon Blaster cooldown=0.5 projectiles=BlasterBolt
+sapwood query Weapon --where "cooldown<1"
+sapwood validate
+sapwood export --out build/data
 ```
 
-`npx sapwood help` lists the commands. Without a server, `sapwood init` keeps the project in a local `sapwood.json`. On Windows, if PowerShell says running scripts is disabled, type `npx.cmd` instead of `npx`: it is the same command, and needs no change to the policy.
+`sapwood help` lists the commands. Without a server, `sapwood init` keeps the project in a local `sapwood.json`.
 
 ## The server
 
 ```bash
-npx sapwood-server init --admin <your GitHub login> --schema schema.yaml --from project.yaml
-npx sapwood-server user add <a teammate's GitHub login> --role editor
-npx sapwood-server serve
+sapwood-server init --admin <your GitHub login> --schema schema.yaml --from project.yaml
+sapwood-server user add <a teammate's GitHub login> --role editor
+sapwood-server serve
 ```
 
 People sign in with GitHub. For that, [register a GitHub OAuth app](https://github.com/settings/applications/new) with **Enable Device Flow** ticked and the callback URL `<server url>/auth/github/callback`, then serve with its details in the environment:
@@ -34,31 +44,31 @@ People sign in with GitHub. For that, [register a GitHub OAuth app](https://gith
 export SAPWOOD_GITHUB_CLIENT_ID=Iv1.…          # enough for sapwood login
 export SAPWOOD_GITHUB_CLIENT_SECRET=…          # for signing in on the web
 export SAPWOOD_PUBLIC_URL=https://sapwood.example.com
-npx sapwood-server serve
+sapwood-server serve
 ```
 
-Without an OAuth app, `npx sapwood-server token <login> --name laptop` makes a token instead. Then, from anywhere:
+Without an OAuth app, `sapwood-server token <login> --name laptop` makes a token instead. Then, from anywhere:
 
 ```bash
-npx sapwood login --server 127.0.0.1:8417  # shows a code to enter at github.com
-npx sapwood set Blaster cooldown=0.25      # goes into your current task
-npx sapwood task                           # its changes, conflicts and validation
-npx sapwood task land -m "Faster Blaster"
+sapwood login --server 127.0.0.1:8417  # shows a code to enter at github.com
+sapwood set Blaster cooldown=0.25      # goes into your current task
+sapwood task                           # its changes, conflicts and validation
+sapwood task land -m "Faster Blaster"
 ```
 
 The database is one SQLite file, `sapwood.sqlite` (or `--db`, or `$SAPWOOD_DB`). Edits go into tasks and land onto branches; [DESIGN §9.4](docs/DESIGN.md) lists the HTTP API.
 
-`serve` also serves the web app, once it's built with `npm run build:web`, at the server's own address. Sign in there with GitHub, or with a Sapwood token on a server without GitHub sign-in. It has the home page (the packs and sheets with their validation, recent commits, other people's tasks), your task with undo, redo and Land, and the spreadsheet: typing, formulas, validation on the cells, formatting, copy and paste (with Sheets and Excel too), fill, and inserting, deleting and moving rows and columns. Beyond the sheet: forms for entities (one or several at once) with ref pickers, type views, search, wizards, moving entities between packs, the history of a branch, a task, an entity or a cell, a Schema page with a rule editor, and an Admin page for people and tokens.
+`serve` also serves the web app, at the server's own address. Sign in there with GitHub, or with a Sapwood token on a server without GitHub sign-in. It has the home page (the packs and sheets with their validation, recent commits, other people's tasks), your task with undo, redo and Land, and the spreadsheet: typing, formulas, validation on the cells, formatting, copy and paste (with Sheets and Excel too), fill, and inserting, deleting and moving rows and columns. Beyond the sheet: forms for entities (one or several at once) with ref pickers, type views, search, wizards, moving entities between packs, the history of a branch, a task, an entity or a cell, a Schema page with a rule editor, and an Admin page for people and tokens.
 
 ## With an LLM
 
 `sapwood-mcp` is an MCP server: an AI tool starts it, and it works where `sapwood` would, with your login. For Claude Code:
 
 ```bash
-claude mcp add sapwood -- npx sapwood-mcp
+claude mcp add sapwood -- sapwood-mcp
 ```
 
-(On Windows: `claude mcp add sapwood -- cmd /c npx sapwood-mcp`.) The LLM can read, query, validate and edit. On a server its edits go into your current task, next to yours; it can't land, so check its work with `sapwood task` and land it yourself.
+(On Windows: `claude mcp add sapwood -- cmd /c sapwood-mcp`.) The LLM can read, query, validate and edit. On a server its edits go into your current task, next to yours; it can't land, so check its work with `sapwood task` and land it yourself.
 
 A Sapwood server also hosts the MCP server itself, at `<server url>/mcp`, so people on a server need nothing installed. Each person connects their own Claude, which signs in as them:
 
@@ -77,6 +87,10 @@ npm install
 npm run typecheck
 npm test
 ```
+
+In a clone, the commands run from the TypeScript source as it is: `node packages/cli/src/main.ts`, `node packages/server/src/main.ts` and `node packages/mcp/src/main.ts`. The server serves the web app once it's built with `npm run build:web`.
+
+The npm package is `packages/sapwood`: `npm run build --workspace=packages/sapwood` bundles the commands and copies the web app in, and `node packages/sapwood/check.ts` packs it, installs the tarball into an empty folder and tries each command, as CI does. To publish, from `packages/sapwood`: `npm publish --access public` (it builds first).
 
 To work on the web app, run a server, then `npm run dev:web`: Vite serves the app on http://localhost:5173 and passes `/api` and `/auth` on to the server (`$SAPWOOD_SERVER`, default http://127.0.0.1:8417), so changes show at once.
 

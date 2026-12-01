@@ -1,0 +1,47 @@
+{
+  "name": "@thek42/sapwood",
+  "version": "0.9.0",
+  "license": "MIT",
+  "description": "Version-controlled, validated game data, edited as a spreadsheet, a form, or JSON. The sapwood, sapwood-server and sapwood-mcp commands, with the web app.",
+  "keywords": ["game data", "spreadsheet", "version control", "mcp"],
+  "homepage": "https://github.com/theK42/sapwood#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/theK42/sapwood.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "sapwood": "./dist/sapwood.js",
+    "sapwood-server": "./dist/sapwood-server.js",
+    "sapwood-mcp": "./dist/sapwood-mcp.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node build.ts",
+    "check": "node check.ts",
+    "prepack": "node build.ts"
+  },
+  "dependencies": {
+    "@formulajs/formulajs": "^4.6.1",
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "hono": "^4.13.19",
+    "jstat": "^1.9.6",
+    "ws": "^8.23.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@thek42/sapwood-cli": "0.0.0",
+    "@thek42/sapwood-core": "0.0.0",
+    "@thek42/sapwood-mcp": "0.0.0",
+    "@thek42/sapwood-server": "0.0.0",
+    "@thek42/sapwood-web": "*",
+    "rolldown": "~1.2.18"
+  }
+}

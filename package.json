@@ -11,7 +11,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "typecheck": "tsc -b && tsc -p packages/web",
+    "typecheck": "tsc -b && tsc -p packages/web && tsc -p packages/sapwood",
     "build:web": "npm run build --workspace=packages/web",
     "dev:web": "npm run dev --workspace=packages/web",
     "test": "vitest run",

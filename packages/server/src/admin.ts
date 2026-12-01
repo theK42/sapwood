@@ -18,6 +18,17 @@ export interface AdminIo {
   env: Record<string, string | undefined>;
   out(line: string): void;
   err(line: string): void;
+  /** Where the files the server ships with are, when it doesn't run from the monorepo's source (the npm package). */
+  files?: AdminFiles;
+}
+
+export interface AdminFiles {
+  /** The built web app's folder. */
+  web?: string;
+  /** The KRBSG sample's folder (schema.yaml and project.yaml). */
+  sample?: string;
+  /** Loads the MCP package's HTTP host. */
+  mcp?: () => Promise<{ serveMcp: McpHost }>;
 }
 
 const HELP = `Usage: sapwood-server <command> [options]
@@ -48,14 +59,14 @@ GitHub sign-in needs a GitHub OAuth app, with its device flow enabled. serve rea
 class Usage extends Error {}
 
 /** The KRBSG sample's schema and sheets (packages/core/fixtures/krbsg), for a demo server's first start. */
-function sample(): [string, string] {
-  const dir = fileURLToPath(new URL("../../core/fixtures/krbsg/", import.meta.url));
+function sample(files: AdminFiles | undefined): [string, string] {
+  const dir = files?.sample ?? fileURLToPath(new URL("../../core/fixtures/krbsg/", import.meta.url));
   return [readFileSync(join(dir, "schema.yaml"), "utf8"), readFileSync(join(dir, "project.yaml"), "utf8")];
 }
 
-/** packages/web/dist, when it's been built (npm run build:web), else null. */
-function builtWeb(): string | null {
-  const dir = fileURLToPath(new URL("../../web/dist", import.meta.url));
+/** The web app's folder (packages/web/dist, from the source), when it's been built (npm run build:web), else null. */
+function builtWeb(files: AdminFiles | undefined): string | null {
+  const dir = files?.web ?? fileURLToPath(new URL("../../web/dist", import.meta.url));
   return existsSync(join(dir, "index.html")) ? dir : null;
 }
 
@@ -180,17 +191,21 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
         if (io.env.SAPWOOD_GITHUB_CLIENT_SECRET) config.clientSecret = io.env.SAPWOOD_GITHUB_CLIENT_SECRET;
         options.github = new GitHub(config);
       }
-      const web = p.values.web !== undefined ? resolve(io.cwd, p.values.web as string) : builtWeb();
+      const web = p.values.web !== undefined ? resolve(io.cwd, p.values.web as string) : builtWeb(io.files);
       if (web !== null) {
         if (!existsSync(join(web, "index.html"))) throw new Usage(`No web app in ${web} (no index.html)`);
         options.web = web;
       }
       // MCP at /mcp, from the MCP package, loaded on the first request (it depends on this
-      // package, so it's found by name at run time rather than imported).
+      // package, so it's found by name at run time rather than imported, unless the caller
+      // brings it, as the npm package's bundle does).
       let mcp: { serveMcp: McpHost } | undefined;
-      options.mcp = async (req, token, ctx) => {
+      const loadMcp = io.files?.mcp ?? (async () => {
         const name = "@thek42/sapwood-mcp/http";
-        mcp ??= (await import(name)) as { serveMcp: McpHost };
+        return (await import(name)) as { serveMcp: McpHost };
+      });
+      options.mcp = async (req, token, ctx) => {
+        mcp ??= await loadMcp();
         return mcp.serveMcp(req, token, ctx);
       };
       const db = open(p.values);
@@ -202,7 +217,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
           db.close();
           throw new Usage(`$SAPWOOD_INIT_PROJECT is empty or krbsg (got ${kind})`);
         }
-        const s = kind === "krbsg" ? Sapwood.load(...sample()) : Sapwood.load("", { sheets: [] });
+        const s = kind === "krbsg" ? Sapwood.load(...sample(io.files)) : Sapwood.load("", { sheets: [] });
         const u = new Auth(db).addUser(io.env.SAPWOOD_INIT_ADMIN, "admin", "sapwood-server");
         const c = repo.init(s.doc, u.login);
         io.out(`Started the project on main (commit ${c.id}, ${kind === "krbsg" ? "the KRBSG sample" : "empty"}), with ${u.login} as Admin.`);
