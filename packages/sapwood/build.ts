@@ -6,7 +6,7 @@
 //   node build.ts --no-web   uses packages/web/dist as it is
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "rolldown";
@@ -24,6 +24,8 @@ if (!existsSync(join(web, "index.html"))) throw new Error(`No web app in ${web}:
 
 rmSync(dist, { recursive: true, force: true });
 
+const { version } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")) as { version: string };
+
 await build({
   input: {
     "sapwood": join(root, "packages/cli/src/main.ts"),
@@ -34,6 +36,8 @@ await build({
   // Our own packages are bundled; everything else (node: modules and the libraries in
   // package.json's dependencies) is imported at run time.
   external: (id) => !id.startsWith(".") && !isAbsolute(id) && !id.startsWith("@thek42/"),
+  // Core's SAPWOOD_VERSION, which the MCP server gives clients.
+  transform: { define: { __SAPWOOD_VERSION__: JSON.stringify(version) } },
   output: {
     dir: dist,
     format: "esm",

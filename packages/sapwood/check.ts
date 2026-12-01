@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const pkg = fileURLToPath(new URL(".", import.meta.url));
 const keep = process.argv.includes("--keep");
+const { version } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")) as { version: string };
+const serverInfo = `"serverInfo":{"name":"sapwood","version":"${version}"}`;
 const tmp = mkdtempSync(join(tmpdir(), "sapwood-check-"));
 const app = join(tmp, "app");
 const proj = join(app, "project");
@@ -90,11 +92,13 @@ try {
 
   step("sapwood-mcp, over stdio");
   const mcp = start("sapwood-mcp", ["--project", "sapwood.json"]);
+  const initialized = waitFor(mcp, "stdout", /"serverInfo":\{[^}]*\}/);
   const listed = waitFor(mcp, "stdout", /\{"result":\{"tools":\[.*"id":2\}/);
   const send = (m: object) => mcp.stdin!.write(JSON.stringify(m) + "\n");
   send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "0" } } });
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  check((await initialized) === serverInfo, `initialize gives version ${version}`);
   check((await listed).includes("\"query\""), "tools/list includes query");
   mcp.kill();
 
@@ -117,7 +121,7 @@ try {
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "0" } } }),
   });
-  check(init.ok && (await init.text()).includes("serverInfo"), "POST /mcp initializes");
+  check(init.ok && (await init.text()).includes(serverInfo), `POST /mcp initializes, with version ${version}`);
   server.kill();
 
   console.log("\nThe package works.");

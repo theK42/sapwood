@@ -1,4 +1,4 @@
-export const SAPWOOD_CORE_VERSION = "0.0.0";
+export { SAPWOOD_VERSION } from "./version.ts";
 
 // The project API: start here (DESIGN §9.4). The rest is the model under it, for the server.
 export * from "./api/sapwood.ts";

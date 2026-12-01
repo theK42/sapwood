@@ -6,13 +6,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod";
-import { ApiError, type Patch, type ValidationJson } from "@thek42/sapwood-core";
+import { ApiError, SAPWOOD_VERSION, type Patch, type ValidationJson } from "@thek42/sapwood-core";
 import { LocalBackend, type Backend, type Written } from "@thek42/sapwood-cli/backend";
 import { Client, configPath, enc, readConfig, RemoteBackend, serverUrl, ServerError, writeConfig, type Fetch, type TaskJson } from "@thek42/sapwood-cli/remote";
 import { findProject, loadProjectFile, PROJECT_FILE } from "@thek42/sapwood-cli/store";
 import { UsageError } from "@thek42/sapwood-cli/values";
 
-export const MCP_VERSION = "0.0.0";
+/** The version the MCP server gives clients: Sapwood's own. */
+export const MCP_VERSION = SAPWOOD_VERSION;
 
 export interface ConnectOptions {
   /** A project file, or a folder holding one. */

@@ -1,11 +1,11 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SAPWOOD_CORE_VERSION } from "./index.ts";
+import { SAPWOOD_VERSION } from "./index.ts";
 
 describe("core", () => {
-  it("exports a version", () => {
-    expect(SAPWOOD_CORE_VERSION).toBe("0.0.0");
+  it("is version dev when run from the source", () => {
+    expect(SAPWOOD_VERSION).toBe("dev");
   });
 
   // Core runs in the browser and on the server (DESIGN §4.2). Node types are on for the
