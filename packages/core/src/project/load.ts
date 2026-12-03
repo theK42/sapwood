@@ -4,6 +4,7 @@
 import { parse as parseYaml } from "yaml";
 import type { SheetId, SheetKind } from "../formula/model.ts";
 import { cellKey, cloneDoc, primeResolved, type Doc } from "../ops/doc.ts";
+import { CellStore } from "../ops/cellstore.ts";
 import { formatNumber } from "../formula/values.ts";
 import { resolveSchema } from "../schema/resolve.ts";
 import { parseSchema, type SchemaIssue } from "../schema/yaml.ts";
@@ -77,6 +78,9 @@ export function docFromRowLines(schemaYaml: string, lines: Iterable<string>): { 
   schema.issues.unshift(...parsed.issues);
   const p = new Project(schema);
   const formulas: [SheetId, string, string, string][] = [];
+  // Each sheet's cells, kept apart until every sheet is made: in the document, the project's
+  // engine would read them (it reads the document's cells) each time another sheet is added.
+  const stores = new Map<SheetId, CellStore>();
   let header = false;
   let sheet: { id: SheetId; rows: unknown[][] } | null = null;
   const flush = () => {
@@ -91,7 +95,8 @@ export function docFromRowLines(schemaYaml: string, lines: Iterable<string>): { 
     if (width > s.cols.length) p.insert(id, "col", s.cols.length + 1, width - s.cols.length);
     const rowIds = s.rows.order();
     const colIds = s.cols.order();
-    const cells = p.doc.sheets.get(id)!.cells;
+    const cells = new CellStore();
+    stores.set(id, cells);
     rows.forEach((r, i) =>
       r.forEach((v, j) => {
         const input = toInput(v);
@@ -135,6 +140,7 @@ export function docFromRowLines(schemaYaml: string, lines: Iterable<string>): { 
   }
   flush();
   if (!header) throw new Error("Not a project in rows: it's empty");
+  for (const [id, cells] of stores) p.doc.sheets.get(id)!.cells = cells;
   for (const [id, row, col, input] of formulas) p.doc.sheets.get(id)!.cells.set(cellKey(row, col), p.parseInput(id, input));
   primeResolved(schema); // so a project built from the document keeps the parse issues too
   return { doc: cloneDoc(p.doc), schemaIssues: schema.issues };

@@ -8,6 +8,7 @@
 import { sameContent, type Content } from "../formula/content.ts";
 import { anchorIndex, insertAfter, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
+import { CellStore } from "./cellstore.ts";
 import { axisOf, cellKey, OpError, hasId, isLive, own, placeInMap, sheetContents, siblingBefore, splitCellKey, type Axis, type Doc, type Format, type RowFlag, type SheetContents, type SheetDoc } from "./doc.ts";
 import type { Id } from "../schema/model.ts";
 import { renameEnumMemberOps, renameFieldOps, renameIdWrites, renameTypeOps } from "./rename.ts";
@@ -247,7 +248,7 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
       doc.sheets.set(op.sheet, {
         id: op.sheet, name: op.name, pack: op.pack, kind: op.sheetKind,
         rows: { order: c ? [...c.rows.order] : [], dead: new Set(c?.rows.dead) }, cols: { order: c ? [...c.cols.order] : [], dead: new Set(c?.cols.dead) },
-        cells: new Map(c?.cells), formats: new Map(c?.formats.map(([k, f]) => [k, { ...f }])), layouts: new Map(c?.layouts), rowFlags: new Map(c?.rowFlags.map(([r, f]) => [r, new Set(f)])),
+        cells: new CellStore(c?.cells), formats: new Map(c?.formats.map(([k, f]) => [k, { ...f }])), layouts: new Map(c?.layouts), rowFlags: new Map(c?.rowFlags.map(([r, f]) => [r, new Set(f)])),
       });
       if (op.after !== undefined) placeInMap(doc.sheets, op.sheet, op.after, () => true);
       return [{ kind: "removeSheet", sheet: op.sheet }];

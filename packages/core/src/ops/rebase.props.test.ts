@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { contentKey, stableJson, type Content } from "../formula/content.ts";
 import { parseSchema } from "../schema/yaml.ts";
 import { axisOf, canonDoc, cellKey, cloneDoc, emptyDoc, isLive, liveIds, splitCellKey, type Axis, type Doc, type Format } from "./doc.ts";
+import { CellStore } from "./cellstore.ts";
 import { applyOps, type Op } from "./ops.ts";
 import { applyOp } from "./ops.ts";
 import { conflictId, rebase, type Conflict, type Side } from "./rebase.ts";
@@ -40,7 +41,7 @@ function genDoc(g: Gen): Doc {
   for (const sh of ["S", "T"]) {
     const rows = Array.from({ length: 2 + int(g, 3) }, (_, i) => `${sh}r${i}`);
     const cols = [...sys(sh), `${sh}c1`, `${sh}c2`, `${sh}c3`];
-    const cells = new Map<string, Content>();
+    const cells = new CellStore();
     for (const r of rows)
       for (const [i, c] of cols.entries()) {
         const v = i === 0 ? pick(g, [null, lit("Weapon")]) : i === 1 ? pick(g, [null, ...IDS.map(lit)]) : pick(g, CONTENT);

@@ -19,6 +19,7 @@ import type { Content } from "../formula/content.ts";
 import type { RowId, SheetId, SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
 import { emptySchema, type Schema } from "../schema/model.ts";
+import { CellStore } from "./cellstore.ts";
 import { type AxisDoc, type Doc, DOC_VERSION, docFromJson, type Format, type PackDoc, type RowFlag, type SheetDoc, splitCellKey, upgradeDocJson } from "./doc.ts";
 
 /** About how many rows a piece holds. */
@@ -75,13 +76,14 @@ function cut(order: readonly string[]): string[][] {
 /** A map keyed by `row|col`, grouped by row, each row's entries in column order. */
 function byRow<V>(m: Map<string, V>, colIndex: Map<string, number>): Map<string, [string, V][]> {
   const out = new Map<string, [string, V][]>();
-  for (const [k, v] of m) {
-    if (v === null) continue;
-    const [row, col] = splitCellKey(k);
+  const add = (row: string, col: string, v: V) => {
+    if (v === null) return;
     let r = out.get(row);
     if (!r) out.set(row, (r = []));
     r.push([col, v]);
-  }
+  };
+  if (m instanceof CellStore) m.forEachCell((row, col, v) => add(row, col, v as V)); // no key strings made and split
+  else for (const [k, v] of m) add(...splitCellKey(k), v);
   const at = (c: string) => colIndex.get(c) ?? Infinity;
   for (const r of out.values()) r.sort(([x], [y]) => at(x) - at(y) || (x < y ? -1 : x > y ? 1 : 0));
   return out;
@@ -170,7 +172,7 @@ export function docFromLines(lines: Iterable<string>): Doc {
         id: s.id, name: s.name, pack: s.pack, kind: s.kind,
         rows: { order: [], dead: new Set() },
         cols: { order: [...s.cols.order], dead: new Set(s.cols.dead) },
-        cells: new Map(), formats: new Map(), layouts: new Map(s.layouts), rowFlags: new Map(),
+        cells: new CellStore(), formats: new Map(), layouts: new Map(s.layouts), rowFlags: new Map(),
       };
       doc.sheets.set(s.id, sheet);
     } else if ("piece" in j) {

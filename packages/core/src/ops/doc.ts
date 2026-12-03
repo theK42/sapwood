@@ -11,6 +11,7 @@ import type { ColId, PackId, RowId, SheetId, SheetKind } from "../formula/model.
 import { emptySchema, type Schema } from "../schema/model.ts";
 import { resolveSchema, type ResolvedSchema } from "../schema/resolve.ts";
 import type { Layout } from "../project/layout.ts";
+import { CellStore } from "./cellstore.ts";
 import { forkMap } from "./cowmap.ts";
 
 export type Axis = "row" | "col";
@@ -38,8 +39,8 @@ export interface SheetDoc {
   kind: SheetKind;
   rows: AxisDoc;
   cols: AxisDoc;
-  /** `${row}|${col}` -> content. Absent means empty. */
-  cells: Map<string, Content>;
+  /** `${row}|${col}` -> content. Absent means empty. Kept compactly, by column (cellstore.ts). */
+  cells: CellStore;
   formats: Map<string, Format>;
   /** Custom layouts by type name. Types without one use the default (§6.3). */
   layouts: Map<string, Layout>;
@@ -101,7 +102,7 @@ export function own(s: SheetDoc): SheetDoc {
   s.rows = { order: [...s.rows.order], dead: new Set(s.rows.dead) };
   s.cols = { order: [...s.cols.order], dead: new Set(s.cols.dead) };
   // Cells and formats can be large: copy-on-write maps, which copy only their recent changes.
-  s.cells = forkMap(s.cells);
+  s.cells = s.cells.fork();
   s.formats = forkMap(s.formats);
   s.layouts = new Map(s.layouts);
   s.rowFlags = new Map([...s.rowFlags].map(([r, f]) => [r, new Set(f)]));
@@ -374,7 +375,7 @@ export function docFromJson(json: unknown): Doc {
     sheets: new Map(
       j.sheets!.map((s) => [
         s.id,
-        { id: s.id, name: s.name, pack: s.pack, kind: s.kind, rows: axis(s.rows), cols: axis(s.cols), cells: new Map(s.cells), formats: new Map(s.formats), layouts: new Map(s.layouts), rowFlags: new Map((s.rowFlags ?? []).map(([r, f]) => [r, new Set(f)])) },
+        { id: s.id, name: s.name, pack: s.pack, kind: s.kind, rows: axis(s.rows), cols: axis(s.cols), cells: new CellStore(s.cells), formats: new Map(s.formats), layouts: new Map(s.layouts), rowFlags: new Map((s.rowFlags ?? []).map(([r, f]) => [r, new Set(f)])) },
       ]),
     ),
   };

@@ -18,6 +18,7 @@
 // row's entity and the sheet's layout.
 
 import { bind, BindError, render, shift, type BoundPoint, type Expr } from "./bind.ts";
+import { CellStore, slotIn } from "../ops/cellstore.ts";
 import type { Content } from "./content.ts";
 import { callFunction, type Ctx } from "./functions.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "./model.ts";
@@ -128,12 +129,14 @@ interface Cell {
 }
 
 /**
- * A constant cell, as the grid keeps it: the literal itself, with no Cell object (DESIGN §12.4:
- * most cells of a large project are constants, and a Cell costs a few hundred bytes). A Cell
- * is kept only for a formula, formula text that failed, or a cell a formula's array spilled into.
+ * A constant cell: the literal itself, with no Cell object (DESIGN §12.4: most cells of a large
+ * project are constants, and a Cell costs a few hundred bytes). Constants are read from a
+ * CellStore per sheet: a project's own document's, which the engine only reads, or the engine's
+ * own when it has no document (see the constructor). A Cell is kept only for a formula, formula
+ * text that failed, or a cell a formula's array spilled into.
  */
 type Lit = string | number | boolean;
-/** What the grid holds for a cell. */
+/** A cell, as the engine reads it. */
 type Entry = Cell | Lit;
 const isCell = (x: Entry | undefined): x is Cell => typeof x === "object";
 /** An entry's value, as a formula sees it before dates are read (see seenAt). */
@@ -149,7 +152,7 @@ interface EntityRec {
 }
 
 /** A field's column on one sheet, as ENTITIES(type, field) reads it; null when listing IDs. */
-type ColumnOf = null | { k: "value"; v: Value } | { k: "cells"; sheet: SheetId; col: ColId; cells: Map<RowId, Entry> | undefined };
+type ColumnOf = null | { k: "value"; v: Value } | { k: "cells"; sheet: SheetId; col: ColId };
 
 interface Collect {
   deps: Set<Key>;
@@ -184,8 +187,12 @@ export class Engine {
   readonly wb: Workbook;
   /** Cells that need a Cell (see Lit), by key. */
   private cells = new Map<Key, Cell>();
-  /** Every cell, column-major per sheet: a constant as its literal, any other as its Cell (the one in `cells`). */
-  private grid = new Map<SheetId, Map<ColId, Map<RowId, Entry>>>();
+  /** The same, column-major per sheet, for range reads. Constants are in the sheets' CellStores. */
+  private grid = new Map<SheetId, Map<ColId, Map<RowId, Cell>>>();
+  /** Each sheet's constants: the document's (null: the engine keeps its own, in `stores`). */
+  private readonly docCells: ((sheet: SheetId) => CellStore | undefined) | null;
+  /** The engine's own stores, or the document's as last seen (a removed sheet's, while it's emptied). */
+  private stores = new Map<SheetId, CellStore>();
   private rangeCache = new Map<SheetId, Map<string, { v: ArrayValue; usesIndex: boolean }>>();
   private rangeUsesIndex = false;
   private dependents = new Map<Key, Set<Key>>();
@@ -257,8 +264,14 @@ export class Engine {
    */
   private entityType: (name: string) => boolean = (name) => !name.startsWith("#") && !name.startsWith(".");
 
-  constructor(wb: Workbook) {
+  /**
+   * `cells`, given, is where each sheet's cells are: a project's document, written before the
+   * engine is told of each change (setContent and the like). The engine reads constants from
+   * it and never writes it. Without it, the engine keeps the constants it's given itself.
+   */
+  constructor(wb: Workbook, cells?: (sheet: SheetId) => CellStore | undefined) {
     this.wb = wb;
+    this.docCells = cells ?? null;
   }
 
   private fieldKind: (type: string, field: string) => FieldKind = () => "other";
@@ -309,22 +322,38 @@ export class Engine {
     return entryValue(this.entryAt(sheet, s.rows.idAt(rowPos), s.cols.idAt(colPos)));
   }
 
-  /** What the grid holds at a cell: its literal, its Cell, or nothing. */
+  /** A cell: its Cell, its literal, or nothing. */
   private entryAt(sheet: SheetId, row: RowId, col: ColId): Entry | undefined {
-    return this.grid.get(sheet)?.get(col)?.get(row);
+    return this.grid.get(sheet)?.get(col)?.get(row) ?? this.store(sheet)?.literalAt(row, col);
   }
 
-  /** Put an entry in the grid, or (undefined) take the cell's out. */
-  private putEntry(sheet: SheetId, row: RowId, col: ColId, x: Entry | undefined): void {
-    let g = this.grid.get(sheet);
-    if (x === undefined) {
-      g?.get(col)?.delete(row);
+  /** A sheet's constants. */
+  private store(sheet: SheetId): CellStore | undefined {
+    if (this.docCells === null) return this.stores.get(sheet);
+    const s = this.docCells(sheet);
+    if (s === undefined) return this.stores.get(sheet);
+    if (this.stores.get(sheet) !== s) this.stores.set(sheet, s);
+    return s;
+  }
+
+  /** Keep a constant (undefined: none), if the engine keeps its own; a document has it already. */
+  private putLit(sheet: SheetId, row: RowId, col: ColId, v: Lit | undefined): void {
+    if (this.docCells !== null) return;
+    let st = this.stores.get(sheet);
+    if (v === undefined) {
+      st?.put(row, col, undefined);
       return;
     }
-    if (!g) this.grid.set(sheet, (g = new Map()));
-    let gc = g.get(col);
-    if (!gc) g.set(col, (gc = new Map()));
-    gc.set(row, x);
+    if (!st) this.stores.set(sheet, (st = new CellStore()));
+    st.put(row, col, { v });
+  }
+
+  /** Each cell of a sheet: its Cells, then its literals. */
+  private eachCell(sheet: SheetId, fn: (row: RowId, col: ColId) => void): void {
+    for (const [col, m] of this.grid.get(sheet) ?? []) for (const row of m.keys()) fn(row, col);
+    this.store(sheet)?.forEachCell((row, col, c) => {
+      if (c !== null && "v" in c) fn(row, col);
+    });
   }
 
   /** A cell by stable IDs, without materialising rows or columns. */
@@ -488,22 +517,19 @@ export class Engine {
    * Every cell of a sheet just made, at once (building a project from a document): no
    * dependents to tell and nothing stale yet, so none of setContent's bookkeeping. The
    * formulas, and the entity index, are worked out together when the batch ends.
-   * `cells` are by `row|col`, as a document keeps them.
+   * `cells` gives each cell with its row and column IDs (a document's CellStore).
    */
-  loadCells(sheet: SheetId, cells: ReadonlyMap<string, Content>): void {
+  loadCells(sheet: SheetId, cells: { forEachCell(fn: (row: RowId, col: ColId, c: Content) => void): void }): void {
     const s = this.wb.sheet(sheet);
     if (this.grid.get(sheet)?.size) throw new Error(`loadCells: ${sheet} has cells already`);
     const data = s.kind === "data";
     const [a, b] = [s.cols.length >= 1 ? s.cols.idAt(1) : null, s.cols.length >= 2 ? s.cols.idAt(2) : null];
-    for (const [k, content] of cells) {
-      if (content === null) continue;
-      const bar = k.indexOf("|");
-      const row = k.slice(0, bar);
-      const col = k.slice(bar + 1);
+    cells.forEachCell((row, col, content) => {
+      if (content === null) return;
       if (data && (col === a || col === b)) this.dirtyEntityRows.set(row, sheet);
       if ("v" in content) {
-        this.putEntry(sheet, row, col, content.v);
-        continue;
+        this.putLit(sheet, row, col, content.v);
+        return;
       }
       const c = this.newCell(sheet, row, col);
       if ("f" in content) {
@@ -514,7 +540,7 @@ export class Engine {
         c.invalidText = content.bad;
         c.value = new FError(content.code, content.message);
       }
-    }
+    });
     this.changed = "all";
     this.changedRows = "all";
     if (this.batchDepth === 0) this.flush();
@@ -578,10 +604,10 @@ export class Engine {
    * told (they read #REF! once it's gone).
    */
   clearSheet(sheet: SheetId): void {
-    const g = this.grid.get(sheet);
-    if (!g) return;
+    const all: [RowId, ColId][] = [];
+    this.eachCell(sheet, (row, col) => all.push([row, col]));
     this.batch(() => {
-      for (const [col, rows] of [...g]) for (const row of [...rows.keys()]) this.setContent(sheet, row, col, null);
+      for (const [row, col] of all) this.setContent(sheet, row, col, null);
     });
   }
 
@@ -597,6 +623,7 @@ export class Engine {
     this.layouts.delete(sheet);
     this.layoutCols.delete(sheet);
     this.grid.delete(sheet);
+    this.stores.delete(sheet);
     this.rangeCache.delete(sheet);
     this.entitiesDirty = true;
     if (this.batchDepth === 0) this.flush();
@@ -741,7 +768,7 @@ export class Engine {
       this.commitDeps(c, null);
       this.forget(c);
     }
-    if (value === null || !isErr(value)) this.putEntry(sheet, row, col, value ?? undefined);
+    if (value === null || !isErr(value)) this.putLit(sheet, row, col, value ?? undefined);
     else this.newCell(sheet, row, col).value = value; // an error typed as a value (no input makes one)
     this.touchedCell(sheet, row, col);
     this.pending.push(k);
@@ -778,7 +805,12 @@ export class Engine {
       spillOf: null, spill: null, array: null,
     };
     this.cells.set(k, c);
-    this.putEntry(sheet, row, col, c);
+    let g = this.grid.get(sheet);
+    if (!g) this.grid.set(sheet, (g = new Map()));
+    let gc = g.get(col);
+    if (!gc) g.set(col, (gc = new Map()));
+    gc.set(row, c);
+    this.putLit(sheet, row, col, undefined); // it holds no constant now
     return c;
   }
 
@@ -804,9 +836,21 @@ export class Engine {
   private cellsOn(sheet: SheetId, axis: "row" | "col", ids: readonly string[]): Key[] {
     const out: Key[] = [];
     const g = this.grid.get(sheet);
-    if (!g) return out;
-    if (axis === "col") for (const id of ids) for (const row of g.get(id)?.keys() ?? []) out.push(keyOf(sheet, row, id));
-    else for (const [col, colMap] of g) for (const id of ids) if (colMap.has(id)) out.push(keyOf(sheet, id, col));
+    const st = this.store(sheet);
+    if (axis === "col")
+      for (const id of ids) {
+        for (const row of g?.get(id)?.keys() ?? []) out.push(keyOf(sheet, row, id));
+        st?.eachInColumn(id, (row) => out.push(keyOf(sheet, row, id)));
+      }
+    else {
+      for (const [col, colMap] of g ?? []) for (const id of ids) if (colMap.has(id)) out.push(keyOf(sheet, id, col));
+      if (st)
+        for (const id of ids) {
+          const n = st.rowNumber(id);
+          if (n === undefined) continue;
+          for (const col of st.columnIds()) if (slotIn(st.column(col)!, n) !== undefined) out.push(keyOf(sheet, id, col));
+        }
+    }
     return out;
   }
 
@@ -1222,7 +1266,6 @@ export class Engine {
     }
     const rowIds = s.rows.liveIds();
     const colIds = s.cols.liveIds();
-    const g = this.grid.get(c.sheet);
     let blocker: string | null = null;
     if (s.kind === "data") {
       if (c0 < 3) return fail("Columns A and B hold types and IDs");
@@ -1235,7 +1278,7 @@ export class Engine {
     for (let i = 0; i < h; i++)
       for (let j = 0; j < w; j++) {
         if (i === 0 && j === 0) continue;
-        const t = g?.get(colIds[c0 + j - 1]!)?.get(rowIds[r0 + i - 1]!);
+        const t = this.entryAt(c.sheet, rowIds[r0 + i - 1]!, colIds[c0 + j - 1]!);
         if (t !== undefined && (!isCell(t) || t.spillOf !== c.key)) {
           collect.deps.add(keyOf(c.sheet, rowIds[r0 + i - 1]!, colIds[c0 + j - 1]!)); // cleared, it lets us spill
           blocker ??= `${numberToCol(c0 + j)}${r0 + i}`;
@@ -1481,14 +1524,14 @@ export class Engine {
     const cols = e.a.col === null || e.b.col === null ? { from: 1, to: s.cols.length } : s.cols.span(e.a.col, e.b.col);
     if (!rows || !cols) return null;
     const g = this.grid.get(e.sheet);
+    const st = this.store(e.sheet);
     let looked = 0;
     for (let c = cols.from; c <= cols.to && looked < 20; c++) {
-      const colMap = g?.get(s.cols.idAt(c));
-      if (!colMap) continue;
       const col = s.cols.idAt(c);
+      if (!g?.has(col) && !st?.column(col)) continue;
       for (let r = rows.from; r <= rows.to && looked < 20; r++) {
         const row = s.rows.idAt(r);
-        const cell = colMap.get(row);
+        const cell = this.entryAt(e.sheet, row, col);
         if (entryValue(cell) === null) continue;
         looked++;
         const k = this.entryTimeKind(e.sheet, row, col, cell, visiting);
@@ -1513,8 +1556,11 @@ export class Engine {
   /** Keys of the literal cells in a row that may read as a date or duration: they change with the row's type. */
   private timeLiterals(sheet: SheetId, row: RowId): Key[] {
     const out: Key[] = [];
-    for (const [col, colMap] of this.grid.get(sheet) ?? []) {
-      const c = colMap.get(row);
+    const st = this.store(sheet);
+    const n = st?.rowNumber(row);
+    if (n === undefined) return out;
+    for (const col of st!.columnIds()) {
+      const c = slotIn(st!.column(col)!, n);
       if (typeof c === "string" && MAY_BE_TIME.test(c)) out.push(keyOf(sheet, row, col));
     }
     return out;
@@ -1588,26 +1634,38 @@ export class Engine {
     const width = cols.to - cols.from + 1;
     const out: Scalar[][] = [];
     for (let r = rows.from; r <= rows.to; r++) out.push(new Array<Scalar>(width).fill(null));
-    // Column-major over the grid index: no string keys on this path.
+    // Column by column: Cells from the grid (few, as a rule, so by their rows), constants from
+    // the store's column arrays by row number (worked out once for the range's rows).
     const sheetGrid = this.grid.get(e.sheet);
-    if (sheetGrid) {
-      for (let c = cols.from; c <= cols.to; c++) {
-        const col = colIds[c - 1]!;
-        const colMap = sheetGrid.get(col);
-        if (!colMap) continue;
-        const ci = c - cols.from;
-        const sparse = colMap.size < (rows.to - rows.from + 1) / 4;
-        if (sparse) {
-          for (const [rid, cell] of colMap) {
-            const r = s.rows.posOf(rid);
-            if (r !== null && r >= rows.from && r <= rows.to) out[r - rows.from]![ci] = isCell(cell) ? this.rangeCellValue(cell) : this.seenAt(e.sheet, rid, col, cell);
-          }
-        } else {
-          for (let r = rows.from; r <= rows.to; r++) {
-            const rid = rowIds[r - 1]!;
-            const cell = colMap.get(rid);
-            if (cell !== undefined) out[r - rows.from]![ci] = isCell(cell) ? this.rangeCellValue(cell) : this.seenAt(e.sheet, rid, col, cell);
-          }
+    const st = this.store(e.sheet);
+    let nums: (number | undefined)[] | null = null;
+    for (let c = cols.from; c <= cols.to; c++) {
+      const col = colIds[c - 1]!;
+      const ci = c - cols.from;
+      const arr = st?.column(col);
+      if (arr) {
+        if (nums === null) {
+          nums = new Array<number | undefined>(rows.to - rows.from + 1);
+          for (let r = rows.from; r <= rows.to; r++) nums[r - rows.from] = st!.rowNumber(rowIds[r - 1]!);
+        }
+        for (let i = 0; i < nums.length; i++) {
+          const n = nums[i];
+          if (n === undefined) continue;
+          const x = slotIn(arr, n);
+          if (x !== undefined && x !== null && typeof x !== "object") out[i]![ci] = this.seenAt(e.sheet, rowIds[rows.from + i - 1]!, col, x);
+        }
+      }
+      const colMap = sheetGrid?.get(col);
+      if (!colMap) continue;
+      if (colMap.size < (rows.to - rows.from + 1) / 4) {
+        for (const [rid, cell] of colMap) {
+          const r = s.rows.posOf(rid);
+          if (r !== null && r >= rows.from && r <= rows.to) out[r - rows.from]![ci] = this.rangeCellValue(cell);
+        }
+      } else {
+        for (let r = rows.from; r <= rows.to; r++) {
+          const cell = colMap.get(rowIds[r - 1]!);
+          if (cell !== undefined) out[r - rows.from]![ci] = this.rangeCellValue(cell);
         }
       }
     }
@@ -2052,9 +2110,8 @@ export class Engine {
   private readEntityRow(sheet: SheetId, row: RowId): EntityRec | null {
     const s = this.wb.sheet(sheet);
     if (s.kind !== "data" || s.cols.length < 2 || s.rows.isDead(row)) return null;
-    const g = this.grid.get(sheet);
-    const type = g?.get(s.cols.idAt(1))?.get(row); // column A must be literal: a Cell there is no type
-    const idCell = g?.get(s.cols.idAt(2))?.get(row);
+    const type = this.entryAt(sheet, row, s.cols.idAt(1)); // column A must be literal: a Cell there is no type
+    const idCell = this.entryAt(sheet, row, s.cols.idAt(2));
     if (typeof type !== "string" || type === "" || !this.entityType(type)) return null;
     if (isCell(idCell) && idCell.formula && idCell.state !== "fresh") {
       // A formula ID not computed yet: keep what we had; recalc updates the row when it is.
@@ -2094,7 +2151,7 @@ export class Engine {
       return this.entityField(rec.id, field);
     if (field === "id") return rec.id;
     if (col.k === "value") return col.v;
-    const x = col.cells?.get(rec.row);
+    const x = this.entryAt(col.sheet, rec.row, col.col);
     return isCell(x) ? this.cellValue(x) : x === undefined ? null : this.seenAt(col.sheet, rec.row, col.col, x);
   }
 
@@ -2105,7 +2162,7 @@ export class Engine {
     if (col === undefined) return { k: "value", v: new FError("#NAME?", `${type} has no field '${field}'`) };
     if (col === null) return { k: "value", v: null };
     if (this.wb.sheet(sheet).cols.isDead(col)) return { k: "value", v: err("#REF!") };
-    return { k: "cells", sheet, col, cells: this.grid.get(sheet)?.get(col) };
+    return { k: "cells", sheet, col };
   }
 
   /** Re-read the entity on each row; returns formulas affected by what changed. */
@@ -2322,14 +2379,13 @@ export class Engine {
   dump(sheet: SheetId): Record<string, string> {
     const out: Record<string, string> = {};
     const s = this.wb.sheet(sheet);
-    for (const [colId, colMap] of this.grid.get(sheet) ?? [])
-      for (const [rowId, x] of colMap) {
-        const r = s.rows.posOf(rowId);
-        const col = s.cols.posOf(colId);
-        if (r === null || col === null) continue;
-        const v = entryValue(x);
-        out[`${String.fromCharCode(64 + col)}${r}`] = isErr(v) ? v.code : String(v);
-      }
+    this.eachCell(sheet, (rowId, colId) => {
+      const r = s.rows.posOf(rowId);
+      const col = s.cols.posOf(colId);
+      if (r === null || col === null) return;
+      const v = entryValue(this.entryAt(sheet, rowId, colId));
+      out[`${String.fromCharCode(64 + col)}${r}`] = isErr(v) ? v.code : String(v);
+    });
     return out;
   }
 }

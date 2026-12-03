@@ -203,7 +203,8 @@ export class Project {
     primeResolved(schema);
     this.doc = emptyDoc(schema.schema, rootPack);
     this.wb = new Workbook(rootPack);
-    this.engine = new Engine(this.wb);
+    // The engine reads constants from the document's cells (DESIGN §12.4): one copy of each.
+    this.engine = new Engine(this.wb, (id) => this.doc.sheets.get(id)?.cells);
     this.engine.setEntityTypes((name) => {
       const t = this.schema.types.get(name);
       return t !== undefined && !t.def.singleton;

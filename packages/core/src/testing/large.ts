@@ -141,11 +141,17 @@ function* sheetsOf(o: LargeOptions): Generator<{ name: string; width: number; ro
 /** A generated large project's document. */
 export function largeDoc(o: LargeOptions): Doc {
   const p = new Project(resolveSchema(parseSchema(SCHEMA).schema));
+  // Every sheet first, then the cells, written straight into the document (the engine isn't told:
+  // the document is what's returned), so no sheet's rows are read while the next is made.
+  const made: [string, (string | number | null)[][]][] = [];
   for (const plan of sheetsOf(o)) {
     const sheet = p.addSheet(plan.name);
     const rows = [...plan.rows];
     p.insert(sheet, "row", 1, rows.length);
     p.insert(sheet, "col", 1, plan.width);
+    made.push([sheet, rows]);
+  }
+  for (const [sheet, rows] of made) {
     const s = p.wb.sheet(sheet);
     const rowIds = s.rows.order();
     const colIds = s.cols.order();

@@ -7,6 +7,8 @@
 // Documents keep a sheet's cells and formats in these (doc.ts, `own`); everything else uses
 // them as ordinary Maps.
 
+import { CellStore } from "./cellstore.ts";
+
 const GONE = Symbol("gone");
 
 export class CowMap<K, V> implements Map<K, V> {
@@ -108,6 +110,7 @@ export class CowMap<K, V> implements Map<K, V> {
  */
 export function differingKeys<K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>): Iterable<K> | null {
   if (a === b) return [];
+  if (a instanceof CellStore && b instanceof CellStore) return CellStore.differingKeys(a, b) as Iterable<K> | null;
   const base = (m: ReadonlyMap<K, V>) => (m instanceof CowMap ? (m as unknown as { base: ReadonlyMap<K, V> }).base : m);
   const layer = (m: ReadonlyMap<K, V>) => (m instanceof CowMap ? (m as unknown as { layer: Map<K, unknown> }).layer.keys() : []);
   if (base(a) !== base(b)) return null;

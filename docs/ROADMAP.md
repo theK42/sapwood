@@ -391,6 +391,17 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
      | A snapshot after one cell changed | | 5.1 s | 12 s |
 
      At 100k rows, no formulas, the project besides the document went from 352 to 108 bytes a cell, and validation's rows from about 200 MB to 72 MB. What's left, largest first: the document itself (a key string, a `{v}` wrapper and a map entry for every cell: about 110 of its 150 bytes a cell are structure, not data); formula cells and their dependencies (at 20%, about 380 bytes a formula and 280 bytes of dependents); validation's per-entity checks and values; and the engine's grid of maps (row and column IDs as keys). The plan's "rows and columns numbered, cells in arrays per column" is the next piece, and would best be one store shared by the document and the engine rather than two; then task overlays and snapshots with computed values.
+   - **Status (2026-12-02): one store of cells.** A sheet's cells are a `CellStore` (`packages/core/src/ops/cellstore.ts`; DESIGN §12.4 step 3): a map of `row|col` keys to the rest of the code, kept as chunked arrays per column by row number, with constants as bare values; copy-on-write by chunk. The engine reads constants from the document's store and keeps `Cell`s only for formulas, failed formula text and spills, so each constant is held once. Loaders that write cells straight into a document (`docFromRowLines`, the generator) keep them apart until every sheet is made. At 2M rows:
+
+     | | 0% formulas | 20% formulas |
+     |---|---|---|
+     | The document | 865 MB (57 B a cell; was 150) | 1.7 GB (111 B; was 197) |
+     | The project besides it | 858 MB (57 B a cell; was 92) | 3.2 GB (210 B; was 239) |
+     | What validation keeps | 1.3 GB | 1.5 GB |
+     | All together | 3.0 GB (was 5.0) | 6.4 GB (was 8.2) |
+     | Building the project | 9.8 s (was 18) | 34 s (was 43) |
+
+     Storage, at 20%: the first snapshot 21 s, reading it back 14 s (was 23), a snapshot after one cell 3.8 s (was 5.1), the project file written in 9 s and read back in 28 s (was 55). Edits run as fast as before (`npm run bench`, within about 15%). With no formulas a head now fits the 4 GB target; at 20% formulas the rest is formula `Cell`s and their dependencies (about 2.4 GB) and validation's 1.5 GB. Next: open tasks as overlays of the head; then formula cells and dependencies kept more compactly, and snapshots with computed values.
 4. **Validation by what changed.** Indexes for unique IDs and references kept up to date; validation results kept with snapshots; a full validation in the background with progress; issues paged everywhere they're listed.
 5. **The web app through one interface.** The features (grid, forms, search inside cells, history, refs, wizard previews, issues) read through one interface, with a local source (the whole project, as now) for projects under a size and a server source (rows in a window, edits sent, changes from the event stream) above it; tests run the features against both.
 6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.
