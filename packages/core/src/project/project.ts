@@ -9,7 +9,7 @@
 
 import { bind, BindError, render, type Host } from "../formula/bind.ts";
 import type { Content } from "../formula/content.ts";
-import { Engine, parseInput } from "../formula/engine.ts";
+import { Engine, parseInput, type SavedValue } from "../formula/engine.ts";
 import { Workbook, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import { colToNumber, FormulaSyntaxError, parseFormula } from "../formula/parse.ts";
 import { formatNumber, isErr, type Scalar } from "../formula/values.ts";
@@ -219,7 +219,11 @@ export class Project {
   }
 
   /** A project showing a document. The engine is built from it, and everything recalculates. */
-  static fromDoc(doc: Doc): Project {
+  /**
+   * A project from a document. `saved`, given, has each sheet's formulas as savedValues gave
+   * them for this same document (with VALUES_VERSION): those aren't worked out again.
+   */
+  static fromDoc(doc: Doc, saved?: (sheet: SheetId) => Iterable<SavedValue> | undefined): Project {
     const root = doc.packs.get(rootPack(doc))!;
     const p = new Project(resolvedSchema(doc), root.id);
     const ops: Op[] = [];
@@ -261,6 +265,11 @@ export class Project {
         p.engine.loadCells(s.id, s.cells);
       }
       p.apply(dead);
+      if (saved)
+        for (const s of doc.sheets.values()) {
+          const v = saved(s.id);
+          if (v) p.engine.restoreValues(s.id, v);
+        }
     });
     return p;
   }

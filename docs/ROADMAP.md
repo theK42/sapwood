@@ -414,6 +414,17 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 
      A switch costs its validation, not the switch (at 100k rows a switch is 0.13 s): validation by what changed is step 4.
    - **Status (2026-12-02): formula cells kept compactly.** A formula's `Cell` is a class with its flags in one number and its rarer parts (failed text, spills) in an object made when set; what it reads besides cells (ranges, entity IDs, types, fields) is one object, null for most. The cells a formula reads, and the readers of a cell, are kept as the key itself when one, a list up to 16, and a Set past that; the index of read cells by row is gone (a row's are found through the sheet's columns). At 200k rows a formula costs the project about 680 bytes (was 1,060). At 2M rows, 20% formulas: the project besides the document 2.0 GB (was 3.2), all together 5.2 GB (was 6.4), building it 30 s (was 34). Edits run as before (`npm run bench`). Left of step 3: snapshots with computed values; the rest of the memory is the document's formulas (about 270 bytes each, as parsed trees bound to row IDs) and validation's 1.5 GB.
+   - **Status (2026-12-03): snapshots with computed values.** Beside a snapshot, its formulas' values and what each read (`snapshot_values`, database version 3; `Engine.savedValues` and `restoreValues`, `VALUES_VERSION`). A branch's project is built at the nearest snapshot from its values, then brought forward by the commits since; a snapshot without values gets them when a project is first built from it, and a land that makes a snapshot saves them. Formulas with ranges, spills, ROW() and the like, or a cycle, aren't saved and are worked out as before. At 2M rows, 20% formulas (`large.bench.ts --tasks`):
+
+     | | |
+     |---|---|
+     | A head's first read, every formula worked out (and its values saved) | 49 s |
+     | A fresh server's first read, from the saved values | 36 s (no formula worked out) |
+     | The values, stored | 211 MB |
+     | Saving them again after a land | 17 ms (only sheets whose values changed) |
+     | Landing a task; a task's first read, an edit and validation | 4.8–5.0 s; about 5 s |
+
+     Of the 36 s, reading the snapshot is about 15 s and building the entity index about 8 s; restoring the values is about 3 s. Step 3's plan is done; what's left of its targets (memory at 20% formulas: the document's formulas and validation's 1.5 GB; the first read) carries into later steps.
 4. **Validation by what changed.** Indexes for unique IDs and references kept up to date; validation results kept with snapshots; a full validation in the background with progress; issues paged everywhere they're listed.
 5. **The web app through one interface.** The features (grid, forms, search inside cells, history, refs, wizard previews, issues) read through one interface, with a local source (the whole project, as now) for projects under a size and a server source (rows in a window, edits sent, changes from the event stream) above it; tests run the features against both.
 6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.

@@ -140,6 +140,14 @@ export const MIGRATIONS: readonly Migration[] = [
       db.sql.exec("DROP TABLE snapshots");
     },
   },
+  {
+    to: 3,
+    what: "snapshots' formula values, so a project built from one needn't work them out again",
+    up(db) {
+      // DESIGN §12.4 step 3: lines of values in doc_pieces, listed per commit (snapshots.ts, writeValues).
+      db.sql.exec("CREATE TABLE snapshot_values (commit_id TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (commit_id, seq));");
+    },
+  },
 ];
 
 /** The database version this Sapwood reads and writes: the last migration's. */

@@ -22,6 +22,7 @@ import { CellStore, slotIn } from "../ops/cellstore.ts";
 import type { Content } from "./content.ts";
 import { callFunction, type Ctx } from "./functions.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "./model.ts";
+import type { ErrorCode } from "./parse.ts";
 import { colToNumber, FormulaSyntaxError, numberToCol, parseFormula } from "./parse.ts";
 import { DATE_RESULTS, DURATION_RESULTS } from "./dates.ts";
 import { dateSerial, durationDays, type TimeKind } from "./time.ts";
@@ -77,6 +78,24 @@ interface RangeDep {
 }
 
 type State = "fresh" | "stale" | "computing";
+
+/**
+ * A formula's value and what it read, saved with a snapshot so a project built from it needn't
+ * work its formulas out again (savedValues, restoreValues): its row and column; its value (an
+ * error as `{e, m}`); the cells it read (a key, a list, or 0 for none); flags (1: it used the
+ * entity index); and, if any, the entity IDs, types and fields it watched.
+ */
+export type SavedValue = [
+  row: RowId, col: ColId, value: SavedScalar, deps: string | readonly string[] | 0, flags: number,
+  ents?: readonly string[], types?: readonly string[], fields?: readonly string[],
+];
+type SavedScalar = string | number | boolean | null | { e: ErrorCode; m?: string };
+/**
+ * Saved values are of this engine: bump it when what a formula gives, or what it's recorded as
+ * reading, changes for the same document (a function's result, a dependency kept or dropped),
+ * and values saved before are worked out again rather than trusted.
+ */
+export const VALUES_VERSION = 1;
 
 /** What a formula reads besides cells. */
 interface Watch {
@@ -283,6 +302,10 @@ export class Engine {
   private readonly docCells: ((sheet: SheetId) => CellStore | undefined) | null;
   /** The engine's own stores, or the document's as last seen (a removed sheet's, while it's emptied). */
   private stores = new Map<SheetId, CellStore>();
+  /** Per sheet, a number that changes whenever a formula's value or what it reads may have (valuesEpoch). */
+  private epochs = new Map<SheetId, number>();
+  /** Values were restored in this batch (restoreValues): when it ends, they're trusted, not worked out again. */
+  private restoring = false;
   private rangeCache = new Map<SheetId, Map<string, { v: ArrayValue; usesIndex: boolean }>>();
   private rangeUsesIndex = false;
   /**
@@ -506,7 +529,88 @@ export class Engine {
     return out;
   }
 
+  private bump(sheet: SheetId): void {
+    this.epochs.set(sheet, (this.epochs.get(sheet) ?? 0) + 1);
+  }
+
+  /**
+   * A number for a sheet's formulas as saved (savedValues): the same number means the same
+   * values and dependencies, so what was saved for it can be reused. Flushes first.
+   */
+  valuesEpoch(sheet: SheetId): number {
+    this.flush();
+    return this.epochs.get(sheet) ?? 0;
+  }
+
+  /**
+   * A sheet's formulas, worked out, with what each read (SavedValue): to save with a snapshot
+   * of the same document. Left out, and so worked out again when restored: formulas waiting
+   * on a cycle, spills, ranges, and formulas that read where they are or the list of sheets
+   * (they keep state of their own), and numbers JSON can't hold.
+   */
+  savedValues(sheet: SheetId): SavedValue[] {
+    this.flush();
+    const out: SavedValue[] = [];
+    for (const m of this.grid.get(sheet)?.values() ?? [])
+      for (const c of m.values()) {
+        if (c.formula === null || c.state !== "fresh" || c.waiting || c.spillOf !== null || c.spill !== null || c.array !== null) continue;
+        if (c.watch?.ranges.length || this.positional.has(c.key) || this.sheetReaders.has(c.key) || this.anchors.has(c.key) || this.spillRoom.has(c.key)) continue;
+        const v = c.value;
+        if (typeof v === "number" && !Number.isFinite(v)) continue;
+        const value: SavedScalar = v instanceof FError ? (v.detail === undefined ? { e: v.code } : { e: v.code, m: v.detail }) : (v as SavedScalar);
+        const rec: SavedValue = [c.row, c.col, value, c.deps === NONE ? 0 : c.deps, c.usesIndex ? 1 : 0];
+        const w = c.watch;
+        if (w) rec.push(w.ents, w.types, w.fields);
+        out.push(rec);
+      }
+    return out;
+  }
+
+  /**
+   * Formulas' values and what they read, as savedValues gave them for this same document,
+   * after loadCells and in the same batch: when the batch ends, those formulas are taken as
+   * worked out, and the rest (left out, or not matching a formula here) worked out as usual.
+   */
+  restoreValues(sheet: SheetId, saved: Iterable<SavedValue>): void {
+    if (this.batchDepth === 0) throw new Error("restoreValues: in a batch, after loadCells");
+    // Directly, not through commitDeps: each cell was just loaded, so it reads nothing yet, and
+    // the saved lists are used as they are (savedValues gives each key once).
+    const grid = this.grid.get(sheet);
+    if (!grid) return;
+    let colId: ColId | undefined;
+    let column: Map<RowId, Cell> | undefined;
+    for (const [row, col, value, deps, flags, ents, types, fields] of saved) {
+      if (col !== colId) {
+        colId = col;
+        column = grid.get(col);
+      }
+      const c = column?.get(row);
+      if (!c || c.formula === null || c.state !== "stale" || c.deps !== NONE || c.watch !== null) continue;
+      c.value = value !== null && typeof value === "object" ? new FError(value.e, value.m) : value;
+      c.state = "fresh";
+      c.usesIndex = (flags & 1) !== 0;
+      if (deps !== 0) {
+        c.deps = deps;
+        if (typeof deps === "string") this.addDependent(deps, c.key);
+        else for (const d of deps) this.addDependent(d, c.key);
+      }
+      if (ents?.length || types?.length || fields?.length) {
+        const w: Watch = { ranges: NONE, ents: ents?.length ? ents : NONE, types: types?.length ? types : NONE, fields: fields?.length ? fields : NONE };
+        c.watch = w;
+        for (const [list, watch] of [[w.ents, this.entWatch], [w.types, this.typeWatch], [w.fields, this.fieldWatch]] as const)
+          for (const x of list) {
+            let set = watch.get(x);
+            if (!set) watch.set(x, (set = new Set()));
+            set.add(c.key);
+          }
+      }
+    }
+    this.bump(sheet);
+    this.restoring = true;
+  }
+
   private noteChanged(k: Key, sheet: SheetId, row: RowId): void {
+    this.bump(sheet);
     if (this.changed !== "all") {
       this.changed.add(k);
       if (this.changed.size > CHANGE_LIMIT) this.changed = "all";
@@ -895,6 +999,7 @@ export class Engine {
   private newCell(sheet: SheetId, row: RowId, col: ColId): Cell {
     const k = keyOf(sheet, row, col);
     const c = new Cell(k, sheet, row, col);
+    this.bump(sheet);
     this.cells.set(k, c);
     let g = this.grid.get(sheet);
     if (!g) this.grid.set(sheet, (g = new Map()));
@@ -906,6 +1011,7 @@ export class Engine {
   }
 
   private forget(c: Cell): void {
+    this.bump(c.sheet);
     this.cells.delete(c.key);
     const gc = this.grid.get(c.sheet)?.get(c.col);
     if (gc?.get(c.row) === c) gc.delete(c.row);
@@ -1052,6 +1158,7 @@ export class Engine {
 
   private commitDeps(c: Cell, next: Collect | null): void {
     if (next && this.sameDeps(c, next)) return; // the common case: nothing to re-index
+    this.bump(c.sheet);
     const old = c.watch ?? NO_WATCH;
     if (typeof c.deps === "string") this.dropDependent(c.deps, c.key);
     else for (const d of c.deps) this.dropDependent(d, c.key);
@@ -1133,11 +1240,19 @@ export class Engine {
   private flush(): void {
     if (this.batchDepth > 0) return;
     if (this.pending.length === 0 && !this.entitiesDirty && this.dirtyEntityRows.size === 0) return; // reads call this often
-    const seeds = this.pending;
+    // After restoreValues, the restored formulas are as they were in the same document, and so
+    // is the entity index about to be built: only formulas not restored are worked out (and
+    // what reads them, as usual).
+    const trusted = this.restoring;
+    this.restoring = false;
+    const seeds = trusted ? this.pending.filter((k) => this.cells.get(k)?.state !== "fresh") : this.pending;
     this.pending = [];
-    if (this.entitiesDirty) pushAll(seeds, this.rebuildEntities());
-    else if (this.dirtyEntityRows.size > 0) {
-      pushAll(seeds, this.updateEntityRows(this.dirtyEntityRows));
+    if (this.entitiesDirty) {
+      const affected = this.rebuildEntities();
+      if (!trusted) pushAll(seeds, affected);
+    } else if (this.dirtyEntityRows.size > 0) {
+      const affected = this.updateEntityRows(this.dirtyEntityRows);
+      if (!trusted) pushAll(seeds, affected);
       this.dirtyEntityRows = new Map();
     }
     if (seeds.length === 0) return;

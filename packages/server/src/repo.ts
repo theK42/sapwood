@@ -13,7 +13,7 @@ import {
   type CellAddress, type Change, type Conflict, type Doc, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidationJson,
 } from "@thek42/sapwood-core";
 import { now, type Db } from "./db.ts";
-import { readSnapshot, writeSnapshot } from "./snapshots.ts";
+import { hasSnapshot, readSnapshot, readValues, writeSnapshot, writeValues } from "./snapshots.ts";
 
 export type RepoErrorCode = "not-found" | "exists" | "conflict" | "invalid" | "state" | "bad-request" | "forbidden" | "upstream" | "stale";
 
@@ -906,6 +906,7 @@ export class Repo {
       s.project.wb.idSalt = "";
     } else this.heads.set(b.name, { commit: commit.id, s, exports: new Map(), task: null, leave: [] });
     this.remember(commit.id, cloneDoc(s.doc)); // a copy: the project's own goes on changing
+    if (hasSnapshot(this.db, commit.id)) writeValues(this.db, commit.id, s.project); // the head's project is at it: save its values with it
     const out: Landed = { commit, dropped: dropped.map((c) => conflictJson(c)) };
     if (undone.length) out.carried = { task: next === null ? null : this.task(next), redo: redo.changes.length, dropped: redo.dropped.map((c) => conflictJson(c, s)) };
     return out;
@@ -1050,10 +1051,36 @@ export class Repo {
       } else h = undefined;
     }
     if (!h) {
-      h = { commit: head, s: Sapwood.fromDoc(this.stateAt(head)), exports: new Map(), task: null, leave: [] };
+      h = { commit: head, s: this.build(head), exports: new Map(), task: null, leave: [] };
       this.heads.set(branch, h);
     }
     return h;
+  }
+
+  /**
+   * A project at a commit, built at its nearest snapshot from the values saved with it (saving
+   * them, if it has none, for next time), then brought forward by the commits since: the
+   * values spare working out every formula (DESIGN §12.4 step 3). Past MOVE_OPS since, built
+   * from the commit's document.
+   */
+  private build(id: string): Sapwood {
+    const chain: string[] = [];
+    let c: string | null = id;
+    while (c !== null && !hasSnapshot(this.db, c)) {
+      chain.push(c);
+      c = this.commitRow(c).parent;
+    }
+    if (c === null) return Sapwood.fromDoc(this.stateAt(id)); // (which says what's wrong)
+    const ops: Op[] = [];
+    for (const x of chain.reverse()) {
+      for (const op of this.commitOps(x)) ops.push(op);
+      if (ops.length > MOVE_OPS) return Sapwood.fromDoc(this.stateAt(id));
+    }
+    const saved = readValues(this.db, c);
+    const s = Sapwood.fromDoc(this.stateAt(c), saved);
+    if (!saved) writeValues(this.db, c, s.project);
+    if (ops.length) s.project.apply(ops);
+    return s;
   }
 
   /** Take a branch's project back from the task it's at to its head. */

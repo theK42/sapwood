@@ -27,6 +27,7 @@ export { colToNumber, numberToCol } from "./formula/parse.ts";
 export { durationSeconds, showDate, showDuration, type TimeKind } from "./formula/time.ts";
 export { formulaR1C1, moveFormula } from "./formula/bind.ts";
 export type { ColId, PackId, RowId, SheetId, SheetKind } from "./formula/model.ts";
+export { VALUES_VERSION, type SavedValue } from "./formula/engine.ts";
 export * from "./ops/doc.ts";
 export { CellStore } from "./ops/cellstore.ts";
 export * from "./ops/doclines.ts";

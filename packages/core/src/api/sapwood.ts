@@ -14,6 +14,7 @@ import { exportJson, valueJson, type ExportFile, type ExportOptions, type JsonOu
 import type { Doc } from "../ops/doc.ts";
 import { cellKey, cloneDoc, isLive, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
 import type { Expr } from "../formula/bind.ts";
+import type { SavedValue } from "../formula/engine.ts";
 import { followMove, moveReach, type Moved, type ReachBreak } from "./move.ts";
 import { suggestMoves, type MoveSuggestion } from "./suggest.ts";
 import { planWizard } from "./wizard.ts";
@@ -247,8 +248,9 @@ export class Sapwood {
     return Sapwood.fromDoc(docFromRowLines(schemaYaml, lines).doc);
   }
 
-  static fromDoc(doc: Doc): Sapwood {
-    return new Sapwood(Project.fromDoc(doc));
+  /** A project from a document; `saved` as Project.fromDoc takes it. */
+  static fromDoc(doc: Doc, saved?: (sheet: SheetId) => Iterable<SavedValue> | undefined): Sapwood {
+    return new Sapwood(Project.fromDoc(doc, saved));
   }
 
   /** The document: the project's truth, for storing or for rebasing ops against. */
