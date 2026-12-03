@@ -39,6 +39,9 @@ Designers work in a real spreadsheet: formulas, cross-sheet references, scratch 
 | Realistic dev/test | 50–500 | Day-to-day for the first months |
 | Comfortable target | 10k | "Thrilled" scenario |
 | Design ceiling | 100k | Must not need a redesign; may need tuning |
+| Large projects (2026-12-02) | 2M rows | About 17M cells, up to 20% of them formulas. A redesign of what's held in memory and how it's stored and sent (§12.4) |
+
+**The large-project ceiling** (2026-12-02). Importing a nine-year-old live game's data (a JSON export: about 1.5M rows and 12.7M cells, no formulas) went well past the 100k ceiling, and failed: the document is about 910 MB as JSON, over V8's string limit; 280k of its rows took 4 GB of server memory; and the web app loads the whole project. A live game took nine years to reach 1.5M rows, so the new ceiling is 2M rows, about 17M cells. Its own data uses few formulas (under 2% of cells, estimated) but a fifth of its cells could use them, so the design allows up to 20%. §12.4 says what changes. The 10k and 100k targets of §12.3 still hold.
 
 ## 3. Glossary
 
@@ -975,7 +978,7 @@ HyperFormula is excluded (GPLv3).
 
 ### 12.3 Runtime model
 
-At ≤100k entities, a branch's full state fits comfortably in memory. The server keeps the **materialized head state** for each active branch, plus a lightweight overlay per open task. SQLite holds:
+At ≤100k entities, a branch's full state fits comfortably in memory (at 2M rows it doesn't: §12.4). The server keeps the **materialized head state** for each active branch, plus a lightweight overlay per open task. SQLite holds:
 
 | Table | Contents |
 |---|---|
@@ -1004,6 +1007,53 @@ Performance targets at 10k entities (to be checked as we go):
 - Land: under 2 s. **Met** (2026-11-22): about 50 ms for a task up to date with its branch, 160 ms for one that rebases first, and 60 ms for the land that also stores a snapshot. A task that's behind is moved onto the new head by applying, to the project it already has, the ops that take it there (what landed since, brought across its changes, as a sync commit is made), which recalculates only what they touch; a land that rebases does the same, and the task's project becomes the head's. Only a project not yet built (a new task's first read, the first read of a head after a start) is built from the document: about 330 ms at 10k rows, 4.2 s at 100k.
 
 `npm run bench` measures these on a generated project (`packages/core/bench/engine.bench.ts`); `npm run bench:server` measures loading and landing (`packages/server/bench/land.bench.ts`).
+
+### 12.4 Large projects (planned, 2026-12-02)
+
+§12.3 begins "at ≤100k entities, a branch's full state fits comfortably in memory", and everything was built on it: one document, held whole, serialized whole (snapshots, project files, the `/doc` routes) and built whole into a formula engine, on the server for each branch head and each open task, and in every browser. At 2M rows (§2) none of that holds. What's planned, in order; [ROADMAP](ROADMAP.md) Phase 6 tracks it.
+
+**Measured, from the import that failed** (280k of its rows, 2.9M cells, no formulas): about 4 GB of heap, so about 1.4 KB a cell, and a full validation of 9 s. With no formulas, all of that memory is the cost of holding constants: each cell is in the document's `cells` map, in the engine's `cells` map as a `Cell` object of about 17 fields, and in the engine's `grid`, each under a key string built from its sheet, row and column. Each open task builds an engine of its own, so memory grows with the number of open tasks too.
+
+**Targets at 2M rows (17M cells, 20% formulas):**
+
+| | Target |
+|---|---|
+| Server memory, a branch head | under 4 GB |
+| Server memory, each open task beyond it | small: what the task changed, not a copy |
+| A server's first read of a head (start, or a branch not read since) | under 30 s |
+| A task's first read | under 2 s |
+| An edit, with validation | under 200 ms |
+| Landing a task, with validation | under 5 s |
+| A full validation (after a schema change) | in the background, with progress; under 60 s |
+| The web app opening a sheet of 800k rows | under 3 s to the first rows |
+| Snapshot storage, each snapshot after the first | about the size of what changed |
+
+**1. Measure on a generated project.** A generator makes a project shaped like that import (a few sheets of 250k–800k rows, many small ones, mostly text, a setting for the share of formulas), and the benches run at 0%, 2% and 20% formulas. Real data is needed only at the end.
+
+**2. Stored in pieces, read and written as streams.** No form of a whole project is ever one string.
+- **Snapshots:** each sheet's rows in pieces (about 10k rows each), every piece stored once under the hash of its contents (a `snapshot_pieces` table) and a snapshot listing its pieces, so a piece no commit has changed is shared by every snapshot that has it, and a snapshot costs about the size of what changed. A database migration.
+- **The project file** (`sapwood.json`): `DOC_VERSION` 2 is one JSON value per line: a header (format, version, schema, packs), then each sheet's header and its cells in pieces. Read and written a line at a time; a `DOC_STEPS` step reads version 1. `init --from` and `--doc` read it the same way.
+- **Export:** each file written as it's made, not built as one string.
+- **The HTTP routes that send a whole document** (`/doc`) are replaced by the sheet reads of step 5 for large projects.
+- An op carrying a whole sheet's contents (undoing a sheet's removal) is stored in pieces too, or refused for sheets past a size, to be decided.
+
+**3. A compact engine.** The formula engine holds what formulas need and no more:
+- A constant cell has no `Cell` object: its value is read from the sheet's columns. Only formula cells (and cells formulas read, for their dependents) carry dependency state.
+- A sheet's rows and columns are numbered within the engine, and cells kept in arrays per column, not in maps under key strings.
+- An open task keeps its changes over the branch head's engine (an overlay) rather than building its own.
+- Snapshots keep computed values and formulas' dependencies, so a first read needn't work out every formula again (formulas' dependencies are found by evaluating them, so values alone aren't enough).
+
+Loading sheets only when they're used was weighed against this and comes later, if at all: `ENTITY()`, `ENTITIES()` and reference checks need every sheet's IDs, so an index of every row would be loaded anyway, and a compact engine keeps behaviour exactly as it is.
+
+**4. Validation by what changed.** Validation after an edit is already incremental; the checks across rows (unique IDs, references) are rebuilt each time, and become indexes kept up to date. A snapshot keeps its validation results, so landing and opening a branch check only what changed since. A full validation (after a schema change) runs in the background with progress. The issues list (the issues panel, `validate` in the CLI, MCP and HTTP) is paged: an import with errors can have hundreds of thousands of them.
+
+**5. The web app reads through one interface, from either source.** Today the browser builds the whole project (`Project.fromDoc` in `session.ts`, `head.ts`, `History.tsx`) and applies edits to it before the server answers; forms, search inside cells, history diffs, the refs panel and wizard previews all read that copy. Instead, the app reads through one interface (a sheet's rows in a window, an entity, a search, a diff, issues), with two sources behind it:
+- **Local**, for a project under a size (to be measured; about 200k rows): the whole project in the browser, as now, so edits show at once.
+- **Server**, above it: the server works out values; the browser asks for the rows in view (values and formulas, a window at a time, as the grid scrolls), sends edits, and is told what changed through the event stream. An edit shows when the server answers.
+
+Both sources run the same core, and the features are written once against the interface; the tests run them against both. A project crosses the size in either direction when it's next opened. This keeps small projects as they are at the cost of a second source to test; if keeping both proves costly, the server source alone is the fallback.
+
+**Not in scope:** sheets past about 1M rows each, many concurrent editors of one large project (a handful is assumed), and storage other than SQLite.
 
 ## 13. Lessons from KRBSG Data
 

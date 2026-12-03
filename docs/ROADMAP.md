@@ -347,6 +347,17 @@ Not yet, as the run showed: structs and unions (a collision shape's boxes) are t
 
 Left, measured: building a project is still about 2.5 s (a cold load, a task's first read, a page opening a task): about 1 s is making the engine's maps for 700k cells and 0.8 s is working out 200k formulas once; snapshots with computed values, or a leaner engine store, would be next. Validation after an edit is 0.1–0.15 s, mostly the checks across rows (unique IDs, refs) rebuilt each time; incremental ones would bring it down. History still builds a project at the first commit, so it costs about a project build whatever the commit count; starting from the cached head and walking back would avoid it.
 
+## Phase 6: Large projects
+
+**Plan (2026-12-02),** DESIGN §2 and §12.4: the ceiling goes from 100k rows to 2M rows (about 17M cells, up to 20% formulas), after an import of a live game's JSON export (1.5M rows, 12.7M cells) failed on string size, server memory and the web app loading everything. The work is on the `large-projects` branch, and isn't merged, released or deployed until the targets of §12.4 are met on generated data and the import succeeds. Each step is usable and tested on its own; step 5 needs the server reads of step 3.
+
+1. **A generated large project and benches.** A generator (rows, sheets and formula share as settings) shaped like the import: two sheets of about 250k rows, one of about 800k, many small sheets, mostly text. Benches for memory, building a project, a first read, an edit, a land, validation and snapshot size, at 0%, 2% and 20% formulas, and at 100k and 2M rows, so the 100k numbers are kept.
+2. **Stored in pieces, read and written as streams.** Snapshots as content-hashed pieces of about 10k rows, shared between snapshots (a database migration); `DOC_VERSION` 2, one JSON value per line, read and written a line at a time, with a step from version 1; `init --from` and `--doc` reading it so; export written file by file. Done when the generated 2M-row project can be made into a server and a project file and read back the same, at least on a machine with the memory for today's engine.
+3. **A compact engine.** No `Cell` object for constants; rows and columns numbered, cells in arrays per column; open tasks as overlays of their head's engine; snapshots with computed values and dependencies. Done when §12.4's memory and first-read targets are met.
+4. **Validation by what changed.** Indexes for unique IDs and references kept up to date; validation results kept with snapshots; a full validation in the background with progress; issues paged everywhere they're listed.
+5. **The web app through one interface.** The features (grid, forms, search inside cells, history, refs, wizard previews, issues) read through one interface, with a local source (the whole project, as now) for projects under a size and a server source (rows in a window, edits sent, changes from the event stream) above it; tests run the features against both.
+6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.
+
 ## Stretch and later
 
 - Export plugins (custom binary, codegen) from private packages.
