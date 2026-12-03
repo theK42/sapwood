@@ -286,7 +286,7 @@ describe("the repo", () => {
       repo.write(t.id, "ada", (s) => s.set("w1", { damage: i }));
       repo.land(t.id, "ada");
     }
-    expect(db.one<{ n: number }>("SELECT COUNT(*) AS n FROM snapshots")!.n).toBe(3); // the start, 3 and 6
+    expect(db.one<{ n: number }>("SELECT COUNT(DISTINCT commit_id) AS n FROM snapshot_pieces")!.n).toBe(3); // the start, 3 and 6
     const fresh = new Repo(db);
     const log = fresh.log("main");
     expect(log).toHaveLength(9);

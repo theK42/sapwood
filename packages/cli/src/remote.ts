@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  parseSchema, resolveSchema,
+  exportFileOf, parseSchema, resolveSchema,
   type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidationJson,
 } from "@thek42/sapwood-core";
 import type { Backend, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
@@ -93,17 +93,47 @@ export class Client {
   }
 
   async text(method: string, path: string, body?: unknown): Promise<string> {
+    const res = await this.send(method, path, body);
+    const text = await res.text();
+    if (res.ok) return text;
+    return this.fail(res, text);
+  }
+
+  /** A response's text in parts of about a megabyte, for a body that may be past the size one string can be (a large export). */
+  async parts(method: string, path: string): Promise<string[]> {
+    const res = await this.send(method, path);
+    if (!res.ok || !res.body) return this.fail(res, await res.text());
+    const dec = new TextDecoder();
+    const parts: string[] = [];
+    let cur: string[] = [];
+    let size = 0;
+    for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+      const s = dec.decode(chunk, { stream: true });
+      cur.push(s);
+      size += s.length;
+      if (size >= 1 << 20) {
+        parts.push(cur.join(""));
+        cur = [];
+        size = 0;
+      }
+    }
+    cur.push(dec.decode());
+    parts.push(cur.join(""));
+    return parts;
+  }
+
+  private async send(method: string, path: string, body?: unknown): Promise<Response> {
     // No token: the sign-in routes, before there is one.
     const init: RequestInit = { method, headers: { ...(this.token ? { authorization: `Bearer ${this.token}` } : {}), "content-type": "application/json" } };
     if (body !== undefined) init.body = JSON.stringify(body);
-    let res: Response;
     try {
-      res = await this.fetch(`${this.server}${path}`, init);
+      return await this.fetch(`${this.server}${path}`, init);
     } catch (e) {
       throw new Error(`Can't reach ${this.server}: ${(e as Error).message}`);
     }
-    const text = await res.text();
-    if (res.ok) return text;
+  }
+
+  private fail(res: Response, text: string): never {
     let err: { code?: string; message?: string } & Record<string, unknown> = {};
     try {
       err = (JSON.parse(text) as { error?: typeof err }).error ?? {};
@@ -245,7 +275,7 @@ export class RemoteBackend implements Backend {
     const q = allowInvalid ? "?allowInvalid=1" : "";
     const list = await this.client.json<{ files: { path: string }[] }>("GET", `${p}/export${q}`);
     const out: ExportFile[] = [];
-    for (const f of list.files) out.push({ path: f.path, content: await this.client.text("GET", `${p}/export/${f.path.split("/").map(enc).join("/")}${q}`) });
+    for (const f of list.files) out.push(exportFileOf(f.path, await this.client.parts("GET", `${p}/export/${f.path.split("/").map(enc).join("/")}${q}`)));
     return out;
   }
 }

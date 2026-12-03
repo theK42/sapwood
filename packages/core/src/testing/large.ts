@@ -12,11 +12,11 @@
 // the formulas, and the cells go straight into the document, never into a formula engine (which
 // is what doesn't fit at this size).
 
-import { Project } from "../src/project/project.ts";
-import { cellKey, cloneDoc, type Doc } from "../src/ops/doc.ts";
-import type { Content } from "../src/formula/content.ts";
-import { resolveSchema } from "../src/schema/resolve.ts";
-import { parseSchema } from "../src/schema/yaml.ts";
+import { Project } from "../project/project.ts";
+import { cellKey, cloneDoc, type Doc } from "../ops/doc.ts";
+import type { Content } from "../formula/content.ts";
+import { resolveSchema } from "../schema/resolve.ts";
+import { parseSchema } from "../schema/yaml.ts";
 
 export interface LargeOptions {
   /** Rows in all, across every sheet. */
@@ -108,47 +108,66 @@ function plan(o: LargeOptions): SheetPlan[] {
   return out;
 }
 
-/** A generated large project's document. */
-export function largeDoc(o: LargeOptions): Doc {
+/** The schema of a generated large project, as YAML. */
+export const LARGE_SCHEMA = SCHEMA;
+
+/** Each sheet of a generated project, and its rows: each cell a formula's text, a constant, or null for blank. */
+function* sheetsOf(o: LargeOptions): Generator<{ name: string; width: number; rows: Generator<(string | number | null)[]> }> {
   const sheets = plan(o);
   const count = (type: string) => sheets.filter((s) => s.type === type).reduce((n, s) => n + s.rows, 0);
   const totals = { Character: count("Character"), Item: count("Item"), Line: count("Line") };
   const idOf = (type: string, i: number) => `${type.toLowerCase()}_${i}`;
-
-  const p = new Project(resolveSchema(parseSchema(SCHEMA).schema));
   for (const [si, plan] of sheets.entries()) {
     const fields = FIELDS[plan.type]!;
-    const sheet = p.addSheet(plan.name);
-    p.insert(sheet, "row", 1, plan.rows);
-    p.insert(sheet, "col", 1, 2 + fields.length);
-    const s = p.wb.sheet(sheet);
-    const rowIds = s.rows.order();
-    const colIds = s.cols.order();
-    const cells = p.doc.sheets.get(sheet)!.cells;
-    const put = (r: number, c: number, content: Content) => cells.set(cellKey(rowIds[r]!, colIds[c]!), content);
     // The first entity of this type on this sheet, counting across its sheets.
     const first = sheets.slice(0, si).filter((x) => x.type === plan.type).reduce((n, x) => n + x.rows, 0);
     const col = (name: string) => String.fromCharCode(67 + fields.findIndex((f) => f.name === name)); // C, D, …
     // Only fields other than references can be formulas: each of them is one more often, for the share of all cells.
-    const chance = o.formulas * (2 + fields.length) / fields.filter((f) => f.kind !== "ref").length;
+    const chance = (o.formulas * (2 + fields.length)) / fields.filter((f) => f.kind !== "ref").length;
+    const rows = function* () {
+      for (let r = 0; r < plan.rows; r++) {
+        const i = first + r;
+        yield [
+          plan.type,
+          idOf(plan.type, i),
+          ...fields.map((f, j) => (o.formulas > 0 && hash(si, r, j) < chance ? formulaFor(plan.type, f, r + 1, col) : null) ?? constant(plan.type, f, i, j, totals, idOf)),
+        ];
+      }
+    };
+    yield { name: plan.name, width: 2 + fields.length, rows: rows() };
+  }
+}
 
-    for (let r = 0; r < plan.rows; r++) {
-      const i = first + r;
-      const a1 = r + 1;
-      put(r, 0, { v: plan.type });
-      put(r, 1, { v: idOf(plan.type, i) });
-      fields.forEach((f, j) => {
-        const formula = o.formulas > 0 && hash(si, r, j) < chance ? formulaFor(plan.type, f, a1, col) : null;
-        if (formula) {
-          put(r, 2 + j, p.parseInput(sheet, formula));
-          return;
-        }
-        const v = constant(plan.type, f, i, j, totals, idOf);
-        if (v !== null) put(r, 2 + j, { v });
-      });
-    }
+/** A generated large project's document. */
+export function largeDoc(o: LargeOptions): Doc {
+  const p = new Project(resolveSchema(parseSchema(SCHEMA).schema));
+  for (const plan of sheetsOf(o)) {
+    const sheet = p.addSheet(plan.name);
+    const rows = [...plan.rows];
+    p.insert(sheet, "row", 1, rows.length);
+    p.insert(sheet, "col", 1, plan.width);
+    const s = p.wb.sheet(sheet);
+    const rowIds = s.rows.order();
+    const colIds = s.cols.order();
+    const cells = p.doc.sheets.get(sheet)!.cells;
+    rows.forEach((row, r) =>
+      row.forEach((v, c) => {
+        if (v === null) return;
+        const content: Content = typeof v === "string" && v.startsWith("=") ? p.parseInput(sheet, v) : { v };
+        cells.set(cellKey(rowIds[r]!, colIds[c]!), content);
+      }),
+    );
   }
   return cloneDoc(p.doc);
+}
+
+/** A generated large project as the rows form of `init --from` (docFromRowLines), a line at a time. */
+export function* largeRowLines(o: LargeOptions): Generator<string> {
+  yield JSON.stringify({ format: "sapwood-rows" });
+  for (const plan of sheetsOf(o)) {
+    yield JSON.stringify({ sheet: plan.name });
+    for (const row of plan.rows) yield JSON.stringify(row);
+  }
 }
 
 /** A field's constant value, for entity `i` of its type. */

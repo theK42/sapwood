@@ -12,20 +12,71 @@ const K = new Uint32Array([
   0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-export function sha256(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  const bitLen = bytes.length * 8;
-  const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(padded.length - 8, Math.floor(bitLen / 2 ** 32));
-  view.setUint32(padded.length - 4, bitLen >>> 0);
+/** SHA-256 of text given in parts, as if joined: for files too large to be one string. */
+export class Sha256 {
+  private readonly h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  private readonly w = new Uint32Array(64);
+  /** Bytes not yet a whole 64-byte block. */
+  private readonly rest = new Uint8Array(64);
+  private restLen = 0;
+  /** UTF-8 bytes given so far. */
+  bytes = 0;
+  private readonly enc = new TextEncoder();
+  /** A part's last character, when it's the first half of a surrogate pair split across parts. */
+  private high = "";
 
-  const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
-  const w = new Uint32Array(64);
-  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
-  for (let off = 0; off < padded.length; off += 64) {
+  update(text: string): this {
+    if (this.high) {
+      text = this.high + text;
+      this.high = "";
+    }
+    const last = text.charCodeAt(text.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      this.high = text.slice(-1);
+      text = text.slice(0, -1);
+    }
+    this.add(this.enc.encode(text));
+    return this;
+  }
+
+  private add(bytes: Uint8Array): void {
+    this.bytes += bytes.length;
+    let i = 0;
+    if (this.restLen) {
+      const n = Math.min(64 - this.restLen, bytes.length);
+      this.rest.set(bytes.subarray(0, n), this.restLen);
+      this.restLen += n;
+      i = n;
+      if (this.restLen < 64) return;
+      this.block(this.rest, 0);
+      this.restLen = 0;
+    }
+    for (; i + 64 <= bytes.length; i += 64) this.block(bytes, i);
+    this.rest.set(bytes.subarray(i), 0);
+    this.restLen = bytes.length - i;
+  }
+
+  /** The hash, as lowercase hex. Give no more parts after. */
+  digest(): string {
+    if (this.high) {
+      this.add(this.enc.encode(this.high)); // a lone surrogate, encoded as TextEncoder does
+      this.high = "";
+    }
+    const bitLen = this.bytes * 8;
+    const tail = new Uint8Array(this.restLen + 9 <= 64 ? 64 : 128);
+    tail.set(this.rest.subarray(0, this.restLen));
+    tail[this.restLen] = 0x80;
+    const view = new DataView(tail.buffer);
+    view.setUint32(tail.length - 8, Math.floor(bitLen / 2 ** 32));
+    view.setUint32(tail.length - 4, bitLen >>> 0);
+    for (let off = 0; off < tail.length; off += 64) this.block(tail, off);
+    return [...this.h].map((x) => x.toString(16).padStart(8, "0")).join("");
+  }
+
+  private block(bytes: Uint8Array, off: number): void {
+    const { h, w } = this;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
     for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
     for (let i = 16; i < 64; i++) {
       const a = w[i - 15]!, b = w[i - 2]!;
@@ -47,5 +98,8 @@ export function sha256(text: string): string {
     h[0] = (h[0]! + a!) >>> 0; h[1] = (h[1]! + b!) >>> 0; h[2] = (h[2]! + c!) >>> 0; h[3] = (h[3]! + d!) >>> 0;
     h[4] = (h[4]! + e!) >>> 0; h[5] = (h[5]! + f!) >>> 0; h[6] = (h[6]! + g!) >>> 0; h[7] = (h[7]! + hh!) >>> 0;
   }
-  return [...h].map((x) => x.toString(16).padStart(8, "0")).join("");
+}
+
+export function sha256(text: string): string {
+  return new Sha256().update(text).digest();
 }

@@ -12,7 +12,8 @@ describe("core", () => {
   // tests' sake, so this keeps the library itself free of Node APIs.
   it("has no Node imports outside tests", () => {
     const dir = new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
-    const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+    // node.ts is the Node-only entry (`@thek42/sapwood-core/node`), which the browser never imports.
+    const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "node.ts");
     expect(files.length).toBeGreaterThan(0);
     for (const f of files) expect(readFileSync(join(dir, f), "utf8"), f).not.toMatch(/from\s+["']node:|require\(|\bprocess\./);
   });

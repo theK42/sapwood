@@ -241,7 +241,7 @@ describe("two tasks on KRBSG", () => {
     expect(r.conflicts).toEqual([]);
     const head = Project.fromDoc(r.state);
     expect(validate(head).issues).toEqual([]);
-    const root = JSON.parse(exportJson(head).find((f) => f.path === "root.json")!.content);
+    const root = JSON.parse(exportJson(head).find((f) => f.path === "root.json")!.parts.join(""));
     expect(Object.keys(root.types.Weapon)).toEqual(["Blaster", "Cannon", "Laser"]);
     // Mine's rename was re-run on the head, so it reached theirs' new weapon too.
     expect(root.types.Weapon.Laser.projectiles).toEqual([{ type: "Projectile", id: "Pellet" }]);

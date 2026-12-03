@@ -4,7 +4,8 @@
 
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { SAPWOOD_VERSION } from "@thek42/sapwood-core";
+import { docFromJson, SAPWOOD_VERSION } from "@thek42/sapwood-core";
+import { writeSnapshot } from "./snapshots.ts";
 
 /**
  * The tables as of database version 1. Frozen: a change to the tables (or to the JSON stored in
@@ -122,6 +123,21 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!has("tokens", "last_used")) db.sql.exec("ALTER TABLE tokens ADD COLUMN last_used TEXT;");
       // The GitHub account a user signed in with first, by its numeric ID (logins can be renamed).
       if (!has("users", "github_id")) db.sql.exec("ALTER TABLE users ADD COLUMN github_id INTEGER; CREATE UNIQUE INDEX users_github_id ON users (github_id);");
+    },
+  },
+  {
+    to: 2,
+    what: "snapshots stored in pieces, each piece once however many snapshots share it",
+    up(db) {
+      // DESIGN §12.4: a whole document as one string fails past about 512 MB, and a full copy at
+      // every snapshot grows with the project rather than with what changed (snapshots.ts).
+      db.sql.exec(`
+        CREATE TABLE doc_pieces (hash TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE snapshot_pieces (commit_id TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (commit_id, seq));
+      `);
+      // Snapshots from before were whole documents; any that exist are small enough to have been one string.
+      for (const r of db.all<{ commit_id: string; doc: string }>("SELECT commit_id, doc FROM snapshots")) writeSnapshot(db, r.commit_id, docFromJson(JSON.parse(r.doc)));
+      db.sql.exec("DROP TABLE snapshots");
     },
   },
 ];

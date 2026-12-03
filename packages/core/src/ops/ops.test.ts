@@ -13,7 +13,7 @@ const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`,
 const KRBSG_SCHEMA = fixture("schema.yaml");
 const KRBSG = fixture("project.yaml");
 const krbsg = () => loadProject(KRBSG_SCHEMA, KRBSG).project;
-const root = (p: Project) => JSON.parse(exportJson(p, { allowInvalid: true }).find((f) => f.path === "root.json")!.content);
+const root = (p: Project) => JSON.parse(exportJson(p, { allowInvalid: true }).find((f) => f.path === "root.json")!.parts.join(""));
 const text = (p: Project, sheet: string, a1: string) => {
   const v = p.engine.get(p.sheetId(sheet), a1);
   return v === null ? "" : String(v);

@@ -91,7 +91,7 @@ describe("the MCP server, on a local project file", () => {
       ],
     });
     expect(r).toEqual({ error: false, text: "Applied 2 patches.\nValidation now: 0 errors, 0 warnings." });
-    expect(JSON.parse(readFileSync(file, "utf8"))).toBeTruthy();
+    expect(JSON.parse(readFileSync(file, "utf8").split("\n")[0]!)).toMatchObject({ format: "sapwood-doc", lines: true }); // saved, in lines
     expect(await json("get", { id: "w1" })).toMatchObject({ shots: ["a1", "a3"] });
 
     // A refusal comes back as a tool error with the API's code, and nothing is applied.

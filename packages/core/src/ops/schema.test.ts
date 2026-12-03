@@ -60,7 +60,7 @@ function base(): Project {
 
 const issues = (p: Project) => validate(p).issues.map((i) => `${i.code}: ${i.message}`);
 const cell = (p: Project, a1: string, sheet = "S") => p.engine.get(p.sheetId(sheet), a1);
-const rootJson = (p: Project) => JSON.parse(exportJson(p, { allowInvalid: true }).find((f) => f.path === "root.json")!.content);
+const rootJson = (p: Project) => JSON.parse(exportJson(p, { allowInvalid: true }).find((f) => f.path === "root.json")!.parts.join(""));
 
 /** Undo gives back exactly the starting document, and the engine agrees with a rebuilt one. */
 function undoes(p: Project, start: Doc, ...edits: Edit[]) {

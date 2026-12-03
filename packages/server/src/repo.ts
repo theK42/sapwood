@@ -9,10 +9,11 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  applyOps, ApiError, cellTouches, cloneDoc, conflictId, display, docFromJson, docsEqual, docToJson, entityTouches, numberToCol, rebase, reconcile, Sapwood,
+  applyOps, ApiError, cellTouches, cloneDoc, conflictId, display, docsEqual, entityTouches, numberToCol, rebase, reconcile, Sapwood,
   type CellAddress, type Change, type Conflict, type Doc, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidationJson,
 } from "@thek42/sapwood-core";
 import { now, type Db } from "./db.ts";
+import { readSnapshot, writeSnapshot } from "./snapshots.ts";
 
 export type RepoErrorCode = "not-found" | "exists" | "conflict" | "invalid" | "state" | "bad-request" | "forbidden" | "upstream" | "stale";
 
@@ -287,7 +288,7 @@ export class Repo {
       const id = newId();
       const at = now();
       this.db.run("INSERT INTO commits (id, branch, depth, parent, parent2, task, author, message, at) VALUES (?, 'main', 0, NULL, NULL, NULL, ?, ?, ?)", id, author, message, at);
-      this.db.run("INSERT INTO snapshots (commit_id, doc) VALUES (?, ?)", id, JSON.stringify(docToJson(doc)));
+      writeSnapshot(this.db, id, doc);
       this.db.run("INSERT INTO branches (name, parent, fork_commit, head, archived, created_by, created_at) VALUES ('main', NULL, NULL, ?, 0, ?, ?)", id, author, at);
       this.db.setMeta("initialized", at);
       return this.commit(id);
@@ -503,9 +504,9 @@ export class Repo {
         doc = cloneDoc(cached);
         break;
       }
-      const snap = this.db.one<{ doc: string }>("SELECT doc FROM snapshots WHERE commit_id = ?", c);
+      const snap = readSnapshot(this.db, c);
       if (snap) {
-        doc = docFromJson(JSON.parse(snap.doc));
+        doc = snap;
         break;
       }
       chain.push(c);
@@ -1120,7 +1121,7 @@ export class Repo {
     const depth = this.commitRow(parent).depth + 1;
     this.db.run("INSERT INTO commits (id, branch, depth, parent, parent2, task, author, message, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, branch, depth, parent, parent2, task, author, message, now());
     ops.forEach((op, i) => this.db.run("INSERT INTO commit_ops (commit_id, seq, op) VALUES (?, ?, ?)", id, i, JSON.stringify(op)));
-    if (depth % this.snapshotEvery === 0) this.db.run("INSERT INTO snapshots (commit_id, doc) VALUES (?, ?)", id, JSON.stringify(docToJson(state)));
+    if (depth % this.snapshotEvery === 0) writeSnapshot(this.db, id, state);
     this.db.run("UPDATE branches SET head = ? WHERE name = ?", id, branch);
     if (addToNet && this.branch(branch).parent !== null) {
       const b = this.base(branch);

@@ -988,7 +988,7 @@ At ≤100k entities, a branch's full state fits comfortably in memory (at 2M row
 | `tasks` | id, branch, owner, name, base commit, state |
 | `task_changes` | task id, sequence, ops and their inverse (JSON), undone. One row per change, for undo and redo |
 | `current_tasks` | user, branch → task: each user's current task per branch |
-| `snapshots` | commit id → serialized full state, taken every N commits for fast checkout of history |
+| `snapshot_pieces`, `doc_pieces` | each snapshot (taken every N commits, for fast checkout of history) as the document's lines in order, each line stored once under its hash and shared by every snapshot that has it (§12.4; until 2026-12-02, `snapshots`: the whole document as one JSON value) |
 | `users`, `tokens`, `audit` | as named |
 
 Loading a branch means: nearest snapshot, then replay ops. This is closer to a git server than to a CRUD app.
@@ -996,7 +996,7 @@ Loading a branch means: nearest snapshot, then replay ops. This is closer to a g
 **Versions and migrations** (2026-12-01). Data outlives the Sapwood that wrote it, so both stored forms carry a version, and a newer Sapwood reads an older one while an older Sapwood refuses a newer one:
 
 - **The database** keeps its version in `meta` (`db_version`, and `db_version_by`, the Sapwood that set it). `MIGRATIONS` in `packages/server/src/db.ts` are numbered steps; opening a database runs the ones past its version, in one transaction with setting the new version, so a failed step changes nothing. Before an older database (one that has a version) is moved forward, a copy is made beside it with `VACUUM INTO` (`sapwood.sqlite.v<n>.bak`), and `sapwood-server` says what it did. A database at a newer version than this Sapwood knows is refused, naming both versions. Version 1 is the tables as of 2026-12-01; a database from before versions were kept is brought to it in place, as the server did on every start before.
-- **The document form** (`DocJson`: a `sapwood.json` project file, and the server's snapshots) has `version`, `DOC_VERSION` in `packages/core/src/ops/doc.ts`. `DOC_STEPS[n]` turns version `n` into `n + 1`; `docFromJson` takes an older document through them and refuses a newer one. A project file is written back at the current version when it's next saved.
+- **The document form** has `version`, `DOC_VERSION` in `packages/core/src/ops/doc.ts`. `DOC_STEPS[n]` turns version `n` into `n + 1`; `docFromJson` takes an older document through them and refuses a newer one. A project file is written back at the current version when it's next saved. Since version 2 (2026-12-02, §12.4), project files and snapshots are in lines (`packages/core/src/ops/doclines.ts`): a header with the version, schema and packs, then each sheet and its rows in pieces, read and written a line at a time; `DocJson`, the whole document as one JSON value, is what the HTTP `/doc` routes send, and how version 1 files are read.
 - **Ops** are stored as JSON in `commit_ops`, `task_changes` and `branches.net`, and replayed whenever history is read, so their form is part of the database's version. A change to an op that old JSON wouldn't still read as meant (a field renamed, a meaning changed) is a database migration that rewrites the stored ops; a new op, or a new optional field that defaults to the old behaviour, needs none. The same holds for other JSON stored in the database (token scopes, OAuth clients).
 - **Rules:** a released step is never edited (a fix is a further step); the frozen `SCHEMA_V1` is never edited; each step says, in its `what`, what it changes. Tests open databases at each older version, one at a newer version, and a failing step (`db.test.ts`), and documents at older and newer versions (`docversion.test.ts`).
 
@@ -1031,7 +1031,7 @@ Performance targets at 10k entities (to be checked as we go):
 **1. Measure on a generated project.** A generator makes a project shaped like that import (a few sheets of 250k–800k rows, many small ones, mostly text, a setting for the share of formulas), and the benches run at 0%, 2% and 20% formulas. Real data is needed only at the end.
 
 **2. Stored in pieces, read and written as streams.** No form of a whole project is ever one string.
-- **Snapshots:** each sheet's rows in pieces (about 10k rows each), every piece stored once under the hash of its contents (a `snapshot_pieces` table) and a snapshot listing its pieces, so a piece no commit has changed is shared by every snapshot that has it, and a snapshot costs about the size of what changed. A database migration.
+- **Snapshots:** each sheet's rows in pieces (about 2k rows each), every piece stored once under the hash of its contents (a `snapshot_pieces` table) and a snapshot listing its pieces, so a piece no commit has changed is shared by every snapshot that has it, and a snapshot costs about the size of what changed. A database migration.
 - **The project file** (`sapwood.json`): `DOC_VERSION` 2 is one JSON value per line: a header (format, version, schema, packs), then each sheet's header and its cells in pieces. Read and written a line at a time; a `DOC_STEPS` step reads version 1. `init --from` and `--doc` read it the same way.
 - **Export:** each file written as it's made, not built as one string.
 - **The HTTP routes that send a whole document** (`/doc`) are replaced by the sheet reads of step 5 for large projects.

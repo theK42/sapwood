@@ -290,10 +290,16 @@ export function primeResolved(schema: ResolvedSchema): void {
  * step in DOC_STEPS that turns the one before into it: older documents (project files, and the
  * server's snapshots) are read through the steps, and newer ones refused.
  */
-export const DOC_VERSION = 1;
+export const DOC_VERSION = 2;
 
-/** Steps between versions: DOC_STEPS[n] turns a version n document into version n + 1. Never changed once released. */
-const DOC_STEPS: Record<number, (json: Record<string, unknown>) => Record<string, unknown>> = {};
+/**
+ * Steps between versions: DOC_STEPS[n] turns a version n document into version n + 1. Never changed once released.
+ * A step works on the whole-JSON form; a change to the lines form (doclines.ts) will need a step for its lines too.
+ */
+const DOC_STEPS: Record<number, (json: Record<string, unknown>) => Record<string, unknown>> = {
+  // 2 (2026-12-02): the lines form (doclines.ts) for files and snapshots. The document itself didn't change.
+  1: (j) => j,
+};
 
 /**
  * A document as JSON, exactly: tombstones, cell contents (formulas as bound expressions,

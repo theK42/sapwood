@@ -1,11 +1,13 @@
-// A project kept in a local file, `sapwood.json`: the whole document as JSON (docToJson).
-// Without a server this is where the CLI reads and writes; each command loads the file,
-// and a command that changes the project saves it again.
+// A project kept in a local file, `sapwood.json`: the document in lines (core's doclines.ts),
+// read and written a line at a time so a large project never becomes one string (DESIGN §12.4).
+// Files from before (version 1: the whole document as one JSON value) are read too, and are
+// written in lines when next saved. Without a server this is where the CLI reads and writes;
+// each command loads the file, and a command that changes the project saves it again.
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { docFromJson, docToJson, Sapwood } from "@thek42/sapwood-core";
-import { saveFile } from "./fsutil.ts";
+import { docFromAnyLines, docLines, Sapwood, type Doc } from "@thek42/sapwood-core";
+import { readLinesSync, writeLinesSync } from "@thek42/sapwood-core/node";
 import { UsageError } from "./values.ts";
 
 export const PROJECT_FILE = "sapwood.json";
@@ -26,16 +28,16 @@ export function findProject(cwd: string, explicit?: string): string {
 }
 
 export function loadProjectFile(file: string): Sapwood {
-  let json: unknown;
+  let doc: Doc;
   try {
-    json = JSON.parse(readFileSync(file, "utf8"));
+    doc = docFromAnyLines(readLinesSync(file));
   } catch (e) {
     throw new UsageError(`Can't read ${file}: ${(e as Error).message}`);
   }
-  return Sapwood.fromDoc(docFromJson(json));
+  return Sapwood.fromDoc(doc);
 }
 
 /** Save, replacing the file in one step so an interrupted save leaves the old one whole. */
 export function saveProjectFile(file: string, s: Sapwood): void {
-  saveFile(file, JSON.stringify(docToJson(s.doc), null, 1) + "\n");
+  writeLinesSync(file, docLines(s.doc));
 }

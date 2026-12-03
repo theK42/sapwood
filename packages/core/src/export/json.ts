@@ -12,7 +12,7 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 import { parseCell, Json, Ref, type FieldValue } from "../project/values.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
-import { sha256 } from "./sha256.ts";
+import { Sha256 } from "./sha256.ts";
 
 export interface ExportOptions {
   branch?: string;
@@ -26,9 +26,79 @@ export interface ExportOptions {
   allowInvalid?: boolean;
 }
 
+/**
+ * An exported file. Its text is in parts, to be written or sent one after another: a large
+ * pack's file can be past the size one string can be (DESIGN §12.4). `exportText` joins a small one.
+ */
 export interface ExportFile {
   path: string;
-  content: string;
+  parts: readonly string[];
+  /** Its size in UTF-8 bytes. */
+  bytes: number;
+  /** The SHA-256 of its UTF-8 bytes, as lowercase hex. */
+  sha256: string;
+}
+
+/** An exported file from its whole text. */
+export function exportFile(path: string, text: string): ExportFile {
+  return fileOf(path, [text]);
+}
+
+/** An exported file from its text in parts, as if joined. */
+export function exportFileOf(path: string, parts: string[]): ExportFile {
+  return fileOf(path, parts);
+}
+
+/** A file's whole text: for files known to be small (tests, the manifest). */
+export const exportText = (f: ExportFile): string => f.parts.join("");
+
+function fileOf(path: string, parts: string[]): ExportFile {
+  const h = new Sha256();
+  for (const p of parts) h.update(p);
+  return { path, parts, bytes: h.bytes, sha256: h.digest() };
+}
+
+/** Parts are gathered up to about this many characters. */
+const PART = 1 << 20;
+
+/**
+ * JSON.stringify(value, null, 2) + "\n", exactly, in parts of about PART characters: objects down
+ * to `depth` levels are written a key at a time (a pack's file: its types, then their entities),
+ * and what's below them by JSON.stringify, each indented to where it goes.
+ */
+export function prettyParts(value: JsonOut, depth = 3): string[] {
+  const parts: string[] = [];
+  let cur: string[] = [];
+  let size = 0;
+  const put = (s: string) => {
+    cur.push(s);
+    size += s.length;
+    if (size >= PART) {
+      parts.push(cur.join(""));
+      cur = [];
+      size = 0;
+    }
+  };
+  const write = (v: JsonOut, indent: string, d: number) => {
+    if (d < depth && v !== null && typeof v === "object" && !Array.isArray(v)) {
+      const keys = Object.keys(v).filter((k) => v[k] !== undefined);
+      if (!keys.length) return put("{}");
+      const inner = indent + "  ";
+      put("{\n");
+      keys.forEach((k, i) => {
+        put(`${inner}${JSON.stringify(k)}: `);
+        write(v[k]!, inner, d + 1);
+        put(i < keys.length - 1 ? ",\n" : "\n");
+      });
+      return put(`${indent}}`);
+    }
+    const text = JSON.stringify(v, null, 2);
+    put(indent ? text.replaceAll("\n", `\n${indent}`) : text);
+  };
+  write(value, "", 0);
+  put("\n");
+  if (cur.length) parts.push(cur.join(""));
+  return parts;
 }
 
 export class ExportRefused extends Error {
@@ -148,10 +218,9 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
     doc.types = sorted(packs.get(pack)!, (byId) => sorted(byId, (x) => x));
     const s = singletons.get(pack);
     if (s) doc.singletons = sorted(s, (x) => x);
-    const content = JSON.stringify(doc, null, 2) + "\n";
-    const file = `${p.name}.json`;
-    files.push({ path: file, content });
-    listed.push({ name: p.name, parent: p.parent, file, sha256: sha256(content) });
+    const f = fileOf(`${p.name}.json`, prettyParts(doc));
+    files.push(f);
+    listed.push({ name: p.name, parent: p.parent, file: f.path, sha256: f.sha256 });
   }
   const manifest: { [k: string]: JsonOut } = {};
   if (opts.branch !== undefined) manifest.branch = opts.branch;
@@ -160,7 +229,7 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
   if (opts.schemaVersion !== undefined) manifest.schemaVersion = opts.schemaVersion;
   if (v.errors > 0) manifest.invalid = { errors: v.errors };
   manifest.packs = listed;
-  files.unshift({ path: "manifest.json", content: JSON.stringify(manifest, null, 2) + "\n" });
+  files.unshift(exportFile("manifest.json", JSON.stringify(manifest, null, 2) + "\n"));
   return files;
 }
 

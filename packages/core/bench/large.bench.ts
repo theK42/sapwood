@@ -1,4 +1,4 @@
-// Memory and timings on a generated large project (bench/large.ts; DESIGN §12.4):
+// Memory and timings on a generated large project (src/testing/large.ts; DESIGN §12.4):
 // making the document, its size as JSON, building a project from it, validating, and an edit.
 //
 //   node --expose-gc --max-old-space-size=24000 packages/core/bench/large.bench.ts [rows] [formula share]
@@ -8,7 +8,7 @@
 import { docToJson, type Doc } from "../src/ops/doc.ts";
 import { Project } from "../src/project/project.ts";
 import { validate } from "../src/project/validate.ts";
-import { largeDoc } from "./large.ts";
+import { largeDoc } from "../src/testing/large.ts";
 
 const rows = Number(process.argv[2] ?? 100_000);
 const formulas = Number(process.argv[3] ?? 0);

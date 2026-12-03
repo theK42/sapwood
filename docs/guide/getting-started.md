@@ -176,6 +176,24 @@ sapwood init --schema schema.yaml --from project.yaml
 
 Rows can also be pasted into a sheet in the web app, from Excel or Google Sheets.
 
+For a large import (hundreds of thousands of rows), YAML is slow to read and has to be read
+whole. `--from` also takes the same thing as one JSON value a line, which is read a line at a
+time: a first line saying what it is (with any packs), then a line naming each sheet, then
+its rows, each a JSON list.
+
+```jsonl
+{"format": "sapwood-rows", "packs": [{"name": "dlc", "parent": "root"}]}
+{"sheet": "Weapons"}
+["# Weapon", "id", "projectiles", "cooldown"]
+["Weapon", "Blaster", "[\"BlasterBolt\"]", 0.5]
+["Weapon", "Shotgun", "[\"BlasterBolt\",\"BlasterBolt\"]", "=D2*2"]
+{"sheet": "Projectiles", "pack": "dlc"}
+["Projectile", "BlasterBolt", 900, 2]
+```
+
+A sheet line can also give `kind` (`data` or `scratch`) and `layouts`, as in project.yaml.
+Formulas may name sheets that come later in the file.
+
 ## With a team: the server and the web app
 
 On a server, people sign in (with GitHub, or with tokens), edit in the browser's

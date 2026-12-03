@@ -34,7 +34,7 @@ describe("document versions", () => {
         return { ...rest, packs: bundles };
       },
     };
-    const v1 = json();
+    const v1 = { ...json(), version: 1 };
     expect(upgradeDocJson(v1, steps, 3)).toEqual({ ...v1, version: 3 });
     expect(upgradeDocJson({ ...v1, version: 3 }, steps, 3)).toEqual({ ...v1, version: 3 });
     expect(() => upgradeDocJson(v1, { 1: steps[1] }, 3)).toThrow("No step from Sapwood document version 2 to 3");

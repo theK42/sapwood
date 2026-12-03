@@ -28,6 +28,7 @@ export { durationSeconds, showDate, showDuration, type TimeKind } from "./formul
 export { formulaR1C1, moveFormula } from "./formula/bind.ts";
 export type { ColId, PackId, RowId, SheetId, SheetKind } from "./formula/model.ts";
 export * from "./ops/doc.ts";
+export * from "./ops/doclines.ts";
 export * from "./ops/ops.ts";
 export * from "./ops/check.ts";
 export {

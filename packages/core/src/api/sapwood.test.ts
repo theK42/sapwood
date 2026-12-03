@@ -433,7 +433,7 @@ describe("singletons", () => {
   it("in patches and the export", () => {
     const s = small();
     s.apply([{ op: "setSingleton", type: "Config", fields: { lives: 3, best: "w1" } }, { op: "set", id: "w1", fields: { damage: 12 } }]);
-    const root = JSON.parse(s.export().find((f) => f.path === "root.json")!.content);
+    const root = JSON.parse(s.export().find((f) => f.path === "root.json")!.parts.join(""));
     expect(root.singletons).toEqual({ Config: { lives: 3, best: { type: "Weapon", id: "w1" } } });
     s.undo();
     expect(s.singleton("Config")).toEqual({ $type: "Config", $pack: "root" });

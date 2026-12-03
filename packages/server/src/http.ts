@@ -15,7 +15,7 @@ import { Hono, type Context } from "hono";
 import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  ApiError, checkOps, docToJson, ExportRefused, needsDeveloper, OpError, PACK_OP_KINDS, Sapwood, sha256, whereFilter,
+  ApiError, checkOps, docToJson, ExportRefused, needsDeveloper, OpError, PACK_OP_KINDS, Sapwood, whereFilter,
   type ApiErrorCode, type ExportFile, type JsonValue, type Patch, type QueryOptions,
 } from "@thek42/sapwood-core";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
@@ -648,7 +648,7 @@ function reads(app: Hono<Env>, prefix: string, place: (c: C) => Place): void {
   /** The export's files (§10), each with the ETag its download will carry. */
   app.get(`${prefix}/export`, (c) => {
     const files = place(c).files(c.req.query("allowInvalid") === "1");
-    return c.json({ files: files.map((f) => ({ path: f.path, etag: etag(f), bytes: Buffer.byteLength(f.content) })) });
+    return c.json({ files: files.map((f) => ({ path: f.path, etag: etag(f), bytes: f.bytes })) });
   });
   app.get(`${prefix}/export/:path{.+}`, (c) => {
     const path = c.req.param("path");
@@ -659,7 +659,17 @@ function reads(app: Hono<Env>, prefix: string, place: (c: C) => Place): void {
     const tag = etag(f);
     const headers = { ETag: tag, "Cache-Control": "no-cache" };
     if (matches(c.req.header("if-none-match"), tag)) return c.body(null, 304, headers);
-    return c.body(f.content, 200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+    // Sent a part at a time: a large pack's file can be past the size one string can be.
+    const enc = new TextEncoder();
+    const parts = f.parts;
+    let i = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (i < parts.length) ctl.enqueue(enc.encode(parts[i++]!));
+        else ctl.close();
+      },
+    });
+    return c.body(stream, 200, { ...headers, "Content-Type": "application/json; charset=utf-8", "Content-Length": String(f.bytes) });
   });
 }
 
@@ -722,7 +732,7 @@ function revOf(b: Record<string, unknown>): { rev?: number } {
   return { rev: b.rev as number };
 }
 
-const etag = (f: ExportFile): string => `"${sha256(f.content)}"`;
+const etag = (f: ExportFile): string => `"${f.sha256}"`;
 const matches = (header: string | undefined, tag: string): boolean => header !== undefined && (header.trim() === "*" || header.split(",").some((t) => t.trim().replace(/^W\//, "") === tag));
 
 const roleRank = (r: Role): number => ["viewer", "editor", "developer", "admin"].indexOf(r);

@@ -5,7 +5,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { docFromJson, docsEqual, Sapwood, SAPWOOD_VERSION } from "@thek42/sapwood-core";
+import { docFromAnyLines, docsEqual, Sapwood, SAPWOOD_VERSION } from "@thek42/sapwood-core";
+import { loadDefinitionFile, readLinesSync } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -33,7 +34,7 @@ export interface AdminFiles {
 
 const HELP = `Usage: sapwood-server <command> [options]
 
-  init --admin <github login> [--schema <file>] [--from <project.yaml> | --doc <sapwood.json> | --sample]
+  init --admin <github login> [--schema <file>] [--from <project.yaml or rows file> | --doc <sapwood.json> | --sample]
                          Make the database, its first Admin and the project's first commit;
                          --sample starts it from the KRBSG sample, a small game's data
   user add <login> --role <viewer|editor|developer|admin>
@@ -166,8 +167,10 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
         p.values.sample
           ? Sapwood.load(...sample(io.files))
           : p.values.doc !== undefined
-          ? Sapwood.fromDoc(docFromJson(JSON.parse(read(p.values.doc))))
-          : Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), p.values.from === undefined ? { sheets: [] } : read(p.values.from));
+          ? Sapwood.fromDoc(docFromAnyLines(readLinesSync(resolve(io.cwd, p.values.doc as string))))
+          : p.values.from === undefined
+          ? Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), { sheets: [] })
+          : loadDefinitionFile(p.values.schema === undefined ? "" : read(p.values.schema), resolve(io.cwd, p.values.from as string));
       const db = open(p.values);
       try {
         const repo = new Repo(db);

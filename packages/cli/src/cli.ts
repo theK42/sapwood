@@ -2,12 +2,13 @@
 // through a Backend: a local project file (sapwood.json, store.ts) or a Sapwood server
 // (remote.ts). Login, branches, tasks and tokens are the server's.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { ApiError, Sapwood, SAPWOOD_VERSION, type CellAddress, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
+import { loadDefinitionFile, writeTextSync } from "@thek42/sapwood-core/node";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
 import { Client, configPath, enc, readConfig, RemoteBackend, ServerError, serverUrl, writeConfig, type Config, type Fetch, type ReadAt, type TaskJson } from "./remote.ts";
 import { findProject, loadProjectFile, PROJECT_FILE, saveProjectFile } from "./store.ts";
@@ -54,7 +55,7 @@ Working with a server
   token create --name <n> [--read-only] [--no-land] [--only-branch <b>]… [--role <r>] [--expires <date>]
 
 A local project file
-  init [--schema <file>] [--from <project.yaml>] [--force]
+  init [--schema <file>] [--from <project.yaml or rows file>] [--force]
                                   Start a project in ${PROJECT_FILE} here
   init --sample [--force]         Start one from the KRBSG sample: a small space shooter's
                                   data, with traits, unions, rules and a wizard, to explore
@@ -248,7 +249,9 @@ async function command(argv: string[], io: Io): Promise<number> {
       const sample = io.sample ?? SOURCE_SAMPLE();
       const s = p.values.sample
         ? Sapwood.loadChecked(read(join(sample, "schema.yaml")), read(join(sample, "project.yaml")))
-        : Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), p.values.from === undefined ? { sheets: [] } : read(p.values.from));
+        : p.values.from === undefined
+        ? Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), { sheets: [] })
+        : loadDefinitionFile(p.values.schema === undefined ? "" : read(p.values.schema), resolve(io.cwd, p.values.from as string));
       mkdirSync(dirname(file), { recursive: true });
       saveProjectFile(file, s);
       const v = s.validate();
@@ -477,7 +480,7 @@ async function command(argv: string[], io: Io): Promise<number> {
       for (const f of files) {
         const path = join(out, f.path);
         mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, f.content);
+        writeTextSync(path, f.parts);
       }
       io.out(`Exported ${plural(files.length, "file")} to ${out}.`);
       return 0;

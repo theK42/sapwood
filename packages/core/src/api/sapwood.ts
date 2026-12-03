@@ -26,7 +26,7 @@ import type { FieldDef, FieldType, Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
 import { canSplit, canSpread, fieldColumns, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
-import { loadProject, type ProjectDef } from "../project/load.ts";
+import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify } from "../project/rows.ts";
 import { validate } from "../project/validate.ts";
@@ -238,6 +238,13 @@ export class Sapwood {
     const { bad } = checkSchemaText(schemaYaml);
     if (bad.length) throw badSchema(bad);
     return Sapwood.load(schemaYaml, def);
+  }
+
+  /** A new project from the rows form (docFromRowLines), refusing a schema with problems as `loadChecked` does. */
+  static loadRowsChecked(schemaYaml: string, lines: Iterable<string>): Sapwood {
+    const { bad } = checkSchemaText(schemaYaml);
+    if (bad.length) throw badSchema(bad);
+    return Sapwood.fromDoc(docFromRowLines(schemaYaml, lines).doc);
   }
 
   static fromDoc(doc: Doc): Sapwood {

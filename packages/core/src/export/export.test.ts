@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { loadProject, type ProjectDef } from "../project/load.ts";
-import { exportJson, ExportRefused } from "./json.ts";
-import { sha256 } from "./sha256.ts";
+import { exportFileOf, exportJson, ExportRefused, prettyParts, type JsonOut } from "./json.ts";
+import { Sha256, sha256 } from "./sha256.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const KRBSG_SCHEMA = fixture("schema.yaml");
 const KRBSG = fixture("project.yaml");
 const krbsg = () => loadProject(KRBSG_SCHEMA, KRBSG).project;
-const file = (files: { path: string; content: string }[], path: string) => files.find((f) => f.path === path)!.content;
+const file = (files: { path: string; parts: readonly string[] }[], path: string) => files.find((f) => f.path === path)!.parts.join("");
 
 describe("SHA-256", () => {
   it("matches the standard test vectors", () => {
@@ -23,6 +23,48 @@ describe("SHA-256", () => {
       for (const text of ["a".repeat(n), "é".repeat(n), "🌲".repeat(n)])
         expect(sha256(text), `${n}`).toBe(createHash("sha256").update(text, "utf8").digest("hex"));
     }
+  });
+
+  it("gives the same hash for text given in parts, however it's cut", () => {
+    const text = "aé🌲".repeat(300) + "x".repeat(130);
+    const want = createHash("sha256").update(text, "utf8").digest("hex");
+    for (const cuts of [[1], [63, 64], [5, 6, 7, 200], [2, 3, 4]]) {
+      // Cuts by UTF-16 position: some split a surrogate pair between parts.
+      const h = new Sha256();
+      let at = 0;
+      for (const c of [...cuts, text.length]) {
+        h.update(text.slice(at, Math.max(at, c)));
+        at = Math.max(at, c);
+      }
+      expect(h.bytes).toBe(Buffer.byteLength(text));
+      expect(h.digest(), cuts.join(",")).toBe(want);
+    }
+  });
+});
+
+describe("files in parts", () => {
+  it("writes exactly what JSON.stringify(value, null, 2) does", () => {
+    const values: JsonOut[] = [
+      {},
+      { a: {} },
+      { pack: "root", parent: null, types: { Weapon: { b: { x: [1, { y: "a\nb" }], z: {} }, a: { n: null } }, Empty: {} } },
+      [1, [2, { a: 3 }]],
+      "text",
+      { deep: { er: { still: { deeper: { k: [true] } } } } },
+    ];
+    for (const v of values) for (const depth of [0, 1, 3, 9]) expect(prettyParts(v, depth).join(""), JSON.stringify(v)).toBe(JSON.stringify(v, null, 2) + "\n");
+  });
+
+  it("cuts a large file into parts of about a megabyte, with its size and hash", () => {
+    const types: { [k: string]: JsonOut } = {};
+    for (let i = 0; i < 30_000; i++) types[`e${i}`] = { name: `entity number ${i}`, tags: ["a", "b"], value: i };
+    const parts = prettyParts({ pack: "root", types: { Thing: types } });
+    expect(parts.length).toBeGreaterThan(1);
+    const f = exportFileOf("root.json", parts);
+    const text = JSON.stringify({ pack: "root", types: { Thing: types } }, null, 2) + "\n";
+    expect(parts.join("")).toBe(text);
+    expect(f.bytes).toBe(Buffer.byteLength(text));
+    expect(f.sha256).toBe(sha256(text));
   });
 });
 
