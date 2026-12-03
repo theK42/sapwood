@@ -352,6 +352,18 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 **Plan (2026-12-02),** DESIGN §2 and §12.4: the ceiling goes from 100k rows to 2M rows (about 17M cells, up to 20% formulas), after an import of a live game's JSON export (1.5M rows, 12.7M cells) failed on string size, server memory and the web app loading everything. The work is on the `large-projects` branch, and isn't merged, released or deployed until the targets of §12.4 are met on generated data and the import succeeds. Each step is usable and tested on its own; step 5 needs the server reads of step 3.
 
 1. **A generated large project and benches.** A generator (rows, sheets and formula share as settings) shaped like the import: two sheets of about 250k rows, one of about 800k, many small sheets, mostly text. Benches for memory, building a project, a first read, an edit, a land, validation and snapshot size, at 0%, 2% and 20% formulas, and at 100k and 2M rows, so the 100k numbers are kept.
+   - **Status (2026-12-02): the generator and a baseline.** `packages/core/bench/large.ts` makes the project (rows and formula share as settings; references all resolve, so it validates clean), and `npm run bench:large -- <rows> <share>` measures it. The server benches (snapshots, first reads, lands) are still to come. Baseline, before any of the work below:
+
+     | | 100k rows, 0% | 100k, 20% | 2M rows, 20% (16M cells) |
+     |---|---|---|---|
+     | The document in memory | 120 MB (158 B a cell) | 157 MB (205 B) | 3.0 GB (199 B) |
+     | The project besides it (engine, indexes) | 304 MB (400 B a cell) | 398 MB (520 B) | 6.4 GB (419 B) |
+     | The document as one JSON string | 37 MB | 61 MB | fails: over V8's limit |
+     | Building the project (`fromDoc`) | 1.5 s | 2.1 s | 61 s |
+     | First validation | 0.6 s | 0.6 s | 16.5 s |
+     | Validation again, or after an edit | 0.09 s | 0.09 s | 3.3 s |
+
+     A plain value costs about 400 bytes in the engine besides its place in the document. The import that failed cost more a cell (about 1.4 KB): its text is longer (about 72 bytes of JSON a cell against 47 here), and `init --from` holds the file, its parse, the document and the project at once.
 2. **Stored in pieces, read and written as streams.** Snapshots as content-hashed pieces of about 10k rows, shared between snapshots (a database migration); `DOC_VERSION` 2, one JSON value per line, read and written a line at a time, with a step from version 1; `init --from` and `--doc` reading it so; export written file by file. Done when the generated 2M-row project can be made into a server and a project file and read back the same, at least on a machine with the memory for today's engine.
 3. **A compact engine.** No `Cell` object for constants; rows and columns numbered, cells in arrays per column; open tasks as overlays of their head's engine; snapshots with computed values and dependencies. Done when §12.4's memory and first-read targets are met.
 4. **Validation by what changed.** Indexes for unique IDs and references kept up to date; validation results kept with snapshots; a full validation in the background with progress; issues paged everywhere they're listed.

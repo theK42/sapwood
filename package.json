@@ -19,6 +19,7 @@
     "test:watch": "vitest",
     "bench": "node packages/core/bench/engine.bench.ts",
     "bench:server": "node packages/server/bench/land.bench.ts",
+    "bench:large": "node --expose-gc --max-old-space-size=26000 packages/core/bench/large.bench.ts",
     "release": "npm publish --workspace=packages/sapwood --access public"
   },
   "devDependencies": {
