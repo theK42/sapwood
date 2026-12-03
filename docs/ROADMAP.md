@@ -439,6 +439,18 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
      | What validation keeps | 1.5 GB | 1.7 GB |
 
      The first validation costs a little more, for the indexes it now keeps. Next: validation results kept with snapshots (a fresh server's first read is 33 s, then 17 s to validate), issues paged, and a full validation in the background.
+   - **Status (2026-12-03): validation results kept with snapshots.** Validation keeps a record per entity (type, ID, active, references, its own issues) rather than the entity; the records are saved with a snapshot's values (`savedChecks`, `CHECKS_VERSION`) and taken back when a server builds a project at the snapshot (`restoreChecks`), so validating it reads only the rows changed since. At 2M rows, 20% formulas:
+
+     | | before | now |
+     |---|---|---|
+     | A fresh server's first read of a head | 33–36 s | 47–50 s (it now includes taking back the checks) |
+     | Then its first validation | 15–17 s | 0 ms |
+     | Together | about 50 s | 47–50 s |
+     | The head's first read where nothing is saved (worked out, validated, saved) | 45–49 s, then 17 s to validate | 63 s |
+     | Saved with a snapshot | 211 MB (values) | 375 MB (values and checks) |
+     | What validation keeps | 1.7 GB | 1.7 GB |
+
+     The gain is small: taking the checks back costs more than hoped (at 300k rows, 0.4 s reading the lines and 0.5 s rebuilding the ID and reference indexes from the records), and the rest of the first read (reading the snapshot, building the project) is as before. Next: issues paged, and a full validation in the background.
 5. **The web app through one interface.** The features (grid, forms, search inside cells, history, refs, wizard previews, issues) read through one interface, with a local source (the whole project, as now) for projects under a size and a server source (rows in a window, edits sent, changes from the event stream) above it; tests run the features against both.
 6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.
 

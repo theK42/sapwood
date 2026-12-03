@@ -5,7 +5,10 @@
 // about the size of what changed since the last, not the whole project.
 
 import { createHash } from "node:crypto";
-import { docFromLines, docHeader, sheetLines, VALUES_VERSION, type Doc, type Project, type SavedValue, type SheetDoc, type SheetId } from "@thek42/sapwood-core";
+import {
+  CHECKS_VERSION, checksEpoch, docFromLines, docHeader, savedChecks, sheetLines, VALUES_VERSION,
+  type Doc, type Project, type SavedChecks, type SavedValue, type SheetDoc, type SheetId,
+} from "@thek42/sapwood-core";
 import type { Db } from "./db.ts";
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -81,32 +84,42 @@ export function snapshotStats(db: Db): { snapshots: number; pieces: number; byte
   return { snapshots: s.n, pieces: p.n, bytes: p.bytes ?? 0 };
 }
 
-// Saved values (DESIGN §12.4 step 3): beside a snapshot, its formulas' values and what each
-// read, as the engine worked them out (Engine.savedValues), so a project built from the snapshot
-// needn't work them out again. Stored like the snapshot, in pieces in `doc_pieces`, listed in
-// `snapshot_values`: a header line (`{"version"}`, VALUES_VERSION), then each sheet's values in
-// lines of up to VALUES_LINE. Values of another version are not read: they're worked out again.
+// Saved values and checks (DESIGN §12.4 steps 3 and 4): beside a snapshot, its formulas' values
+// and what each read, as the engine worked them out (Engine.savedValues), and what validation
+// keeps of each row (savedChecks), so a project built from the snapshot needn't work out its
+// formulas or read its rows again. Stored like the snapshot, in pieces in `doc_pieces`, listed
+// in `snapshot_values`: a header line (`{"version", "checks"}`: VALUES_VERSION, CHECKS_VERSION),
+// then each sheet's values and checks in lines of up to SAVED_LINE. Either of another version
+// isn't read: it's worked out again.
 
-/** Formulas to a line of saved values. */
-const VALUES_LINE = 2000;
+/** Formulas, or rows, to a line. */
+const SAVED_LINE = 2000;
 
-/** A sheet's lines of values as last stored, by the engine and its epoch for the sheet (Engine.valuesEpoch). */
-const knownValues = new WeakMap<Db, WeakMap<object, Map<SheetId, { epoch: number; hashes: string[] }>>>();
+interface Known {
+  epoch: number;
+  hashes: string[];
+}
+/**
+ * A sheet's lines as last stored from a project, by its epoch for the sheet (Engine.valuesEpoch,
+ * checksEpoch): values, then checks.
+ */
+const knownLines = new WeakMap<Db, WeakMap<Project, Map<SheetId, [Known | undefined, Known | undefined]>>>();
 
 /**
- * Store the values of a commit's formulas, from a project at that commit (and in no task):
- * replaces any stored before. A sheet whose values haven't changed since they were last stored
- * from the same project isn't written out again.
+ * Store a commit's formulas' values and validation's checks, from a project at that commit (and
+ * in no task): replaces any stored before. Validates the project if it isn't. A sheet whose
+ * values or checks haven't changed since they were last stored from the same project isn't
+ * written out again.
  */
 export function writeValues(db: Db, commit: string, p: Project): void {
   const piece = db.sql.prepare("INSERT INTO doc_pieces (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO NOTHING");
   const part = db.sql.prepare("INSERT INTO snapshot_values (commit_id, seq, hash) VALUES (?, ?, ?)");
-  let mine = knownValues.get(db);
-  if (!mine) knownValues.set(db, (mine = new WeakMap()));
-  let cache = mine.get(p.engine);
-  if (!cache) mine.set(p.engine, (cache = new Map()));
+  let mine = knownLines.get(db);
+  if (!mine) knownLines.set(db, (mine = new WeakMap()));
+  let cache = mine.get(p);
+  if (!cache) mine.set(p, (cache = new Map()));
   const known = cache;
-  const learned: [SheetId, { epoch: number; hashes: string[] }][] = [];
+  const learned: [SheetId, 0 | 1, Known][] = [];
   db.tx(() => {
     db.run("DELETE FROM snapshot_values WHERE commit_id = ?", commit);
     let seq = 0;
@@ -116,22 +129,30 @@ export function writeValues(db: Db, commit: string, p: Project): void {
       part.run(commit, seq++, hash);
       return hash;
     };
-    line(JSON.stringify({ version: VALUES_VERSION }));
-    for (const id of p.doc.sheets.keys()) {
-      const epoch = p.engine.valuesEpoch(id);
-      const was = known.get(id);
+    const lines = <T>(id: SheetId, k: 0 | 1, epoch: number, items: () => T[], key: string): void => {
+      const was = known.get(id)?.[k];
       if (was && was.epoch === epoch) {
         for (const hash of was.hashes) part.run(commit, seq++, hash);
-        continue;
+        return;
       }
-      const values = p.engine.savedValues(id);
+      const all = items();
       const hashes: string[] = [];
-      for (let i = 0; i < values.length; i += VALUES_LINE) hashes.push(line(JSON.stringify({ sheet: id, values: values.slice(i, i + VALUES_LINE) })));
-      learned.push([id, { epoch, hashes }]);
+      for (let i = 0; i < all.length; i += SAVED_LINE) hashes.push(line(JSON.stringify({ sheet: id, [key]: all.slice(i, i + SAVED_LINE) })));
+      learned.push([id, k, { epoch, hashes }]);
+    };
+    line(JSON.stringify({ version: VALUES_VERSION, checks: CHECKS_VERSION }));
+    for (const id of p.doc.sheets.keys()) {
+      lines(id, 0, p.engine.valuesEpoch(id), () => p.engine.savedValues(id), "values");
+      if (p.wb.sheets.get(id)?.kind === "data") lines(id, 1, checksEpoch(p, id), () => savedChecks(p, id), "checks");
     }
   });
   db.afterCommit(() => {
-    for (const [id, h] of learned) known.set(id, h); // once its pieces are surely stored
+    // Once their pieces are surely stored.
+    for (const [id, k, h] of learned) {
+      let x = known.get(id);
+      if (!x) known.set(id, (x = [undefined, undefined]));
+      x[k] = h;
+    }
   });
 }
 
@@ -140,29 +161,40 @@ export function hasValues(db: Db, commit: string): boolean {
   return db.one("SELECT 1 FROM snapshot_values WHERE commit_id = ? LIMIT 1", commit) !== undefined;
 }
 
+/** Each sheet's saved values or checks, given once (and then let go). */
+export type SavedBySheet<T> = (sheet: SheetId) => T | undefined;
+
 /**
- * A commit's stored values, each sheet's for Project.fromDoc (and then let go); undefined if
- * it has none, or of another VALUES_VERSION.
+ * A commit's stored values, for Project.fromDoc, and checks, for restoreChecks; undefined if
+ * it has none, or of another VALUES_VERSION. Checks undefined if of another CHECKS_VERSION.
  */
-export function readValues(db: Db, commit: string): ((sheet: SheetId) => SavedValue[] | undefined) | undefined {
+export function readValues(db: Db, commit: string): { values: SavedBySheet<SavedValue[]>; checks?: SavedBySheet<SavedChecks> } | undefined {
   const rows = db.sql.prepare("SELECT p.data FROM snapshot_values s JOIN doc_pieces p ON p.hash = s.hash WHERE s.commit_id = ? ORDER BY s.seq").iterate(commit);
   let header = true;
-  const bySheet = new Map<SheetId, SavedValue[]>();
+  let withChecks = false;
+  const values = new Map<SheetId, SavedValue[]>();
+  const checks = new Map<SheetId, SavedChecks>();
+  const add = <T>(m: Map<SheetId, T[]>, sheet: SheetId, items: T[]) => {
+    const list = m.get(sheet);
+    if (list) for (const v of items) list.push(v);
+    else m.set(sheet, items);
+  };
   for (const r of rows) {
-    const x = JSON.parse((r as { data: string }).data) as { version?: number; sheet?: SheetId; values?: SavedValue[] };
+    const x = JSON.parse((r as { data: string }).data) as { version?: number; checks?: number | SavedChecks; sheet?: SheetId; values?: SavedValue[] };
     if (header) {
       if (x.version !== VALUES_VERSION) return undefined; // (the statement is reset when let go)
+      withChecks = x.checks === CHECKS_VERSION;
       header = false;
-      continue;
-    }
-    const list = bySheet.get(x.sheet!);
-    if (list) for (const v of x.values!) list.push(v);
-    else bySheet.set(x.sheet!, x.values!);
+    } else if (x.values) add(values, x.sheet!, x.values);
+    else if (withChecks && Array.isArray(x.checks)) add(checks, x.sheet!, x.checks);
   }
   if (header) return undefined;
-  return (sheet) => {
-    const v = bySheet.get(sheet);
-    bySheet.delete(sheet);
-    return v;
-  };
+  const once =
+    <T>(m: Map<SheetId, T>): SavedBySheet<T> =>
+    (sheet) => {
+      const v = m.get(sheet);
+      m.delete(sheet);
+      return v;
+    };
+  return withChecks ? { values: once(values), checks: once(checks) } : { values: once(values) };
 }

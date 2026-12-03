@@ -75,13 +75,15 @@ try {
     const col = items.cols.order[3]!;
     const setOp = (i: number, v: number) => ({ kind: "setCell" as const, sheet: items.id, row: row(i), col, content: { v } });
     let h = heap();
-    const s = time("the head's first read (worked out, its values saved)", () => repo.head("main"));
+    const s = time("the head's first read (worked out and validated, its values and checks saved)", () => repo.head("main"));
     console.log(`  heap, the head's project: ${mb(heap() - h)}`);
-    console.log(`  values saved: ${mb(snapshotStats(db).bytes - s2.bytes)}`);
+    console.log(`  values and checks saved: ${mb(snapshotStats(db).bytes - s2.bytes)}`);
     time("  then validate", () => s.validate());
     // (Only a number kept from it: the rest measures one project.)
-    const worked = time("a fresh server's first read (from saved values)", () => new Repo(db).head("main").project.engine.lastEvaluations);
+    const worked = time("a fresh server's first read (from saved values and checks)", () => new Repo(db).head("main").project.engine.lastEvaluations);
     console.log(`  ${worked} formulas worked out`);
+    const errors = time("a fresh server's first read and validation", () => new Repo(db).head("main").validate().errors);
+    console.log(`  ${errors} errors`);
     h = heap();
     const tasks = [1, 2, 3].map((n) => repo.createTask("main", `user${n}`));
     tasks.forEach((t, n) => time(`task ${n + 1}: first read, an edit, validate`, () => {
@@ -96,7 +98,7 @@ try {
     time("land task 1", () => repo.land(tasks[0]!.id, "user1"));
     time("task 2, brought up to the head, validated", () => repo.view(tasks[1]!.id).validate());
     const landed = time("land task 2", () => repo.land(tasks[1]!.id, "user2"));
-    time("save the head's values again (as a land with a snapshot does)", () => writeValues(db, landed.commit.id, repo.head("main").project));
+    time("save the head's values and checks again (as a land with a snapshot does)", () => writeValues(db, landed.commit.id, repo.head("main").project));
     console.log(`heap after the lands: ${mb(heap())}`);
   }
   db.close();

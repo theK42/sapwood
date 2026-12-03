@@ -9,7 +9,7 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  applyOps, ApiError, cellTouches, cloneDoc, conflictId, display, docsEqual, entityTouches, numberToCol, rebase, reconcile, Sapwood,
+  applyOps, ApiError, cellTouches, cloneDoc, conflictId, display, docsEqual, entityTouches, numberToCol, rebase, reconcile, restoreChecks, Sapwood,
   type CellAddress, type Change, type Conflict, type Doc, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidationJson,
 } from "@thek42/sapwood-core";
 import { now, type Db } from "./db.ts";
@@ -1058,10 +1058,11 @@ export class Repo {
   }
 
   /**
-   * A project at a commit, built at its nearest snapshot from the values saved with it (saving
-   * them, if it has none, for next time), then brought forward by the commits since: the
-   * values spare working out every formula (DESIGN §12.4 step 3). Past MOVE_OPS since, built
-   * from the commit's document.
+   * A project at a commit, built at its nearest snapshot from the values and checks saved with
+   * it (saving them, if it has none, for next time), then brought forward by the commits
+   * since: the values spare working out every formula, the checks reading every row to
+   * validate (DESIGN §12.4 steps 3 and 4). Past MOVE_OPS since, built from the commit's
+   * document.
    */
   private build(id: string): Sapwood {
     const chain: string[] = [];
@@ -1077,8 +1078,9 @@ export class Repo {
       if (ops.length > MOVE_OPS) return Sapwood.fromDoc(this.stateAt(id));
     }
     const saved = readValues(this.db, c);
-    const s = Sapwood.fromDoc(this.stateAt(c), saved);
-    if (!saved) writeValues(this.db, c, s.project);
+    const s = Sapwood.fromDoc(this.stateAt(c), saved?.values);
+    if (saved?.checks) restoreChecks(s.project, saved.checks);
+    else writeValues(this.db, c, s.project);
     if (ops.length) s.project.apply(ops);
     return s;
   }

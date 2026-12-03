@@ -1,7 +1,8 @@
-// Snapshots' saved formula values (DESIGN §12.4 step 3): a server building a branch's project
-// starts from the values saved with the nearest snapshot, and gets the same project.
-import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+// Snapshots' saved formula values and checks (DESIGN §12.4 steps 3 and 4): a server building a
+// branch's project starts from the values and checks saved with the nearest snapshot, and gets
+// the same project, validating the same.
+import { describe, expect, it, vi } from "vitest";
+import { Sapwood, VALUES_VERSION } from "@thek42/sapwood-core";
 import { Db } from "./db.ts";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 import { Repo } from "./repo.ts";
@@ -68,6 +69,43 @@ describe("saved values", () => {
     writeValues(db, first.id, p); // the same project, unchanged: its lines must be stored again
     const sheets = [...p.wb.sheets.keys()];
     const back = readValues(db, first.id)!;
-    expect(sheets.map((id) => back(id)?.length ?? 0)).toEqual(sheets.map((id) => p.engine.savedValues(id).length));
+    expect(sheets.map((id) => back.values(id)?.length ?? 0)).toEqual(sheets.map((id) => p.engine.savedValues(id).length));
+  });
+});
+
+const said = (s: Sapwood) => s.validate().issues.map((i) => JSON.stringify(i));
+
+describe("saved checks", () => {
+  it("are used by the next server, which reads no rows to validate", () => {
+    const db = new Db(":memory:");
+    const repo = new Repo(db, { snapshotEvery: 3 });
+    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    for (const d of [11, 12, 13, 14]) landEdit(repo, d);
+    const proto = Object.getPrototypeOf(repo.head("main").project) as { rowView: (...a: unknown[]) => unknown };
+    const reads = vi.spyOn(proto, "rowView");
+    try {
+      const fresh = new Repo(db, { snapshotEvery: 3 }).head("main");
+      const read = reads.mock.calls.length;
+      const issues = said(fresh);
+      // Only the rows the commit since the snapshot changed: w1's damage, and w2's, worked out from it.
+      expect(reads.mock.calls.length - read).toBe(2);
+      expect(issues).toEqual(said(Sapwood.fromDoc(repo.head("main").doc)));
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it("of another version are made again, the values still used", () => {
+    const db = new Db(":memory:");
+    const first = new Repo(db).init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    new Repo(db).head("main");
+    // A header saying checks of another version (pieces are by hash: a new piece).
+    db.run("INSERT INTO doc_pieces (hash, data) VALUES ('old-checks', ?)", JSON.stringify({ version: VALUES_VERSION, checks: -1 }));
+    db.run("UPDATE snapshot_values SET hash = 'old-checks' WHERE commit_id = ? AND seq = 0", first.id);
+    expect(readValues(db, first.id)!.checks).toBeUndefined();
+    const again = new Repo(db).head("main");
+    expect(again.project.engine.lastEvaluations).toBe(0);
+    expect(readValues(db, first.id)!.checks).toBeDefined(); // saved again
+    expect(said(again)).toEqual(said(Sapwood.load(SCHEMA, PROJECT)));
   });
 });

@@ -22,7 +22,8 @@ export interface Validation {
 }
 
 interface RefUse {
-  ref: Ref;
+  /** The ID referred to, as written. */
+  id: string;
   /** The ID in lower case, as IDs are looked up. */
   lower: string;
   targets: string[] | "any";
@@ -33,41 +34,48 @@ interface RefUse {
   at: Location;
 }
 
-/** What an entity's own values say, kept as long as the projection keeps the entity (its row is unchanged). */
-interface EntityChecks {
-  /** The ID in lower case, as IDs are compared. */
-  lower: string | null;
-  issues: Issue[];
-  refs: RefUse[];
+/** Empty, shared by the many entities with no issues or no references. */
+const NONE: never[] = [];
+Object.freeze(NONE);
+
+/**
+ * What validation keeps of an entity: what its row says, as checked when it was read (its own
+ * values' issues and its references), without the entity itself, so that what validation
+ * keeps can be saved and restored without reading rows (savedChecks, restoreChecks).
+ */
+interface Rec {
+  at: Location;
+  type: string;
+  id: string | null;
+  active: boolean;
+  pack: PackId;
+  /** Its own values' issues: presence and constraints. */
+  own: readonly Issue[];
+  refs: readonly RefUse[];
   /** The ID's formula uses ROW() or COLUMN(). */
   positional: boolean;
 }
 
-const checked = new WeakMap<Entity, EntityChecks>();
-
-/** Empty, shared by the many entities with no issues or no references (there is one EntityChecks per entity). */
-const NONE: never[] = [];
-Object.freeze(NONE);
-
-function entityChecks(project: Project, e: Entity): EntityChecks {
-  let c = checked.get(e);
-  if (c) return c;
+/** An entity's record, its values checked. */
+function recOf(project: Project, e: Entity): Rec {
   const issues: Issue[] = [];
   const refs: RefUse[] = [];
-  const t = project.schema.types.get(e.type)!;
-  for (const f of t.fields) {
-    const entry = e.fields.get(f.def.name);
-    const at = entry?.cells[0] ?? e.at;
-    checkField(project, f.def, entry, at, e.pack, e.type, issues, refs);
+  if (e.active) {
+    const t = project.schema.types.get(e.type)!;
+    for (const f of t.fields) {
+      const entry = e.fields.get(f.def.name);
+      const at = entry?.cells[0] ?? e.at;
+      checkField(project, f.def, entry, at, e.pack, e.type, issues, refs);
+    }
   }
-  c = { lower: e.id?.toLowerCase() ?? null, issues: issues.length ? issues : NONE, refs: refs.length ? refs : NONE, positional: false };
   // Rendering a formula's text costs; most IDs aren't formulas, which the stored cell says.
   const b = colB(project, e.at);
   const stored = b === null ? undefined : project.doc.sheets.get(e.at.sheet)?.cells.get(`${e.at.row}|${b.col}`);
   const f = stored && "f" in stored ? formulaText(project, { ...e.at, ...b }) : null;
-  c.positional = f !== null && /\b(ROW|COLUMN)\s*\(/i.test(f);
-  checked.set(e, c);
-  return c;
+  return {
+    at: e.at, type: e.type, id: e.id, active: e.active, pack: e.pack,
+    own: issues.length ? issues : NONE, refs: refs.length ? refs : NONE, positional: f !== null && /\b(ROW|COLUMN)\s*\(/i.test(f),
+  };
 }
 
 /**
@@ -80,7 +88,7 @@ function entityChecks(project: Project, e: Entity): EntityChecks {
 interface Held {
   schema: ResolvedSchema;
   /** Each row's entity. */
-  entities: Map<SheetId, Map<RowId, Entity>>;
+  recs: Map<SheetId, Map<RowId, Rec>>;
   /** Rows with issues found reading them. */
   rowIssues: Map<SheetId, Map<RowId, readonly Issue[]>>;
   /** Rows in singleton blocks. */
@@ -90,20 +98,24 @@ interface Held {
    * them in document order when the ID is used more than once (a reference to it goes to the
    * first active one). One kept bare, as most IDs are used once (a list costs about 60 bytes).
    */
-  byId: Map<string, Entity | Entity[]>;
+  byId: Map<string, Rec | Rec[]>;
   /** Active entities referring to an ID (lower case): one bare, or a Set. */
-  refsTo: Map<string, Entity | Set<Entity>>;
-  /** Active entities whose own values have issues (EntityChecks). */
-  own: Set<Entity>;
-  idIssues: Map<Entity, Issue[]>;
-  refIssues: Map<Entity, Issue[]>;
+  refsTo: Map<string, Rec | Set<Rec>>;
+  /** Active entities whose own values have issues. */
+  own: Set<Rec>;
+  idIssues: Map<Rec, Issue[]>;
+  refIssues: Map<Rec, Issue[]>;
   /** Sheets with singleton rows: their entries and the issues placing them. */
   singletons: Map<SheetId, { singletons: SingletonEntry[]; issues: Issue[] }>;
+  /** Per sheet, a number that changes whenever what savedChecks gives for it may have. */
+  epochs: Map<SheetId, number>;
 }
 const held = new WeakMap<Project, Held>();
+/** Epochs come from one clock, so a sheet's (project, epoch) is never reused by a rebuild. */
+let clock = 0;
 
 /** The entities with an ID (lower case), in document order. */
-const idList = (h: Held, lower: string): readonly Entity[] => {
+const idList = (h: Held, lower: string): readonly Rec[] => {
   const x = h.byId.get(lower);
   return x === undefined ? NONE : Array.isArray(x) ? x : [x];
 };
@@ -114,6 +126,17 @@ function addTo<K>(m: Map<K, Set<RowId>>, k: K, row: RowId): void {
   s.add(row);
 }
 
+/** What validation keeps, brought up to date with what's been read again since. */
+function current(project: Project): Held {
+  const changes = project.takeReadChanges();
+  let h = held.get(project);
+  if (!h || changes.all || h.schema !== project.schema) {
+    h = rebuild(project);
+    held.set(project, h);
+  } else update(project, h, changes);
+  return h;
+}
+
 /**
  * Validate the project. Each entity's own values are checked when its row is read; IDs and
  * references are checked again only where what changed reaches (see Held). Singletons and
@@ -121,13 +144,7 @@ function addTo<K>(m: Map<K, Set<RowId>>, k: K, row: RowId): void {
  * anything).
  */
 export function validate(project: Project): Validation {
-  const changes = project.takeReadChanges();
-  let h = held.get(project);
-  if (!h || changes.all || h.schema !== project.schema) {
-    h = rebuild(project);
-    held.set(project, h);
-  } else update(project, h, changes);
-
+  const h = current(project);
   const pos = positions(project);
   const byPos = <T>(items: Iterable<T>, at: (x: T) => Location | undefined): T[] =>
     [...items].map((x) => [pos(at(x)), x] as const).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
@@ -142,7 +159,7 @@ export function validate(project: Project): Validation {
   for (const i of byPos(found, (i) => i.at)) issues.push(i);
 
   // ---- presence and constraints
-  for (const e of byPos(h.own, (e) => e.at)) for (const i of entityChecks(project, e).issues) issues.push(i);
+  for (const e of byPos(h.own, (e) => e.at)) for (const i of e.own) issues.push(i);
 
   // ---- singletons: one active entry per field, in the singleton's pack, required fields present
   const singletons: SingletonEntry[] = [];
@@ -191,13 +208,17 @@ function positions(project: Project): (at: Location | undefined) => number {
   };
 }
 
+function emptyHeld(project: Project): Held {
+  return {
+    schema: project.schema, recs: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
+    own: new Set(), idIssues: new Map(), refIssues: new Map(), singletons: new Map(), epochs: new Map(),
+  };
+}
+
 /** Everything read and checked again. */
 function rebuild(project: Project): Held {
-  const h: Held = {
-    schema: project.schema, entities: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
-    own: new Set(), idIssues: new Map(), refIssues: new Map(), singletons: new Map(),
-  };
-  const added: Entity[] = [];
+  const h = emptyHeld(project);
+  const added: Rec[] = [];
   for (const s of project.wb.sheets.values()) {
     if (s.kind !== "data") continue;
     if (readSheet(project, h, s.id, added)) readSingletons(project, h, s.id);
@@ -206,29 +227,32 @@ function rebuild(project: Project): Held {
   return h;
 }
 
-/** Note a row as read now (null: not a live row of a data sheet). */
-function hold(h: Held, sheet: SheetId, row: RowId, v: RowView | null): void {
-  if (v?.entity) {
-    let m = h.entities.get(sheet);
-    if (!m) h.entities.set(sheet, (m = new Map()));
-    m.set(row, v.entity);
-  } else h.entities.get(sheet)?.delete(row);
-  if (v?.issues.length) {
+/** Note a row as read now (null: not a live row of a data sheet); its record, if it holds an entity. */
+function hold(h: Held, sheet: SheetId, row: RowId, rec: Rec | null, issues: readonly Issue[], singleton: boolean): void {
+  h.epochs.set(sheet, ++clock);
+  if (rec) {
+    let m = h.recs.get(sheet);
+    if (!m) h.recs.set(sheet, (m = new Map()));
+    m.set(row, rec);
+  } else h.recs.get(sheet)?.delete(row);
+  if (issues.length) {
     let m = h.rowIssues.get(sheet);
     if (!m) h.rowIssues.set(sheet, (m = new Map()));
-    m.set(row, v.issues);
+    m.set(row, issues);
   } else h.rowIssues.get(sheet)?.delete(row);
-  if (v?.singleton) addTo(h.singletonRows, sheet, row);
+  if (singleton) addTo(h.singletonRows, sheet, row);
   else h.singletonRows.get(sheet)?.delete(row);
 }
 
-/** A sheet's rows, read into `h`: their entities onto `added`. Whether it has singleton rows. */
-function readSheet(project: Project, h: Held, sheet: SheetId, added: Entity[]): boolean {
+/** A sheet's rows, read into `h`: their records onto `added`. Whether it has singleton rows. */
+function readSheet(project: Project, h: Held, sheet: SheetId, added: Rec[]): boolean {
+  h.epochs.set(sheet, ++clock);
   for (const row of project.wb.sheet(sheet).rows.liveIds()) {
     const v = project.rowView(sheet, row);
     if (!v || (!v.entity && !v.issues.length && !v.singleton)) continue;
-    hold(h, sheet, row, v);
-    if (v.entity) added.push(v.entity);
+    const rec = v.entity && recOf(project, v.entity);
+    hold(h, sheet, row, rec, v.issues, v.singleton);
+    if (rec) added.push(rec);
   }
   return (h.singletonRows.get(sheet)?.size ?? 0) > 0;
 }
@@ -241,27 +265,27 @@ function readSingletons(project: Project, h: Held, sheet: SheetId): void {
 
 /** Bring `h` up to date with the rows read again since. */
 function update(project: Project, h: Held, changes: ReadChanges): void {
-  const removed: Entity[] = [];
-  const added: Entity[] = [];
+  const removed: Rec[] = [];
+  const added: Rec[] = [];
   const singletonSheets = new Set<SheetId>();
   for (const sheet of changes.sheets) {
-    for (const e of h.entities.get(sheet)?.values() ?? []) removed.push(e);
-    h.entities.delete(sheet);
+    for (const e of h.recs.get(sheet)?.values() ?? []) removed.push(e);
+    h.recs.delete(sheet);
     h.rowIssues.delete(sheet);
     h.singletonRows.delete(sheet);
     h.singletons.delete(sheet);
+    h.epochs.delete(sheet);
     if (project.wb.sheets.get(sheet)?.kind === "data" && readSheet(project, h, sheet, added)) singletonSheets.add(sheet);
   }
   for (const [row, sheet] of changes.rows) {
     if (changes.sheets.has(sheet)) continue;
-    const old = h.entities.get(sheet)?.get(row);
+    const old = h.recs.get(sheet)?.get(row);
     const wasSingleton = h.singletonRows.get(sheet)?.has(row) ?? false;
     const v = project.rowView(sheet, row);
-    if (old !== (v?.entity ?? undefined)) {
-      if (old) removed.push(old);
-      if (v?.entity) added.push(v.entity);
-    }
-    hold(h, sheet, row, v);
+    const rec = v?.entity ? recOf(project, v.entity) : null;
+    if (old) removed.push(old);
+    if (rec) added.push(rec);
+    hold(h, sheet, row, rec, v?.issues ?? NONE, v?.singleton ?? false);
     if (wasSingleton || v?.singleton || h.singletons.has(sheet)) singletonSheets.add(sheet);
   }
   for (const sheet of singletonSheets) readSingletons(project, h, sheet);
@@ -278,15 +302,14 @@ function update(project: Project, h: Held, changes: ReadChanges): void {
       }
       dirty.add(lower);
     }
-    if (e.active)
-      for (const u of entityChecks(project, e).refs) {
-        const x = h.refsTo.get(u.lower);
-        if (x === e) h.refsTo.delete(u.lower);
-        else if (x instanceof Set) {
-          x.delete(e);
-          if (x.size === 1) h.refsTo.set(u.lower, x.values().next().value!);
-        }
+    for (const u of e.refs) {
+      const x = h.refsTo.get(u.lower);
+      if (x === e) h.refsTo.delete(u.lower);
+      else if (x instanceof Set) {
+        x.delete(e);
+        if (x.size === 1) h.refsTo.set(u.lower, x.values().next().value!);
       }
+    }
     h.own.delete(e);
     h.idIssues.delete(e);
     h.refIssues.delete(e);
@@ -298,7 +321,7 @@ function update(project: Project, h: Held, changes: ReadChanges): void {
  * Index `added`, then check IDs and references again: theirs, and those of any entity whose
  * ID, or reference's ID, is in `dirty` or theirs. With `dirty` null, `added` is everything.
  */
-function recheck(project: Project, h: Held, added: readonly Entity[], dirty: Set<string> | null): void {
+function recheck(project: Project, h: Held, added: readonly Rec[], dirty: Set<string> | null): void {
   let pos: ((at: Location) => number) | undefined;
   for (const e of added) {
     if (e.id !== null) {
@@ -318,17 +341,16 @@ function recheck(project: Project, h: Held, added: readonly Entity[], dirty: Set
       dirty?.add(lower);
     }
     if (!e.active) continue;
-    const c = entityChecks(project, e);
-    if (c.issues.length) h.own.add(e);
-    for (const u of c.refs) {
+    if (e.own.length) h.own.add(e);
+    for (const u of e.refs) {
       const x = h.refsTo.get(u.lower);
       if (x === undefined) h.refsTo.set(u.lower, e);
       else if (x instanceof Set) x.add(e);
       else if (x !== e) h.refsTo.set(u.lower, new Set([x, e]));
     }
   }
-  let ids: Iterable<Entity> = added;
-  let refs: Iterable<Entity> = added;
+  let ids: Iterable<Rec> = added;
+  let refs: Iterable<Rec> = added;
   if (dirty) {
     const i = new Set(added);
     const r = new Set(added);
@@ -345,13 +367,12 @@ function recheck(project: Project, h: Held, added: readonly Entity[], dirty: Set
   const reach = new Map<string, boolean>();
   for (const e of refs) {
     if (!e.active) continue;
-    const rs = entityChecks(project, e).refs;
-    if (!rs.length) {
+    if (!e.refs.length) {
       h.refIssues.delete(e);
       continue;
     }
     const out: Issue[] = [];
-    for (const u of rs) {
+    for (const u of e.refs) {
       const i = checkRef(project, h, u, reach);
       if (i) out.push(i);
     }
@@ -359,13 +380,13 @@ function recheck(project: Project, h: Held, added: readonly Entity[], dirty: Set
   }
 }
 
-function setIssues(m: Map<Entity, Issue[]>, e: Entity, issues: Issue[]): void {
+function setIssues(m: Map<Rec, Issue[]>, e: Rec, issues: Issue[]): void {
   if (issues.length) m.set(e, issues);
   else m.delete(e);
 }
 
 /** An active entity's issues about its ID: missing, used twice, or worked out from where it is. */
-function idIssues(project: Project, h: Held, e: Entity): Issue[] {
+function idIssues(project: Project, h: Held, e: Rec): Issue[] {
   const out: Issue[] = [];
   const at = () => ({ ...e.at, ...(colB(project, e.at) ?? {}) });
   if (e.id === null) {
@@ -380,24 +401,23 @@ function idIssues(project: Project, h: Held, e: Entity): Issue[] {
     const exact = same.every((x) => x.id === e.id);
     out.push({ level: "error", code: "id.duplicate", message: `ID "${e.id}" is also used by ${others.join(", ")}${exact ? "" : " (IDs are unique regardless of case)"}`, at: at() });
   }
-  if (entityChecks(project, e).positional)
-    out.push({ level: "warning", code: "id.positional", message: "This ID uses ROW() or COLUMN(): moving the row renames the entity", at: at() });
+  if (e.positional) out.push({ level: "warning", code: "id.positional", message: "This ID uses ROW() or COLUMN(): moving the row renames the entity", at: at() });
   return out;
 }
 
 /** A reference's issue, if it has one: its entity missing, commented out, of another type, or out of reach. */
 function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, boolean>): Issue | null {
   const list = idList(h, u.lower);
-  const exact = list.length === 1 ? (list[0]!.id === u.ref.id ? list : []) : list.filter((x) => x.id === u.ref.id);
+  const exact = list.length === 1 ? (list[0]!.id === u.id ? list : []) : list.filter((x) => x.id === u.id);
   const target = exact.find((x) => x.active) ?? exact[0];
   if (!target) {
     const near = list[0];
-    return { level: "error", code: "ref.missing", message: `${u.field}: no entity "${u.ref.id}"${near ? ` (IDs are case-sensitive: did you mean "${near.id}"?)` : ""}`, at: u.at };
+    return { level: "error", code: "ref.missing", message: `${u.field}: no entity "${u.id}"${near ? ` (IDs are case-sensitive: did you mean "${near.id}"?)` : ""}`, at: u.at };
   }
-  if (!target.active) return { level: "error", code: "ref.inactive", message: `${u.field}: "${u.ref.id}" is commented out`, at: u.at };
+  if (!target.active) return { level: "error", code: "ref.inactive", message: `${u.field}: "${u.id}" is commented out`, at: u.at };
   if (!refAccepts(project.schema, u.targets, target.type)) {
     const want = u.targets === "any" ? "an entity" : u.targets.join(" or ");
-    return { level: "error", code: "ref.type", message: `${u.field}: "${u.ref.id}" is a ${target.type}, not ${want}`, at: u.at };
+    return { level: "error", code: "ref.type", message: `${u.field}: "${u.id}" is a ${target.type}, not ${want}`, at: u.at };
   }
   let ok = u.from === target.pack;
   if (!ok) {
@@ -410,10 +430,103 @@ function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, bo
     return {
       level: "error",
       code: "ref.reach",
-      message: `${u.field}: "${u.ref.id}" is in pack ${target.pack}, which ${u.from} can't reach. Refs may point at their own pack or its ancestors${u.reach ? " and descendants" : ""}`,
+      message: `${u.field}: "${u.id}" is in pack ${target.pack}, which ${u.from} can't reach. Refs may point at their own pack or its ancestors${u.reach ? " and descendants" : ""}`,
       at: u.at,
     };
   return null;
+}
+
+// ------------------------------------------------------------ saved with snapshots
+
+/**
+ * What validation keeps of a sheet, saved with a snapshot so that a project built from it
+ * needn't read every row to validate (savedChecks, restoreChecks): a line per row that holds
+ * an entity, issues found reading it, or part of a singleton block —
+ * `[row, type, id, flags, refs, own issues, issues reading it]`, flags 1: an entity, 2: active,
+ * 4: its ID is positional, 8: a singleton row; refs `[id, field, column, targets, reach?]`;
+ * issues `[warning?, code, message, row, column]`, on the same sheet.
+ */
+export type SavedChecks = SavedCheckRow[];
+type SavedCheckRow = [row: RowId, type: string, id: string | null, flags: number, refs: SavedRef[] | 0, own: SavedIssue[] | 0, read: SavedIssue[] | 0];
+type SavedRef = [id: string, field: string, col: string | null, targets: string[] | "any", reach?: "descendants"];
+type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | null, col: string | null];
+/**
+ * Saved checks are of this validation: bump it when what a row's record holds, or how it's
+ * checked, changes, and checks saved before are made again rather than trusted.
+ */
+export const CHECKS_VERSION = 1;
+
+/** A number for a sheet's checks as saved: the same number means the same savedChecks. Brings validation up to date first. */
+export function checksEpoch(project: Project, sheet: SheetId): number {
+  const h = current(project);
+  let e = h.epochs.get(sheet);
+  if (e === undefined) h.epochs.set(sheet, (e = ++clock));
+  return e;
+}
+
+/** A sheet's checks, to save with a snapshot of the same document (see SavedChecks). */
+export function savedChecks(project: Project, sheet: SheetId): SavedChecks {
+  const h = current(project);
+  const out: SavedChecks = [];
+  const issue = (i: Issue): SavedIssue => [i.level === "warning" ? 1 : 0, i.code, i.message, i.at?.row ?? null, i.at?.col ?? null];
+  const rows = new Set<RowId>([...(h.recs.get(sheet)?.keys() ?? []), ...(h.rowIssues.get(sheet)?.keys() ?? []), ...(h.singletonRows.get(sheet) ?? [])]);
+  for (const row of rows) {
+    const e = h.recs.get(sheet)?.get(row);
+    const read = h.rowIssues.get(sheet)?.get(row) ?? NONE;
+    const flags = (e ? 1 : 0) | (e?.active ? 2 : 0) | (e?.positional ? 4 : 0) | (h.singletonRows.get(sheet)?.has(row) ? 8 : 0);
+    out.push([
+      row, e?.type ?? "", e?.id ?? null, flags,
+      e?.refs.length ? e.refs.map((u) => (u.reach ? [u.id, u.field, u.at.col ?? null, u.targets, u.reach] : [u.id, u.field, u.at.col ?? null, u.targets])) : 0,
+      e?.own.length ? e.own.map(issue) : 0,
+      read.length ? read.map(issue) : 0,
+    ]);
+  }
+  return out;
+}
+
+/**
+ * Take what validation keeps from checks savedChecks gave for this same document (with
+ * CHECKS_VERSION), just after the project is built from it: rows aren't read for them. A data
+ * sheet with none saved is read; IDs and references are checked again from the records.
+ */
+export function restoreChecks(project: Project, saved: (sheet: SheetId) => SavedChecks | undefined): void {
+  project.takeReadChanges(); // everything, as just built: what's saved stands for it
+  const h = emptyHeld(project);
+  const added: Rec[] = [];
+  const targets = new Map<string, string[] | "any">(); // one array for each set of targets
+  for (const s of project.wb.sheets.values()) {
+    if (s.kind !== "data") continue;
+    const rows = saved(s.id);
+    if (!rows) {
+      if (readSheet(project, h, s.id, added)) readSingletons(project, h, s.id);
+      continue;
+    }
+    const sheet = s.id;
+    const issue = ([w, code, message, row, col]: SavedIssue): Issue => ({ level: w ? "warning" : "error", code, message, ...(row === null ? {} : { at: col === null ? { sheet, row } : { sheet, row, col } }) });
+    for (const [row, type, id, flags, refs, own, read] of rows) {
+      let rec: Rec | null = null;
+      if (flags & 1) {
+        const at: Location = { sheet, row };
+        rec = {
+          at, type, id, active: (flags & 2) !== 0, pack: s.pack, positional: (flags & 4) !== 0,
+          own: own ? own.map(issue) : NONE,
+          refs: refs
+            ? refs.map(([rid, field, col, t, reach]) => {
+                const k = JSON.stringify(t);
+                let ts = targets.get(k);
+                if (!ts) targets.set(k, (ts = t));
+                return { id: rid, lower: rid.toLowerCase(), targets: ts, ...(reach ? { reach } : {}), from: s.pack, field, at: col === null ? at : { sheet, row, col } };
+              })
+            : NONE,
+        };
+        added.push(rec);
+      }
+      hold(h, sheet, row, rec, read ? read.map(issue) : NONE, (flags & 8) !== 0);
+    }
+    if (h.singletonRows.get(sheet)?.size) readSingletons(project, h, sheet);
+  }
+  recheck(project, h, added, null);
+  held.set(project, h);
 }
 
 /** Singletons: one active entry per field, in the singleton's pack, required fields present; their references onto `refs`. */
@@ -529,7 +642,7 @@ function checkValue(
       return;
     }
     case "ref":
-      refs.push({ ref: v as Ref, lower: (v as Ref).id.toLowerCase(), targets: type.targets, ...(def.reach ? { reach: def.reach } : {}), from: pack, field: label, at });
+      refs.push({ id: (v as Ref).id, lower: (v as Ref).id.toLowerCase(), targets: type.targets, ...(def.reach ? { reach: def.reach } : {}), from: pack, field: label, at });
       return;
     case "list": {
       const items = v as FieldValue[];
