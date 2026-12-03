@@ -8,6 +8,7 @@
 import { docToJson, type Doc } from "../src/ops/doc.ts";
 import { Project } from "../src/project/project.ts";
 import { validate } from "../src/project/validate.ts";
+import { Ref } from "../src/project/values.ts";
 import { largeDoc } from "../src/testing/large.ts";
 
 const rows = Number(process.argv[2] ?? 100_000);
@@ -65,4 +66,14 @@ time("validate again", () => validate(p));
 const items = [...p.wb.sheets.values()].find((s) => s.name === "Items1")!.id;
 time("an edit (an item's value)", () => p.set(items, "D1", "123"));
 time("  then validate", () => validate(p));
+// The ID most referred to, changed and back: its references are checked again.
+const refCount = new Map<string, number>();
+for (const e of p.project().entities) for (const [, f] of e.fields) if (f.value instanceof Ref) refCount.set(f.value.id, (refCount.get(f.value.id) ?? 0) + 1);
+const [id, refs] = [...refCount].sort((a, b) => b[1] - a[1])[0]!;
+const target = p.project().entities.find((x) => x.id === id)!;
+const b = `B${p.wb.sheet(target.at.sheet).rows.posOf(target.at.row)}`;
+time(`an ID changed (${refs} references to it)`, () => p.set(target.at.sheet, b, `${id}_x`));
+console.log(`  then validate: ${time("  then validate", () => validate(p)).errors} errors`);
+time("  and back", () => p.set(target.at.sheet, b, id));
+console.log(`  then validate: ${time("  then validate", () => validate(p)).errors} errors`);
 console.log(`heap at the end: ${mb(heap())}`);

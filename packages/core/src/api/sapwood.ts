@@ -321,9 +321,7 @@ export class Sapwood {
 
   validate(): ValidationJson {
     const v = validate(this.project);
-    const byRow = new Map<string, Entity>();
-    for (const e of v.projection.entities) byRow.set(`${e.at.sheet}|${e.at.row}`, e);
-    return { errors: v.errors, warnings: v.warnings, issues: v.issues.map((i) => this.issueJson(i, byRow)) };
+    return { errors: v.errors, warnings: v.warnings, issues: v.issues.map((i) => this.issueJson(i)) };
   }
 
   /** JSON export (§10). Refuses with validation errors unless `allowInvalid`. */
@@ -1587,7 +1585,7 @@ export class Sapwood {
     return { sheet: s.name, cell: `${numberToCol(s.cols.posOf(col) ?? 0)}${s.rows.posOf(row) ?? 0}` };
   }
 
-  private issueJson(i: Issue, byRow: Map<string, Entity>): IssueJson {
+  private issueJson(i: Issue): IssueJson {
     const out: IssueJson = { level: i.level, code: i.code, message: i.message };
     if (!i.at) return out;
     const s = this.project.wb.sheet(i.at.sheet);
@@ -1596,7 +1594,7 @@ export class Sapwood {
     if (r !== null) out.row = r;
     const c = i.at.col ? s.cols.posOf(i.at.col) : null;
     if (c !== null && r !== null) out.cell = `${numberToCol(c)}${r}`;
-    const e = byRow.get(`${i.at.sheet}|${i.at.row}`);
+    const e = this.project.rowView(i.at.sheet, i.at.row)?.entity; // the issue's row's entity, if it holds one
     if (e) out.entity = { type: e.type, id: e.id };
     return out;
   }

@@ -426,6 +426,19 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 
      Of the 36 s, reading the snapshot is about 15 s and building the entity index about 8 s; restoring the values is about 3 s. Step 3's plan is done; what's left of its targets (memory at 20% formulas: the document's formulas and validation's 1.5 GB; the first read) carries into later steps.
 4. **Validation by what changed.** Indexes for unique IDs and references kept up to date; validation results kept with snapshots; a full validation in the background with progress; issues paged everywhere they're listed.
+   - **Status (2026-12-03): IDs and references by what changed.** A project logs the rows whose reading may have changed since validation last asked (`Project.takeReadChanges`); validation keeps each row's entity, IDs to their entities and to the entities referring to them, and each entity's issues, and checks again only what a change reaches (`validate.ts`; DESIGN §12.4 step 4). Issues come out in the same order as before. Singletons and custom rules are still checked in full; a project with rules still reads every entity for them. `Sapwood.validate` no longer reads every row to name issues' entities. At 2M rows, 20% formulas:
+
+     | | before | now |
+     |---|---|---|
+     | Validating again, nothing changed | 3.3 s | 0 ms |
+     | An edit, then validation | 5.2 s | 0–8 ms (8 ms: an ID with 91 references, changed) |
+     | A task's first read, an edit and validation (server) | about 5 s | 3–6 ms |
+     | Switching between tasks, with validation | about 4.5 s | 1–3 ms |
+     | Landing a task | 4.8 s | 2–13 ms |
+     | The first validation | 13 s | 15–17 s |
+     | What validation keeps | 1.5 GB | 1.7 GB |
+
+     The first validation costs a little more, for the indexes it now keeps. Next: validation results kept with snapshots (a fresh server's first read is 33 s, then 17 s to validate), issues paged, and a full validation in the background.
 5. **The web app through one interface.** The features (grid, forms, search inside cells, history, refs, wizard previews, issues) read through one interface, with a local source (the whole project, as now) for projects under a size and a server source (rows in a window, edits sent, changes from the event stream) above it; tests run the features against both.
 6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.
 

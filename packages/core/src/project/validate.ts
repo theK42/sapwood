@@ -4,12 +4,13 @@
 // Inactive (commented-out) rows are skipped by every step except one: a ref that points
 // at an inactive entity is an error (§6.2).
 
-import type { PackId } from "../formula/model.ts";
+import type { PackId, RowId, SheetId } from "../formula/model.ts";
 import { numberToCol } from "../formula/parse.ts";
 import { display, isErr, scalar, toBool, type Value } from "../formula/values.ts";
 import { readPattern, type FieldDef, type FieldType, type RuleDef } from "../schema/model.ts";
 import { refAccepts } from "../schema/resolve.ts";
-import type { Entity, FieldEntry, Issue, Location, Project, Projection, SingletonEntry } from "./project.ts";
+import type { ResolvedSchema } from "../schema/resolve.ts";
+import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChanges, RowView, SingletonEntry } from "./project.ts";
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 
@@ -70,29 +71,355 @@ function entityChecks(project: Project, e: Entity): EntityChecks {
 }
 
 /**
- * Validate the project. Rows are read and each entity's own values checked once, then kept
- * until a cell in the row changes (see Project.project), so validating after an edit re-reads
- * only the rows it changed. What spans rows (unique IDs, refs, singletons) and custom rules
- * is checked again each time.
+ * What validation keeps between runs, per project (DESIGN §12.4 step 4): every row that holds
+ * an entity, issues, or part of a singleton block, as last read; IDs to their entities, and to
+ * the entities referring to them; and each entity's issues about IDs and references. A run
+ * takes the rows read again since the last (Project.takeReadChanges) and checks again only
+ * their entities, and the entities sharing or referring to their IDs.
+ */
+interface Held {
+  schema: ResolvedSchema;
+  /** Each row's entity. */
+  entities: Map<SheetId, Map<RowId, Entity>>;
+  /** Rows with issues found reading them. */
+  rowIssues: Map<SheetId, Map<RowId, readonly Issue[]>>;
+  /** Rows in singleton blocks. */
+  singletonRows: Map<SheetId, Set<RowId>>;
+  /**
+   * Every entity with an ID, active or not, by the ID in lower case: the entity, or a list of
+   * them in document order when the ID is used more than once (a reference to it goes to the
+   * first active one). One kept bare, as most IDs are used once (a list costs about 60 bytes).
+   */
+  byId: Map<string, Entity | Entity[]>;
+  /** Active entities referring to an ID (lower case): one bare, or a Set. */
+  refsTo: Map<string, Entity | Set<Entity>>;
+  /** Active entities whose own values have issues (EntityChecks). */
+  own: Set<Entity>;
+  idIssues: Map<Entity, Issue[]>;
+  refIssues: Map<Entity, Issue[]>;
+  /** Sheets with singleton rows: their entries and the issues placing them. */
+  singletons: Map<SheetId, { singletons: SingletonEntry[]; issues: Issue[] }>;
+}
+const held = new WeakMap<Project, Held>();
+
+/** The entities with an ID (lower case), in document order. */
+const idList = (h: Held, lower: string): readonly Entity[] => {
+  const x = h.byId.get(lower);
+  return x === undefined ? NONE : Array.isArray(x) ? x : [x];
+};
+
+function addTo<K>(m: Map<K, Set<RowId>>, k: K, row: RowId): void {
+  let s = m.get(k);
+  if (!s) m.set(k, (s = new Set()));
+  s.add(row);
+}
+
+/**
+ * Validate the project. Each entity's own values are checked when its row is read; IDs and
+ * references are checked again only where what changed reaches (see Held). Singletons and
+ * custom rules are checked in full each time (there are few singletons; a rule may read
+ * anything).
  */
 export function validate(project: Project): Validation {
-  const projection = project.project();
+  const changes = project.takeReadChanges();
+  let h = held.get(project);
+  if (!h || changes.all || h.schema !== project.schema) {
+    h = rebuild(project);
+    held.set(project, h);
+  } else update(project, h, changes);
+
+  const pos = positions(project);
+  const byPos = <T>(items: Iterable<T>, at: (x: T) => Location | undefined): T[] =>
+    [...items].map((x) => [pos(at(x)), x] as const).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+
   const issues: Issue[] = [];
   for (const i of project.schema.issues) issues.push({ level: "error", code: "schema", message: `${i.path}: ${i.message}` });
-  for (const i of projection.issues) issues.push(i);
-  const refs: RefUse[] = [];
-  const active = projection.entities.filter((e) => e.active);
+
+  // ---- what reading found: rows, entities' cells, singleton placement (in row order)
+  const found: Issue[] = [];
+  for (const rows of h.rowIssues.values()) for (const l of rows.values()) for (const i of l) found.push(i);
+  for (const x of h.singletons.values()) for (const i of x.issues) found.push(i);
+  for (const i of byPos(found, (i) => i.at)) issues.push(i);
 
   // ---- presence and constraints
-  const checks = active.map((e) => entityChecks(project, e));
-  for (const c of checks) {
-    for (const i of c.issues) issues.push(i);
-    for (const r of c.refs) refs.push(r);
-  }
+  for (const e of byPos(h.own, (e) => e.at)) for (const i of entityChecks(project, e).issues) issues.push(i);
 
   // ---- singletons: one active entry per field, in the singleton's pack, required fields present
+  const singletons: SingletonEntry[] = [];
+  for (const id of project.wb.sheets.keys()) for (const x of h.singletons.get(id)?.singletons ?? []) singletons.push(x);
+  const singletonRefs: RefUse[] = [];
+  checkSingletons(project, singletons, issues, singletonRefs);
+
+  // ---- IDs: present, globally unique (case-insensitive, Q3)
+  for (const e of byPos(h.idIssues.keys(), (e) => e.at)) for (const i of h.idIssues.get(e)!) issues.push(i);
+
+  // ---- refs and pack reach (§5.3, §7.2)
+  for (const e of byPos(h.refIssues.keys(), (e) => e.at)) for (const i of h.refIssues.get(e)!) issues.push(i);
+  const reach = new Map<string, boolean>();
+  for (const u of singletonRefs) {
+    const i = checkRef(project, h, u, reach);
+    if (i) issues.push(i);
+  }
+
+  // ---- custom rules (§5.7)
+  const rules = project.schema.schema.rules;
+  if (rules.length) {
+    const active = project.project().entities.filter((e) => e.active);
+    const unique = (e: Entity) => e.id !== null && idList(h, e.id.toLowerCase()).filter((x) => x.active).length === 1;
+    for (const r of rules) issues.push(...runRule(project, r, active, unique).issues);
+  }
+
+  let errors = 0;
+  for (const i of issues) if (i.level === "error") errors++;
+  let projection: Projection | undefined;
+  return {
+    get projection() {
+      return (projection ??= project.project());
+    },
+    issues,
+    errors,
+    warnings: issues.length - errors,
+  };
+}
+
+/** Where a location is in the document, as a number to sort by (Infinity for none). */
+function positions(project: Project): (at: Location | undefined) => number {
+  const order = new Map([...project.wb.sheets.keys()].map((id, i) => [id, i]));
+  return (at) => {
+    const s = at && project.wb.sheets.get(at.sheet);
+    return s ? order.get(at.sheet)! * 2 ** 32 + (s.rows.posOf(at.row) ?? 0) : Infinity;
+  };
+}
+
+/** Everything read and checked again. */
+function rebuild(project: Project): Held {
+  const h: Held = {
+    schema: project.schema, entities: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
+    own: new Set(), idIssues: new Map(), refIssues: new Map(), singletons: new Map(),
+  };
+  const added: Entity[] = [];
+  for (const s of project.wb.sheets.values()) {
+    if (s.kind !== "data") continue;
+    if (readSheet(project, h, s.id, added)) readSingletons(project, h, s.id);
+  }
+  recheck(project, h, added, null);
+  return h;
+}
+
+/** Note a row as read now (null: not a live row of a data sheet). */
+function hold(h: Held, sheet: SheetId, row: RowId, v: RowView | null): void {
+  if (v?.entity) {
+    let m = h.entities.get(sheet);
+    if (!m) h.entities.set(sheet, (m = new Map()));
+    m.set(row, v.entity);
+  } else h.entities.get(sheet)?.delete(row);
+  if (v?.issues.length) {
+    let m = h.rowIssues.get(sheet);
+    if (!m) h.rowIssues.set(sheet, (m = new Map()));
+    m.set(row, v.issues);
+  } else h.rowIssues.get(sheet)?.delete(row);
+  if (v?.singleton) addTo(h.singletonRows, sheet, row);
+  else h.singletonRows.get(sheet)?.delete(row);
+}
+
+/** A sheet's rows, read into `h`: their entities onto `added`. Whether it has singleton rows. */
+function readSheet(project: Project, h: Held, sheet: SheetId, added: Entity[]): boolean {
+  for (const row of project.wb.sheet(sheet).rows.liveIds()) {
+    const v = project.rowView(sheet, row);
+    if (!v || (!v.entity && !v.issues.length && !v.singleton)) continue;
+    hold(h, sheet, row, v);
+    if (v.entity) added.push(v.entity);
+  }
+  return (h.singletonRows.get(sheet)?.size ?? 0) > 0;
+}
+
+function readSingletons(project: Project, h: Held, sheet: SheetId): void {
+  const x = project.sheetSingletons(sheet);
+  if (x.singletons.length || x.issues.length) h.singletons.set(sheet, x);
+  else h.singletons.delete(sheet);
+}
+
+/** Bring `h` up to date with the rows read again since. */
+function update(project: Project, h: Held, changes: ReadChanges): void {
+  const removed: Entity[] = [];
+  const added: Entity[] = [];
+  const singletonSheets = new Set<SheetId>();
+  for (const sheet of changes.sheets) {
+    for (const e of h.entities.get(sheet)?.values() ?? []) removed.push(e);
+    h.entities.delete(sheet);
+    h.rowIssues.delete(sheet);
+    h.singletonRows.delete(sheet);
+    h.singletons.delete(sheet);
+    if (project.wb.sheets.get(sheet)?.kind === "data" && readSheet(project, h, sheet, added)) singletonSheets.add(sheet);
+  }
+  for (const [row, sheet] of changes.rows) {
+    if (changes.sheets.has(sheet)) continue;
+    const old = h.entities.get(sheet)?.get(row);
+    const wasSingleton = h.singletonRows.get(sheet)?.has(row) ?? false;
+    const v = project.rowView(sheet, row);
+    if (old !== (v?.entity ?? undefined)) {
+      if (old) removed.push(old);
+      if (v?.entity) added.push(v.entity);
+    }
+    hold(h, sheet, row, v);
+    if (wasSingleton || v?.singleton || h.singletons.has(sheet)) singletonSheets.add(sheet);
+  }
+  for (const sheet of singletonSheets) readSingletons(project, h, sheet);
+  const dirty = new Set<string>();
+  for (const e of removed) {
+    if (e.id !== null) {
+      const lower = e.id.toLowerCase();
+      const x = h.byId.get(lower);
+      if (x === e) h.byId.delete(lower);
+      else if (Array.isArray(x)) {
+        const i = x.indexOf(e);
+        if (i >= 0) x.splice(i, 1);
+        if (x.length === 1) h.byId.set(lower, x[0]!);
+      }
+      dirty.add(lower);
+    }
+    if (e.active)
+      for (const u of entityChecks(project, e).refs) {
+        const x = h.refsTo.get(u.lower);
+        if (x === e) h.refsTo.delete(u.lower);
+        else if (x instanceof Set) {
+          x.delete(e);
+          if (x.size === 1) h.refsTo.set(u.lower, x.values().next().value!);
+        }
+      }
+    h.own.delete(e);
+    h.idIssues.delete(e);
+    h.refIssues.delete(e);
+  }
+  recheck(project, h, added, dirty);
+}
+
+/**
+ * Index `added`, then check IDs and references again: theirs, and those of any entity whose
+ * ID, or reference's ID, is in `dirty` or theirs. With `dirty` null, `added` is everything.
+ */
+function recheck(project: Project, h: Held, added: readonly Entity[], dirty: Set<string> | null): void {
+  let pos: ((at: Location) => number) | undefined;
+  for (const e of added) {
+    if (e.id !== null) {
+      const lower = e.id.toLowerCase();
+      const x = h.byId.get(lower);
+      if (x === undefined) h.byId.set(lower, e);
+      else {
+        // In document order (lists of more than one are IDs used twice: few, and short).
+        const list = Array.isArray(x) ? x : [x];
+        if (list !== x) h.byId.set(lower, list);
+        pos ??= positions(project);
+        const p = pos(e.at);
+        let i = list.length;
+        while (i > 0 && pos(list[i - 1]!.at) > p) i--;
+        list.splice(i, 0, e);
+      }
+      dirty?.add(lower);
+    }
+    if (!e.active) continue;
+    const c = entityChecks(project, e);
+    if (c.issues.length) h.own.add(e);
+    for (const u of c.refs) {
+      const x = h.refsTo.get(u.lower);
+      if (x === undefined) h.refsTo.set(u.lower, e);
+      else if (x instanceof Set) x.add(e);
+      else if (x !== e) h.refsTo.set(u.lower, new Set([x, e]));
+    }
+  }
+  let ids: Iterable<Entity> = added;
+  let refs: Iterable<Entity> = added;
+  if (dirty) {
+    const i = new Set(added);
+    const r = new Set(added);
+    for (const lower of dirty) {
+      for (const e of idList(h, lower)) i.add(e);
+      const x = h.refsTo.get(lower);
+      if (x instanceof Set) for (const e of x) r.add(e);
+      else if (x) r.add(x);
+    }
+    ids = i;
+    refs = r;
+  }
+  for (const e of ids) if (e.active) setIssues(h.idIssues, e, idIssues(project, h, e));
+  const reach = new Map<string, boolean>();
+  for (const e of refs) {
+    if (!e.active) continue;
+    const rs = entityChecks(project, e).refs;
+    if (!rs.length) {
+      h.refIssues.delete(e);
+      continue;
+    }
+    const out: Issue[] = [];
+    for (const u of rs) {
+      const i = checkRef(project, h, u, reach);
+      if (i) out.push(i);
+    }
+    setIssues(h.refIssues, e, out);
+  }
+}
+
+function setIssues(m: Map<Entity, Issue[]>, e: Entity, issues: Issue[]): void {
+  if (issues.length) m.set(e, issues);
+  else m.delete(e);
+}
+
+/** An active entity's issues about its ID: missing, used twice, or worked out from where it is. */
+function idIssues(project: Project, h: Held, e: Entity): Issue[] {
+  const out: Issue[] = [];
+  const at = () => ({ ...e.at, ...(colB(project, e.at) ?? {}) });
+  if (e.id === null) {
+    const read = h.rowIssues.get(e.at.sheet)?.get(e.at.row) ?? NONE;
+    if (!read.some((i) => i.code.startsWith("id."))) out.push({ level: "error", code: "id.missing", message: `This ${e.type} has no ID`, at: at() });
+    return out;
+  }
+  const list = idList(h, e.id.toLowerCase());
+  const same = list.length === 1 ? list : list.filter((x) => x.active);
+  if (same.length > 1) {
+    const others = same.filter((x) => x !== e).map((x) => `${x.type} on ${project.wb.sheet(x.at.sheet).name}`);
+    const exact = same.every((x) => x.id === e.id);
+    out.push({ level: "error", code: "id.duplicate", message: `ID "${e.id}" is also used by ${others.join(", ")}${exact ? "" : " (IDs are unique regardless of case)"}`, at: at() });
+  }
+  if (entityChecks(project, e).positional)
+    out.push({ level: "warning", code: "id.positional", message: "This ID uses ROW() or COLUMN(): moving the row renames the entity", at: at() });
+  return out;
+}
+
+/** A reference's issue, if it has one: its entity missing, commented out, of another type, or out of reach. */
+function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, boolean>): Issue | null {
+  const list = idList(h, u.lower);
+  const exact = list.length === 1 ? (list[0]!.id === u.ref.id ? list : []) : list.filter((x) => x.id === u.ref.id);
+  const target = exact.find((x) => x.active) ?? exact[0];
+  if (!target) {
+    const near = list[0];
+    return { level: "error", code: "ref.missing", message: `${u.field}: no entity "${u.ref.id}"${near ? ` (IDs are case-sensitive: did you mean "${near.id}"?)` : ""}`, at: u.at };
+  }
+  if (!target.active) return { level: "error", code: "ref.inactive", message: `${u.field}: "${u.ref.id}" is commented out`, at: u.at };
+  if (!refAccepts(project.schema, u.targets, target.type)) {
+    const want = u.targets === "any" ? "an entity" : u.targets.join(" or ");
+    return { level: "error", code: "ref.type", message: `${u.field}: "${u.ref.id}" is a ${target.type}, not ${want}`, at: u.at };
+  }
+  let ok = u.from === target.pack;
+  if (!ok) {
+    const rk = `${u.from}|${target.pack}|${u.reach ?? ""}`;
+    const known = canReach.get(rk);
+    if (known === undefined) canReach.set(rk, (ok = reachable(project, u.from, target.pack, u.reach)));
+    else ok = known;
+  }
+  if (!ok)
+    return {
+      level: "error",
+      code: "ref.reach",
+      message: `${u.field}: "${u.ref.id}" is in pack ${target.pack}, which ${u.from} can't reach. Refs may point at their own pack or its ancestors${u.reach ? " and descendants" : ""}`,
+      at: u.at,
+    };
+  return null;
+}
+
+/** Singletons: one active entry per field, in the singleton's pack, required fields present; their references onto `refs`. */
+function checkSingletons(project: Project, all: readonly SingletonEntry[], issues: Issue[], refs: RefUse[]): void {
   const byField = new Map<string, SingletonEntry[]>();
-  for (const s of projection.singletons) {
+  for (const s of all) {
     if (!s.active) continue;
     const k = `${s.type}.${s.path.join(".")}`;
     byField.set(k, [...(byField.get(k) ?? []), s]);
@@ -103,7 +430,7 @@ export function validate(project: Project): Validation {
   for (const [name, t] of project.schema.types) {
     if (!t.def.singleton) continue;
     const pack = t.def.pack ?? project.wb.root;
-    const mine = projection.singletons.filter((s) => s.active && s.type === name);
+    const mine = all.filter((s) => s.active && s.type === name);
     for (const s of mine) {
       const sheetPack = project.wb.sheet(s.at.sheet).pack;
       if (sheetPack !== pack)
@@ -119,78 +446,6 @@ export function validate(project: Project): Validation {
       if (f.def.required && !mine.some((s) => s.path[0] === f.def.name))
         issues.push({ level: "error", code: "field.required", message: `${name}.${f.def.name} is required, but has no entry` });
   }
-
-  // ---- IDs: present, globally unique (case-insensitive, Q3)
-  const byId = new Map<string, Entity[]>();
-  for (const e of projection.entities) {
-    if (e.id === null) continue;
-    const k = e.active ? checked.get(e)!.lower! : e.id.toLowerCase();
-    const list = byId.get(k);
-    if (list) list.push(e);
-    else byId.set(k, [e]);
-  }
-  const idIssue = new Set<string>();
-  for (const i of projection.issues) if (i.at && i.code.startsWith("id.")) idIssue.add(`${i.at.sheet}|${i.at.row}`);
-  active.forEach((e, n) => {
-    const at = () => ({ ...e.at, ...(colB(project, e.at) ?? {}) });
-    if (e.id === null) {
-      if (!idIssue.has(`${e.at.sheet}|${e.at.row}`)) issues.push({ level: "error", code: "id.missing", message: `This ${e.type} has no ID`, at: at() });
-      return;
-    }
-    const list = byId.get(checks[n]!.lower!)!;
-    const same = list.length > 1 ? list.filter((x) => x.active) : list;
-    if (same.length > 1) {
-      const others = same.filter((x) => x !== e).map((x) => `${x.type} on ${project.wb.sheet(x.at.sheet).name}`);
-      const exact = same.every((x) => x.id === e.id);
-      issues.push({ level: "error", code: "id.duplicate", message: `ID "${e.id}" is also used by ${others.join(", ")}${exact ? "" : " (IDs are unique regardless of case)"}`, at: at() });
-    }
-    if (checks[n]!.positional)
-      issues.push({ level: "warning", code: "id.positional", message: "This ID uses ROW() or COLUMN(): moving the row renames the entity", at: at() });
-  });
-
-  // ---- refs and pack reach (§5.3, §7.2)
-  const canReach = new Map<string, boolean>();
-  for (const u of refs) {
-    const list = byId.get(u.lower) ?? [];
-    const exact = list.length === 1 ? (list[0]!.id === u.ref.id ? list : []) : list.filter((x) => x.id === u.ref.id);
-    const target = exact.find((x) => x.active) ?? exact[0];
-    if (!target) {
-      const near = list[0];
-      issues.push({ level: "error", code: "ref.missing", message: `${u.field}: no entity "${u.ref.id}"${near ? ` (IDs are case-sensitive: did you mean "${near.id}"?)` : ""}`, at: u.at });
-      continue;
-    }
-    if (!target.active) {
-      issues.push({ level: "error", code: "ref.inactive", message: `${u.field}: "${u.ref.id}" is commented out`, at: u.at });
-      continue;
-    }
-    if (!refAccepts(project.schema, u.targets, target.type)) {
-      const want = u.targets === "any" ? "an entity" : u.targets.join(" or ");
-      issues.push({ level: "error", code: "ref.type", message: `${u.field}: "${u.ref.id}" is a ${target.type}, not ${want}`, at: u.at });
-      continue;
-    }
-    let ok = u.from === target.pack;
-    if (!ok) {
-      const rk = `${u.from}|${target.pack}|${u.reach ?? ""}`;
-      const known = canReach.get(rk);
-      if (known === undefined) canReach.set(rk, (ok = reachable(project, u.from, target.pack, u.reach)));
-      else ok = known;
-    }
-    if (!ok)
-      issues.push({
-        level: "error",
-        code: "ref.reach",
-        message: `${u.field}: "${u.ref.id}" is in pack ${target.pack}, which ${u.from} can't reach. Refs may point at their own pack or its ancestors${u.reach ? " and descendants" : ""}`,
-        at: u.at,
-      });
-  }
-
-  // ---- custom rules (§5.7)
-  const unique = (e: Entity) => e.id !== null && byId.get(e.id.toLowerCase())!.filter((x) => x.active).length === 1;
-  for (const r of project.schema.schema.rules) issues.push(...runRule(project, r, active, unique).issues);
-
-  let errors = 0;
-  for (const i of issues) if (i.level === "error") errors++;
-  return { projection, issues, errors, warnings: issues.length - errors };
 }
 
 /** Own pack or an ancestor; descendants too when the field allows it. */

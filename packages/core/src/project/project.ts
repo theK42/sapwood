@@ -173,6 +173,29 @@ type RowRead =
   | { kind: "entity"; entity: Entity; issues: Issue[] }
   | { kind: "field"; type: string | null; path: string[]; active: boolean };
 
+/**
+ * Rows whose reading may have changed since validation last asked (Project.takeReadChanges):
+ * everything, whole sheets, or rows (with their sheets).
+ */
+export interface ReadChanges {
+  all: boolean;
+  sheets: Set<SheetId>;
+  rows: Map<RowId, SheetId>;
+}
+/** Ops after which every row is read again (Project.mirror). */
+const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set([
+  "createSheet", "removeSheet", "orderSheet", "renameSheet", "setSheetPack", "createPack", "removePack", "orderPack", "renamePack", "setPackParent",
+]);
+/** Past this many rows, ReadChanges says "all". */
+const READ_CHANGES_LIMIT = 50_000;
+
+/** A row as validation sees it (Project.rowView): its entity, if it holds one, the issues found reading it, and whether it's part of a singleton block. */
+export interface RowView {
+  entity: Entity | null;
+  issues: readonly Issue[];
+  singleton: boolean;
+}
+
 export interface Projection {
   entities: Entity[];
   singletons: SingletonEntry[];
@@ -196,6 +219,10 @@ export class Project {
   readonly engine: Engine;
   /** Each data sheet's rows as last read (see RowRead). */
   private reads = new Map<SheetId, Map<RowId, RowRead>>();
+  /** Each data sheet's types' fields and columns, shared by the entities read with them; dropped with the sheet's reads. */
+  private shapes = new Map<SheetId, Map<string, FieldShape>>();
+  /** What's been read again since validation last asked (takeReadChanges). */
+  private readLog: ReadChanges = { all: true, sheets: new Set(), rows: new Map() };
   /** Every schema ID this project has held, so none is given out again (see freshSchemaId). */
   private heldSchemaIds = new Set<Id>();
 
@@ -328,6 +355,9 @@ export class Project {
   /** Bring the workbook and engine in line with an op just applied to the document. */
   private mirror(op: Op): void {
     const e = this.engine;
+    // Sheets and packs coming, going, moving or renamed: validation goes over everything (sheet
+    // names are in its messages, and packs decide what references reach).
+    if (EVERYTHING_READ_AGAIN.has(op.kind)) this.forgetReads();
     switch (op.kind) {
       case "setCell":
         return e.setContent(op.sheet, op.row, op.col, op.content);
@@ -373,7 +403,7 @@ export class Project {
         e.clearSheet(op.sheet);
         e.dropSheet(op.sheet);
         this.wb.sheets.delete(op.sheet);
-        this.reads.delete(op.sheet);
+        this.forgetReads(op.sheet);
         return e.sheetsChanged();
       case "orderSheet":
       case "orderPack":
@@ -383,7 +413,7 @@ export class Project {
         this.wb.sheet(op.sheet).name = op.name;
         return e.sheetsChanged();
       case "setSheetPack":
-        this.reads.delete(op.sheet); // entities carry their pack
+        this.forgetReads(op.sheet); // entities carry their pack
         return e.setSheetPack(op.sheet, op.pack);
       case "setLayout":
         return this.syncLayouts(op.sheet);
@@ -414,8 +444,9 @@ export class Project {
     }
     // Default layouts follow the columns, so a column change can move fields.
     if (op.axis === "col") this.syncLayouts(op.sheet);
-    // A row whose cells were all empty has nothing to report; one brought back is read again.
-    else if (op.kind === "restore") for (const row of op.ids) this.reads.get(op.sheet)?.delete(row);
+    // A row whose cells were all empty has nothing to report; one brought back is read again;
+    // and validation hears of rows that come, go or move (singleton blocks follow the order).
+    else this.forgetReads(op.sheet, op.ids);
   }
 
   /** The workbook's sheets and packs in the document's order (which orderSheet and orderPack set). */
@@ -438,7 +469,7 @@ export class Project {
    */
   private schemaChanged(): void {
     for (const id of schemaNodes(this.doc.schema).keys()) this.heldSchemaIds.add(id);
-    this.reads.clear();
+    this.forgetReads();
     for (const s of this.wb.sheets.values()) {
       if (s.kind !== "data") continue;
       this.engine.clearLayouts(s.id);
@@ -539,7 +570,7 @@ export class Project {
   /** Tell the engine which column holds each single-cell field, for `ENTITY(id).field`. */
   private syncLayouts(sheet: SheetId): void {
     if (this.wb.sheet(sheet).kind !== "data") return;
-    this.reads.delete(sheet); // rows are read through the layouts
+    this.forgetReads(sheet); // rows are read through the layouts
     for (const [name, t] of this.schema.types) {
       if (t.def.singleton) continue;
       // Every field is known to formulas; one without a single column of its own reads as blank.
@@ -921,21 +952,125 @@ export class Project {
 
   // ------------------------------------------------------------ projection
 
+  /** Forget rows as read (all of them; a sheet's; or some rows), so they're read again, and log it for validation. */
+  private forgetReads(sheet?: SheetId, rows?: Iterable<RowId>): void {
+    const log = this.readLog;
+    if (sheet === undefined) {
+      this.reads.clear();
+      this.shapes.clear();
+      log.all = true;
+    } else if (rows === undefined) {
+      this.reads.delete(sheet);
+      this.shapes.delete(sheet);
+      if (!log.all) log.sheets.add(sheet);
+    } else {
+      const reads = this.reads.get(sheet);
+      for (const row of rows) {
+        reads?.delete(row);
+        if (!log.all) log.rows.set(row, sheet);
+      }
+    }
+    if (log.rows.size > READ_CHANGES_LIMIT) log.all = true;
+    if (log.all) {
+      log.sheets.clear();
+      log.rows.clear();
+    }
+  }
+
+  /** Take the engine's news of rows whose cells changed. */
+  private refreshReads(): void {
+    const changed = this.engine.takeChangedRows();
+    if (changed === "all") this.forgetReads();
+    else {
+      const bySheet = new Map<SheetId, RowId[]>();
+      for (const [row, sheet] of changed) {
+        const l = bySheet.get(sheet);
+        if (l) l.push(row);
+        else bySheet.set(sheet, [row]);
+      }
+      for (const [sheet, rows] of bySheet) this.forgetReads(sheet, rows);
+    }
+  }
+
+  /** Rows whose reading may have changed since the last call (the first call: all), for validation by what changed. */
+  takeReadChanges(): ReadChanges {
+    this.refreshReads();
+    const out = this.readLog;
+    this.readLog = { all: false, sheets: new Set(), rows: new Map() };
+    return out;
+  }
+
+  /** A row as validation sees it; null for a row that isn't live on a data sheet. */
+  rowView(sheet: SheetId, row: RowId): RowView | null {
+    const s = this.wb.sheets.get(sheet);
+    if (!s || s.kind !== "data" || s.cols.length < 1 || !s.rows.has(row) || s.rows.isDead(row)) return null;
+    const r = this.readCached(sheet, row);
+    switch (r.kind) {
+      case "entity":
+        return { entity: r.entity, issues: r.issues, singleton: false };
+      case "issue":
+        return { entity: null, issues: [r.issue], singleton: false };
+      case "header":
+      case "field":
+        return { entity: null, issues: NO_ISSUES, singleton: true };
+      default:
+        return { entity: null, issues: NO_ISSUES, singleton: false };
+    }
+  }
+
+  /** A sheet's singleton entries and the issues found placing them, read by walking its rows. */
+  sheetSingletons(sheet: SheetId): { singletons: SingletonEntry[]; issues: Issue[] } {
+    const out: Projection = { entities: [], singletons: [], issues: [] };
+    if (this.wb.sheets.get(sheet)?.kind === "data") this.projectSheet(sheet, out, true);
+    return { singletons: out.singletons, issues: out.issues };
+  }
+
+  private readCached(sheet: SheetId, row: RowId): RowRead {
+    let reads = this.reads.get(sheet);
+    if (!reads) this.reads.set(sheet, (reads = new Map()));
+    let r = reads.get(row);
+    if (!r) {
+      const s = this.wb.sheet(sheet);
+      reads.set(row, (r = this.readRow(sheet, row, s.cols.idAt(1), s.cols.length >= 2 ? s.cols.idAt(2) : null, (type) => this.shapeOf(sheet, type))));
+    }
+    return r;
+  }
+
+  /** A type's fields and their columns on a sheet, as its rows are read (shared by them). */
+  private shapeOf(sheet: SheetId, type: string): FieldShape {
+    let shapes = this.shapes.get(sheet);
+    if (!shapes) this.shapes.set(sheet, (shapes = new Map()));
+    let l = shapes.get(type);
+    if (!l) {
+      const byField = groupBy(this.layout(sheet, type), (c) => c.field);
+      l = { fields: [], cols: [], ids: [], index: new Map() };
+      for (const f of this.schema.types.get(type)!.fields) {
+        const cols = byField.get(f.def.id);
+        if (!cols) continue;
+        l.index.set(f.def.name, l.fields.length);
+        l.fields.push(f);
+        l.cols.push(cols);
+        l.ids.push(cols.map((c) => c.col));
+      }
+      shapes.set(type, l);
+    }
+    return l;
+  }
+
   /**
    * Read every data sheet into entities and singleton entries. Rows are read once and kept
    * until one of their cells changes, so after an edit only its rows are read again. An
    * entity that wasn't re-read is the same object as last time.
    */
   project(): Projection {
-    const changed = this.engine.takeChangedRows();
-    if (changed === "all") this.reads.clear();
-    else for (const [row, sheet] of changed) this.reads.get(sheet)?.delete(row);
+    this.refreshReads();
     const out: Projection = { entities: [], singletons: [], issues: [] };
     for (const s of this.wb.sheets.values()) if (s.kind === "data") this.projectSheet(s.id, out);
     return out;
   }
 
-  private projectSheet(sheet: SheetId, out: Projection): void {
+  /** Walk a sheet's rows into `out`; `singletonsOnly`, just the singleton entries and the issues placing them. */
+  private projectSheet(sheet: SheetId, out: Projection, singletonsOnly = false): void {
     const s = this.wb.sheet(sheet);
     if (s.cols.length < 1) return;
     const colA = s.cols.idAt(1);
@@ -943,24 +1078,7 @@ export class Project {
     let reads = this.reads.get(sheet);
     if (!reads) this.reads.set(sheet, (reads = new Map()));
     let block: { type: string; active: boolean } | null = null;
-    const shapes = new Map<string, FieldShape>(); // per type
-    const layoutOf = (type: string) => {
-      let l = shapes.get(type);
-      if (!l) {
-        const byField = groupBy(this.layout(sheet, type), (c) => c.field);
-        l = { fields: [], cols: [], ids: [], index: new Map() };
-        for (const f of this.schema.types.get(type)!.fields) {
-          const cols = byField.get(f.def.id);
-          if (!cols) continue;
-          l.index.set(f.def.name, l.fields.length);
-          l.fields.push(f);
-          l.cols.push(cols);
-          l.ids.push(cols.map((c) => c.col));
-        }
-        shapes.set(type, l);
-      }
-      return l;
-    };
+    const layoutOf = (type: string) => this.shapeOf(sheet, type);
     for (const row of s.rows.liveIds()) {
       let r = reads.get(row);
       if (!r) reads.set(row, (r = this.readRow(sheet, row, colA, colB, layoutOf)));
@@ -969,13 +1087,14 @@ export class Project {
         case "skip":
           break;
         case "issue":
-          out.issues.push(r.issue);
+          if (!singletonsOnly) out.issues.push(r.issue);
           break;
         case "header":
           block = { type: r.type, active: r.active };
           break;
         case "entity":
           block = null;
+          if (singletonsOnly) break;
           out.entities.push(r.entity);
           for (const i of r.issues) out.issues.push(i);
           break;
