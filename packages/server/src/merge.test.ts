@@ -134,6 +134,9 @@ describe("merge and sync", () => {
     land("dev", { op: "set", id: "w1", fields: { shots: ["a2"] } });
     land("main", { op: "delete", id: "a2" });
     expect(code(() => repo.merge("dev", "ada"))).toBe("invalid"); // the ref is broken together
+    // The sync was tried on dev's project, and taken back out.
+    expect(repo.head("dev").get("a2").speed).toBe(600);
+    expect(repo.head("dev").validate().errors).toBe(0);
     repo.createBranch("dev2", "dev", "ada");
     repo.discardBranch("dev2");
     expect(code(() => repo.sync("dev2", "ada"))).toBe("state");

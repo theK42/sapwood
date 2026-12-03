@@ -3,7 +3,10 @@
 // first snapshot and one after a small change, reading a snapshot back, and the project file.
 // Nothing here builds a formula engine except --export, which builds the project to export it.
 //
-//   node --expose-gc --max-old-space-size=26000 packages/server/bench/large.bench.ts [rows] [formula share] [--export]
+// --tasks: open tasks on the server (DESIGN §12.4 step 3, task overlays): the head's first read,
+// tasks' first reads and edits, switching between them, landing, and the memory each keeps.
+//
+//   node --expose-gc --max-old-space-size=26000 packages/server/bench/large.bench.ts [rows] [formula share] [--export] [--tasks]
 
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -65,6 +68,32 @@ try {
   let back: Doc | undefined = time("read it back", () => docFromAnyLines(readLinesSync(projectFile)));
   console.log(`  the same document: ${docsEqual(back, doc)}`);
   back = undefined;
+
+  if (process.argv.includes("--tasks")) {
+    const items = [...doc.sheets.values()].find((x) => x.name === "Items1")!;
+    const row = (i: number) => items.rows.order[i]!;
+    const col = items.cols.order[3]!;
+    const setOp = (i: number, v: number) => ({ kind: "setCell" as const, sheet: items.id, row: row(i), col, content: { v } });
+    let h = heap();
+    const s = time("the head's first read (a project built)", () => repo.head("main"));
+    console.log(`  heap, the head's project: ${mb(heap() - h)}`);
+    time("  then validate", () => s.validate());
+    h = heap();
+    const tasks = [1, 2, 3].map((n) => repo.createTask("main", `user${n}`));
+    tasks.forEach((t, n) => time(`task ${n + 1}: first read, an edit, validate`, () => {
+      repo.view(t.id);
+      repo.write(t.id, `user${n + 1}`, (x) => x.applyOps([setOp(n, 1000 + n)]));
+      repo.view(t.id).validate();
+    }));
+    console.log(`  heap, three open tasks: ${mb(heap() - h)}`);
+    for (let i = 0; i < 3; i++) time(`switch to each task and validate it (${i + 1})`, () => {
+      for (const t of tasks) repo.view(t.id).validate();
+    });
+    time("land task 1", () => repo.land(tasks[0]!.id, "user1"));
+    time("task 2, brought up to the head, validated", () => repo.view(tasks[1]!.id).validate());
+    time("land task 2", () => repo.land(tasks[1]!.id, "user2"));
+    console.log(`heap after the lands: ${mb(heap())}`);
+  }
   db.close();
 
   if (process.argv.includes("--export")) {

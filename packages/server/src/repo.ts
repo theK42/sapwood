@@ -187,6 +187,8 @@ interface Rebased {
 export interface RepoOptions {
   /** Store the full state every this many commits along a branch, for loading (default 50). */
   snapshotEvery?: number;
+  /** A task with more ops than this gets a project of its own (default OVERLAY_OPS; for tests). */
+  overlayOps?: number;
 }
 
 /** What a task event says happened to it. */
@@ -203,6 +205,37 @@ export type RepoEvent =
 
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/;
 const DOC_CACHE = 16;
+/**
+ * A task with more ops than this gets a project of its own; others are shown on their branch's
+ * (an overlay: their ops applied over the head, and undone to leave), as switching costs about
+ * the size of the tasks switched between (DESIGN §12.4).
+ */
+const OVERLAY_OPS = 20_000;
+/** Past this many ops landed since, a branch's project is built again rather than moved forward. */
+const MOVE_OPS = 200_000;
+
+/**
+ * A branch's project: at its head, or at one of its tasks over the head (`task`, with the
+ * inverses that leave it, in the order they were made). One per branch, shared by the head and
+ * its tasks, so an open task costs its ops, not a project.
+ */
+interface HeadEntry {
+  commit: string;
+  s: Sapwood;
+  exports: Map<string, ExportFile[]>;
+  task: { id: number; base: string } | null;
+  leave: Op[][];
+}
+
+/** A task's project as read and written: its branch's, at the task, or its own. */
+interface View {
+  base: string;
+  s: Sapwood;
+  /** A change was made to it: the ops that undo it. */
+  record(inverse: Op[]): void;
+  /** Its changes may not match the task's (a write failed to be stored): start again next time. */
+  drop(): void;
+}
 
 const newId = (): string => randomBytes(8).toString("hex");
 
@@ -236,7 +269,8 @@ function idAtStart(steps: readonly HistoryStep[], id: string): string {
 
 export class Repo {
   private readonly snapshotEvery: number;
-  private readonly heads = new Map<string, { commit: string; s: Sapwood; exports: Map<string, ExportFile[]> }>();
+  private readonly overlayLimit: number;
+  private readonly heads = new Map<string, HeadEntry>();
   private readonly views = new Map<number, { base: string; s: Sapwood }>();
   private readonly docs = new Map<string, Doc>();
   /** How this process's syncs were made, for tests and diagnostics. */
@@ -247,6 +281,7 @@ export class Repo {
   constructor(db: Db, opts: RepoOptions = {}) {
     this.db = db;
     this.snapshotEvery = opts.snapshotEvery ?? 50;
+    this.overlayLimit = opts.overlayOps ?? OVERLAY_OPS;
   }
 
   get initialized(): boolean {
@@ -386,8 +421,7 @@ export class Repo {
       this.emit(() => ({ type: "head", branch: p.name, commit: merge, by: actor }));
       return { synced, merge, doc: s.doc };
     });
-    this.heads.set(p.name, { commit: out.merge.id, s: Sapwood.fromDoc(cloneDoc(out.doc)), exports: new Map() });
-    this.remember(out.merge.id, cloneDoc(out.doc));
+    this.remember(out.merge.id, cloneDoc(out.doc)); // the parent's project moves on to it when next read (headEntry)
     return { sync: out.synced?.commit ?? null, merge: out.merge, dropped: out.synced?.dropped ?? [] };
   }
 
@@ -406,8 +440,6 @@ export class Repo {
       return "theirs";
     });
     if (blocking.length) throw conflictError(blocking, this.head(b.name));
-    const v = Sapwood.fromDoc(cloneDoc(r.state)).validate();
-    if (v.errors) throw new RepoError("invalid", `Syncing ${b.name} from ${parent.name} would leave ${v.errors} validation error${v.errors === 1 ? "" : "s"}`, { validation: v });
     // The sync commit applies to the branch's head: the parent's changes rebased over the
     // branch's, as if they were a task landing on it, with the parent counted as landed
     // first, so ties go as they did above. Moves and renames can still come out a little
@@ -416,11 +448,23 @@ export class Repo {
     // net change, apply the parent's, then the branch's rebased.
     const flip = (s: Side | undefined): Side => (s === "theirs" ? "mine" : s === "mine" ? "theirs" : "mine");
     const { ops, route } = this.across(() => this.stateAt(base.commit), base.net, theirs, (c) => flip(resolutions[conflictId(c, true)]), r.state, r.ops);
-    this.syncRoutes[route]++;
-    const commit = this.addCommit(b.name, b.head, parent.head, null, actor, `Sync ${b.name} from ${parent.name}`, ops, r.state, false);
+    // Validated on the branch's own project, moved on by the commit's ops (and back, if refused).
+    const h = this.headEntry(b.name);
+    const back = h.s.project.apply(ops);
+    let commit: CommitInfo;
+    try {
+      const v = h.s.validate();
+      if (v.errors) throw new RepoError("invalid", `Syncing ${b.name} from ${parent.name} would leave ${v.errors} validation error${v.errors === 1 ? "" : "s"}`, { validation: v });
+      this.syncRoutes[route]++;
+      commit = this.addCommit(b.name, b.head, parent.head, null, actor, `Sync ${b.name} from ${parent.name}`, ops, r.state, false);
+    } catch (e) {
+      h.s.project.apply(back);
+      throw e;
+    }
     this.emit(() => ({ type: "head", branch: b.name, commit, by: actor }));
     this.setBase(b.name, parent.head, base.point, r.ops);
-    this.heads.set(b.name, { commit: commit.id, s: Sapwood.fromDoc(cloneDoc(r.state)), exports: new Map() });
+    h.commit = commit.id; // if the transaction is rolled back after all, headEntry builds it again
+    h.exports = new Map();
     this.remember(commit.id, cloneDoc(r.state));
     return { commit, dropped: r.conflicts.filter((c) => c.kind === "op").map((c) => conflictJson(c)) };
   }
@@ -701,6 +745,7 @@ export class Repo {
     const v = this.viewOf(cur);
     const change = fn(v.s);
     if (change.ops.length === 0) return change;
+    v.record(change.inverse);
     try {
       this.db.tx(() => {
         this.db.run("DELETE FROM task_changes WHERE task = ? AND undone = 1", id);
@@ -709,7 +754,7 @@ export class Repo {
         this.taskEvent(id, "changed", actor);
       });
     } catch (e) {
-      this.views.delete(id);
+      v.drop();
       throw e;
     }
     return change;
@@ -730,7 +775,7 @@ export class Repo {
     if (!r) return null;
     const v = this.viewOf(this.task(id));
     const ops = JSON.parse(r.inverse) as Op[];
-    v.s.project.apply(ops);
+    v.record(v.s.project.apply(ops));
     this.db.tx(() => {
       this.db.run("UPDATE task_changes SET undone = 1 WHERE task = ? AND seq = ?", id, r.seq);
       this.touch(id);
@@ -747,6 +792,7 @@ export class Repo {
     const v = this.viewOf(this.task(id));
     const ops = JSON.parse(r.ops) as Op[];
     const inverse = v.s.project.apply(ops);
+    v.record(inverse);
     this.db.tx(() => {
       this.db.run("UPDATE task_changes SET undone = 0, inverse = ? WHERE task = ? AND seq = ?", JSON.stringify(inverse), id, r.seq);
       this.touch(id);
@@ -775,7 +821,8 @@ export class Repo {
       const h = this.head(t.branch);
       conflicts = r.blocking.map((c) => conflictJson(c, h));
     }
-    const v = s.validate();
+    // Read the task again: the head and the task may share a project (an overlay), and reading the head moved it there.
+    const v = (conflicts.length || behind ? this.view(id) : s).validate();
     return { task: t, behind, conflicts, validation: { errors: v.errors, warnings: v.warnings } };
   }
 
@@ -822,8 +869,9 @@ export class Repo {
       ops = r.ops;
       dropped = r.dropped;
       const path = this.pathOf(t, r, opts.resolutions ?? {});
-      // The task's own project, moved onto the head, becomes the head's (it's dropped as a view below).
-      s = this.moveView(t, b.head, path) ?? Sapwood.fromDoc(r.state);
+      // The task's own project, moved onto the head, becomes the head's (it's dropped as a view
+      // below); without one, the branch's, with the rebased ops applied over the head.
+      s = this.moveView(t, b.head, path) ?? this.overlayOps(t, r.ops) ?? Sapwood.fromDoc(r.state);
       redo = this.carryRedo(t, r, path, undone);
     }
     if (ops.length === 0) throw new RepoError("state", `Task ${id} has no changes to land`);
@@ -848,8 +896,16 @@ export class Repo {
       return { commit: c, next };
     });
     this.views.delete(id);
-    this.heads.set(b.name, { commit: commit.id, s, exports: new Map() });
-    this.remember(commit.id, s.doc);
+    const h = this.heads.get(b.name);
+    if (h && h.s === s) {
+      // The branch's project, at the task: now the head as it is.
+      h.commit = commit.id;
+      h.task = null;
+      h.leave = [];
+      h.exports = new Map();
+      s.project.wb.idSalt = "";
+    } else this.heads.set(b.name, { commit: commit.id, s, exports: new Map(), task: null, leave: [] });
+    this.remember(commit.id, cloneDoc(s.doc)); // a copy: the project's own goes on changing
     const out: Landed = { commit, dropped: dropped.map((c) => conflictJson(c)) };
     if (undone.length) out.carried = { task: next === null ? null : this.task(next), redo: redo.changes.length, dropped: redo.dropped.map((c) => conflictJson(c, s)) };
     return out;
@@ -972,26 +1028,97 @@ export class Repo {
     this.db.run("UPDATE tasks SET updated_at = ?, rev = rev + 1 WHERE id = ?", now(), id);
   }
 
-  private headEntry(branch: string) {
+  /**
+   * The branch's project at its head: a task it was at is left, and a head that has moved is
+   * caught up with by the ops landed since (or, past MOVE_OPS or off its history, built again).
+   */
+  private headEntry(branch: string): HeadEntry {
     const head = this.branch(branch).head;
     let h = this.heads.get(branch);
-    if (!h || h.commit !== head) {
-      h = { commit: head, s: Sapwood.fromDoc(this.stateAt(head)), exports: new Map() };
+    if (h) this.leaveTask(h);
+    if (h && h.commit !== head) {
+      let ops: Op[] | null;
+      try {
+        ops = this.since(branch, h.commit).ops;
+      } catch {
+        ops = null; // not on the branch's history (a transaction rolled back)
+      }
+      if (ops && ops.length <= MOVE_OPS) {
+        h.s.project.apply(ops);
+        h.commit = head;
+        h.exports = new Map();
+      } else h = undefined;
+    }
+    if (!h) {
+      h = { commit: head, s: Sapwood.fromDoc(this.stateAt(head)), exports: new Map(), task: null, leave: [] };
       this.heads.set(branch, h);
     }
     return h;
   }
 
-  private viewOf(t: TaskInfo): { base: string; s: Sapwood } {
-    let v = this.views.get(t.id);
-    if (!v || v.base !== t.base) {
+  /** Take a branch's project back from the task it's at to its head. */
+  private leaveTask(h: HeadEntry): void {
+    if (!h.task) return;
+    for (let i = h.leave.length - 1; i >= 0; i--) h.s.project.apply(h.leave[i]!);
+    h.leave = [];
+    h.task = null;
+    h.s.project.wb.idSalt = "";
+  }
+
+  /**
+   * A task's project: its own, if it has one on its base; else its branch's, at the task, if
+   * the task is on the head and small enough (OVERLAY_OPS); else a new one of its own.
+   */
+  private viewOf(t: TaskInfo): View {
+    let own = this.views.get(t.id);
+    if (!own || own.base !== t.base) {
+      const h = this.overlay(t);
+      if (h) return { base: t.base, s: h.s, record: (inv) => h.leave.push(inv), drop: () => this.leaveTask(h) };
       const s = taskProject(this.stateAt(t.base), t.id);
       const ops = this.taskOps(t.id);
       if (ops.length) s.project.apply(ops);
-      v = { base: t.base, s };
-      this.views.set(t.id, v);
+      own = { base: t.base, s };
+      this.views.set(t.id, own);
     }
-    return v;
+    return { base: own.base, s: own.s, record: () => {}, drop: () => this.views.delete(t.id) };
+  }
+
+  /** The branch's project at a task over its head; null if the task isn't on the head, or is too big. */
+  private overlay(t: TaskInfo): HeadEntry | null {
+    const head = this.branch(t.branch).head;
+    if (t.base !== head) return null;
+    const at = this.heads.get(t.branch);
+    if (at && at.commit === head && at.task?.id === t.id && at.task.base === t.base) return at;
+    const ops = this.taskOps(t.id);
+    if (ops.length > this.overlayLimit) return null;
+    const h = this.headEntry(t.branch);
+    this.views.delete(t.id);
+    this.enter(h, t.id, t.base, ops);
+    return h;
+  }
+
+  /** Put a branch's project (at its head) at a task, by its ops. */
+  private enter(h: HeadEntry, id: number, base: string, ops: Op[]): void {
+    h.s.project.wb.idSalt = `${id}_`;
+    try {
+      h.leave = ops.length ? [h.s.project.apply(ops)] : [];
+    } catch (e) {
+      h.s.project.wb.idSalt = "";
+      throw e;
+    }
+    h.task = { id, base };
+  }
+
+  /**
+   * The branch's project with ops over its head, for a task being landed after a rebase (it's at
+   * the task, but not as the task is stored, so no later read takes it for the task). Null past
+   * OVERLAY_OPS.
+   */
+  private overlayOps(t: TaskInfo, ops: Op[]): Sapwood | null {
+    if (ops.length > this.overlayLimit) return null;
+    const h = this.headEntry(t.branch);
+    this.enter(h, t.id, "(rebased)", ops);
+    return h.s;
   }
 
   private remember(commit: string, doc: Doc): void {
@@ -1112,7 +1239,7 @@ export class Repo {
       this.addUndone(t.id, rows.length, undone);
       this.db.run("UPDATE tasks SET base = ?, updated_at = ?, rev = rev + 1 WHERE id = ?", head, now(), t.id);
     });
-    if (!this.moveView(t, head, path)) this.views.set(t.id, { base: head, s: taskProject(doc, t.id) });
+    this.moveView(t, head, path); // a task without its own project is shown over the head when next read
   }
 
   /** Add a commit on a branch, and (unless `addToNet` is false) to the branch's net change. */

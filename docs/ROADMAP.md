@@ -402,6 +402,17 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
      | Building the project | 9.8 s (was 18) | 34 s (was 43) |
 
      Storage, at 20%: the first snapshot 21 s, reading it back 14 s (was 23), a snapshot after one cell 3.8 s (was 5.1), the project file written in 9 s and read back in 28 s (was 55). Edits run as fast as before (`npm run bench`, within about 15%). With no formulas a head now fits the 4 GB target; at 20% formulas the rest is formula `Cell`s and their dependencies (about 2.4 GB) and validation's 1.5 GB. Next: open tasks as overlays of the head; then formula cells and dependencies kept more compactly, and snapshots with computed values.
+   - **Status (2026-12-02): open tasks as overlays.** The server keeps one project per branch (`packages/server/src/repo.ts`), at the head or at one open task: reading a task applies its ops and keeps their inverses, leaving it undoes them, and the head moves forward by the commits since (up to 200k ops) instead of being rebuilt. A task past 20k ops gets a project of its own. Landing a task that holds the branch's project makes it the new head as it is; a sync is checked on the branch's project and taken back if refused; a merge no longer rebuilds the parent's head (it catches up when next read). At 2M rows, 20% formulas (`large.bench.ts --tasks`):
+
+     | | |
+     |---|---|
+     | The head's first read (from a snapshot); its project | 46 s; 4.8 GB |
+     | Three open tasks, each read, edited and validated | 4.5–5.3 s each; 0 MB more |
+     | Switching between them, with validation | about 4.5 s a switch |
+     | Landing a task | 4.5 s (target: under 5 s) |
+     | A task brought up to the head after a land, validated | 5.1 s |
+
+     A switch costs its validation, not the switch (at 100k rows a switch is 0.13 s): validation by what changed is step 4.
 4. **Validation by what changed.** Indexes for unique IDs and references kept up to date; validation results kept with snapshots; a full validation in the background with progress; issues paged everywhere they're listed.
 5. **The web app through one interface.** The features (grid, forms, search inside cells, history, refs, wizard previews, issues) read through one interface, with a local source (the whole project, as now) for projects under a size and a server source (rows in a window, edits sent, changes from the event stream) above it; tests run the features against both.
 6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.
