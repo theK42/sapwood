@@ -1038,9 +1038,12 @@ Performance targets at 10k entities (to be checked as we go):
 - An op carrying a whole sheet's contents (undoing a sheet's removal) is stored in pieces too, or refused for sheets past a size, to be decided.
 
 **3. A compact engine.** The formula engine holds what formulas need and no more:
-- A constant cell has no `Cell` object: its value is read from the sheet's columns. Only formula cells (and cells formulas read, for their dependents) carry dependency state.
+- A constant cell has no `Cell` object: its value is read from the sheet's columns. Only formula cells (and cells formulas read, for their dependents) carry dependency state. (Done: the grid holds a constant as its value.)
+- Validation's rows as read are compact: an entity keeps its field values in one list, and the fields and their columns are shared by every entity of its type on the sheet. (Done.)
+- The document and the engine hold every constant twice today, each in maps under ID keys (the document's `row|col` key strings, `{v}` wrappers and map entries are about 110 of its 150 bytes a cell). The numbered, per-column store should be one, shared by the document and the engine.
 - A sheet's rows and columns are numbered within the engine, and cells kept in arrays per column, not in maps under key strings.
 - An open task keeps its changes over the branch head's engine (an overlay) rather than building its own.
+- A snapshot remembers each sheet's piece hashes, so a sheet no commit has changed isn't written out again (the document is copy-on-write: an unchanged sheet's parts are the same objects). (Done.)
 - Snapshots keep computed values and formulas' dependencies, so a first read needn't work out every formula again (formulas' dependencies are found by evaluating them, so values alone aren't enough).
 
 Loading sheets only when they're used was weighed against this and comes later, if at all: `ENTITY()`, `ENTITIES()` and reference checks need every sheet's IDs, so an index of every row would be loaded anyway, and a compact engine keeps behaviour exactly as it is.

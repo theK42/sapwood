@@ -44,16 +44,22 @@ interface EntityChecks {
 
 const checked = new WeakMap<Entity, EntityChecks>();
 
+/** Empty, shared by the many entities with no issues or no references (there is one EntityChecks per entity). */
+const NONE: never[] = [];
+Object.freeze(NONE);
+
 function entityChecks(project: Project, e: Entity): EntityChecks {
   let c = checked.get(e);
   if (c) return c;
-  c = { lower: e.id?.toLowerCase() ?? null, issues: [], refs: [], positional: false };
+  const issues: Issue[] = [];
+  const refs: RefUse[] = [];
   const t = project.schema.types.get(e.type)!;
   for (const f of t.fields) {
     const entry = e.fields.get(f.def.name);
     const at = entry?.cells[0] ?? e.at;
-    checkField(project, f.def, entry, at, e.pack, e.type, c.issues, c.refs);
+    checkField(project, f.def, entry, at, e.pack, e.type, issues, refs);
   }
+  c = { lower: e.id?.toLowerCase() ?? null, issues: issues.length ? issues : NONE, refs: refs.length ? refs : NONE, positional: false };
   // Rendering a formula's text costs; most IDs aren't formulas, which the stored cell says.
   const b = colB(project, e.at);
   const stored = b === null ? undefined : project.doc.sheets.get(e.at.sheet)?.cells.get(`${e.at.row}|${b.col}`);

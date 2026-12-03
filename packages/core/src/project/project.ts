@@ -47,7 +47,7 @@ export interface FieldEntry {
   /** Absent when the cells are blank or don't parse. */
   value?: FieldValue;
   /** The cells it came from (several for split columns). */
-  cells: Location[];
+  readonly cells: readonly Location[];
   /** Any of its cells holds a formula. */
   formula: boolean;
   /** A cell failed to parse (already reported), so a missing value isn't "blank". */
@@ -61,7 +61,8 @@ export interface Entity {
   pack: PackId;
   at: Location;
   active: boolean;
-  fields: Map<string, FieldEntry>;
+  /** By field name. */
+  fields: ReadonlyMap<string, FieldEntry>;
 }
 
 export interface SingletonEntry {
@@ -76,6 +77,93 @@ export interface SingletonEntry {
   formula: boolean;
   invalid?: boolean;
 }
+
+/**
+ * The fields an entity of a type has on a sheet, with their columns: the same for every
+ * entity of the type there, so shared by them all (FieldList).
+ */
+interface FieldShape {
+  fields: ResolvedField[];
+  cols: LayoutColumn[][];
+  ids: (readonly ColId[])[];
+  /** Field name -> index in the lists above. */
+  index: Map<string, number>;
+}
+
+/** A field's entry as asked for from a FieldList: made when asked for, not kept. */
+class FieldView implements FieldEntry {
+  readonly field: FieldDef;
+  readonly value?: FieldValue;
+  readonly formula: boolean;
+  readonly invalid?: boolean;
+  private readonly at: Location;
+  private readonly cols: readonly ColId[];
+  constructor(field: FieldDef, value: FieldValue | undefined, flags: number, at: Location, cols: readonly ColId[]) {
+    this.field = field;
+    if (value !== undefined) this.value = value;
+    this.formula = (flags & FORMULA) !== 0;
+    if (flags & INVALID) this.invalid = true;
+    this.at = at;
+    this.cols = cols;
+  }
+  get cells(): Location[] {
+    return this.cols.map((col) => ({ sheet: this.at.sheet, row: this.at.row, col }));
+  }
+}
+
+const FORMULA = 1;
+const INVALID = 2;
+
+/**
+ * An entity's fields by name, as read. There is one for every entity, kept while its row is
+ * unchanged (RowRead), so it keeps just each field's value and two flags; the fields and
+ * their columns are its shape's, and entries (FieldView) are made when asked for.
+ */
+class FieldList implements ReadonlyMap<string, FieldEntry> {
+  private readonly shape: FieldShape;
+  private readonly at: Location;
+  private readonly vals: (FieldValue | undefined)[];
+  /** FORMULA and INVALID per field; null when none has either. */
+  private readonly flags: number[] | null;
+  constructor(shape: FieldShape, at: Location, vals: (FieldValue | undefined)[], flags: number[] | null) {
+    this.shape = shape;
+    this.at = at;
+    this.vals = vals;
+    this.flags = flags;
+  }
+  get size(): number {
+    return this.vals.length;
+  }
+  private view(i: number): FieldEntry {
+    return new FieldView(this.shape.fields[i]!.def, this.vals[i], this.flags?.[i] ?? 0, this.at, this.shape.ids[i]!);
+  }
+  get(name: string): FieldEntry | undefined {
+    const i = this.shape.index.get(name);
+    return i === undefined ? undefined : this.view(i);
+  }
+  has(name: string): boolean {
+    return this.shape.index.has(name);
+  }
+  *entries(): MapIterator<[string, FieldEntry]> {
+    for (let i = 0; i < this.vals.length; i++) yield [this.shape.fields[i]!.def.name, this.view(i)];
+  }
+  *keys(): MapIterator<string> {
+    for (let i = 0; i < this.vals.length; i++) yield this.shape.fields[i]!.def.name;
+  }
+  *values(): MapIterator<FieldEntry> {
+    for (let i = 0; i < this.vals.length; i++) yield this.view(i);
+  }
+  [Symbol.iterator](): MapIterator<[string, FieldEntry]> {
+    return this.entries();
+  }
+  forEach(fn: (value: FieldEntry, key: string, map: ReadonlyMap<string, FieldEntry>) => void, self?: unknown): void {
+    for (const [k, v] of this.entries()) fn.call(self, v, k, this);
+  }
+}
+
+/** No issues: shared by the rows that have none. */
+const NO_ISSUES: Issue[] = [];
+Object.freeze(NO_ISSUES);
 
 /** A row as last read, kept until one of its cells changes (or the schema, layouts or columns do). */
 type RowRead =
@@ -845,10 +933,22 @@ export class Project {
     let reads = this.reads.get(sheet);
     if (!reads) this.reads.set(sheet, (reads = new Map()));
     let block: { type: string; active: boolean } | null = null;
-    const layouts = new Map<string, Map<string, LayoutColumn[]>>(); // per type, by field ID
+    const shapes = new Map<string, FieldShape>(); // per type
     const layoutOf = (type: string) => {
-      let l = layouts.get(type);
-      if (!l) layouts.set(type, (l = groupBy(this.layout(sheet, type), (c) => c.field)));
+      let l = shapes.get(type);
+      if (!l) {
+        const byField = groupBy(this.layout(sheet, type), (c) => c.field);
+        l = { fields: [], cols: [], ids: [], index: new Map() };
+        for (const f of this.schema.types.get(type)!.fields) {
+          const cols = byField.get(f.def.id);
+          if (!cols) continue;
+          l.index.set(f.def.name, l.fields.length);
+          l.fields.push(f);
+          l.cols.push(cols);
+          l.ids.push(cols.map((c) => c.col));
+        }
+        shapes.set(type, l);
+      }
       return l;
     };
     for (const row of s.rows.liveIds()) {
@@ -893,7 +993,7 @@ export class Project {
    * Classify a row and read what doesn't depend on the rows around it: an entity, or the
    * class of a singleton row (which block a field row belongs to is the walk's business).
    */
-  private readRow(sheet: SheetId, row: RowId, colA: ColId, colB: ColId | null, layoutOf: (type: string) => Map<string, LayoutColumn[]>): RowRead {
+  private readRow(sheet: SheetId, row: RowId, colA: ColId, colB: ColId | null, layoutOf: (type: string) => FieldShape): RowRead {
     const a = this.engine.cellById(sheet, row, colA);
     const at: Location = { sheet, row, col: colA };
     if (a.formula) return { kind: "issue", issue: { level: "error", code: "row.formula-type", message: "Column A holds the row type and can't be a formula", at } };
@@ -909,7 +1009,8 @@ export class Project {
         return { kind: "header", type: rc.type, active: rc.active };
       case "entity": {
         const issues: Issue[] = [];
-        return { kind: "entity", entity: this.readEntity(sheet, row, colB, rc.type, rc.active, layoutOf(rc.type), issues), issues };
+        const entity = this.readEntity(sheet, row, colB, rc.type, rc.active, layoutOf(rc.type), issues);
+        return { kind: "entity", entity, issues: issues.length ? issues : NO_ISSUES };
       }
       case "field":
         return { kind: "field", type: rc.type, path: rc.path, active: rc.active };
@@ -922,10 +1023,9 @@ export class Project {
     colB: ColId | null,
     type: string,
     active: boolean,
-    byField: Map<string, LayoutColumn[]>,
+    shape: FieldShape,
     issues: Issue[],
   ): Entity {
-    const t = this.schema.types.get(type)!;
     const pack = this.wb.sheet(sheet).pack;
     let id: string | null = null;
     if (colB) {
@@ -936,19 +1036,22 @@ export class Project {
       else if (b.value !== null && b.value !== "" && active)
         issues.push({ level: "error", code: "id.not-text", message: `IDs are text, not ${typeof b.value === "number" ? "numbers" : "TRUE/FALSE"}: type '${display(b.value)} to keep it as text`, at: { sheet, row, col: colB } });
     }
-    const fields = new Map<string, FieldEntry>();
-    for (const f of t.fields) {
-      const cols = byField.get(f.def.id);
-      if (!cols) continue;
-      const entry = this.readField(sheet, row, f, cols, active, issues);
-      fields.set(f.def.name, entry);
+    const n = shape.fields.length;
+    const vals = new Array<FieldValue | undefined>(n);
+    let flags: number[] | null = null;
+    for (let i = 0; i < n; i++) {
+      const e = this.readField(sheet, row, shape.fields[i]!, shape.cols[i]!, active, issues);
+      vals[i] = e.value;
+      const fl = (e.formula ? FORMULA : 0) | (e.invalid ? INVALID : 0);
+      if (fl) (flags ??= new Array<number>(n).fill(0))[i] = fl;
     }
-    return { type, id, pack, at: { sheet, row }, active, fields };
+    const at: Location = { sheet, row };
+    return { type, id, pack, at, active, fields: new FieldList(shape, at, vals, flags) };
   }
 
   /** Read one field from its column(s): whole, split struct, or repeated list. */
-  private readField(sheet: SheetId, row: RowId, f: ResolvedField, cols: LayoutColumn[], active: boolean, issues: Issue[]): FieldEntry {
-    const entry: FieldEntry = { field: f.def, cells: cols.map((c) => ({ sheet, row, col: c.col })), formula: false };
+  private readField(sheet: SheetId, row: RowId, f: ResolvedField, cols: LayoutColumn[], active: boolean, issues: Issue[]): { value?: FieldValue; formula: boolean; invalid?: boolean } {
+    const entry: { value?: FieldValue; formula: boolean; invalid?: boolean } = { formula: false };
     const cell = (col: ColId, type: FieldType) => {
       const c = this.engine.cellById(sheet, row, col);
       if (c.formula) entry.formula = true;

@@ -378,6 +378,19 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 
      Costs left, for later steps: a snapshot writes out the whole document to find which pieces are new (12 s at 2M, in every 50th commit's land): unchanged sheets could keep their pieces' hashes, or snapshots be taken after the land; reading 1.1 GB of JSON takes 20–30 s, which snapshots with computed values (step 3) will change anyway; export takes about a minute.
 3. **A compact engine.** No `Cell` object for constants; rows and columns numbered, cells in arrays per column; open tasks as overlays of their head's engine; snapshots with computed values and dependencies. Done when §12.4's memory and first-read targets are met.
+   - **Status (2026-12-02): constants, the rows as read, and snapshots.** The engine's grid holds a constant as its bare value; a `Cell` is kept only for a formula, formula text that failed, or a spilled value. Validation's rows as read keep each entity's field values in one list, with the fields and their columns shared by every entity of the type on the sheet (entries are made when asked for), and entities with no issues or references share one empty list. A snapshot remembers each sheet's piece hashes, and a sheet no commit has changed since (the document is copy-on-write, so its parts are the same objects) isn't written out again. At 2M rows:
+
+     | | 0% formulas | 20% formulas | 20%, before |
+     |---|---|---|---|
+     | The document | 2.3 GB (150 B a cell) | 3.0 GB (197 B) | 3.0 GB |
+     | The project besides it | 1.4 GB (92 B a cell) | 3.7 GB (239 B) | 6.4 GB (419 B) |
+     | What validation keeps (rows as read, checks) | 1.3 GB | 1.5 GB | not measured |
+     | All together | 5.0 GB | 8.2 GB | |
+     | Building the project | 18 s | 43 s | 61 s |
+     | First validation; again | 12.4 s; 3.0 s | 13.6 s; 3.5 s | 16.5 s; 3.3 s |
+     | A snapshot after one cell changed | | 5.1 s | 12 s |
+
+     At 100k rows, no formulas, the project besides the document went from 352 to 108 bytes a cell, and validation's rows from about 200 MB to 72 MB. What's left, largest first: the document itself (a key string, a `{v}` wrapper and a map entry for every cell: about 110 of its 150 bytes a cell are structure, not data); formula cells and their dependencies (at 20%, about 380 bytes a formula and 280 bytes of dependents); validation's per-entity checks and values; and the engine's grid of maps (row and column IDs as keys). The plan's "rows and columns numbered, cells in arrays per column" is the next piece, and would best be one store shared by the document and the engine rather than two; then task overlays and snapshots with computed values.
 4. **Validation by what changed.** Indexes for unique IDs and references kept up to date; validation results kept with snapshots; a full validation in the background with progress; issues paged everywhere they're listed.
 5. **The web app through one interface.** The features (grid, forms, search inside cells, history, refs, wizard previews, issues) read through one interface, with a local source (the whole project, as now) for projects under a size and a server source (rows in a window, edits sent, changes from the event stream) above it; tests run the features against both.
 6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.

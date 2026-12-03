@@ -127,6 +127,18 @@ interface Cell {
   array: Scalar[][] | null;
 }
 
+/**
+ * A constant cell, as the grid keeps it: the literal itself, with no Cell object (DESIGN §12.4:
+ * most cells of a large project are constants, and a Cell costs a few hundred bytes). A Cell
+ * is kept only for a formula, formula text that failed, or a cell a formula's array spilled into.
+ */
+type Lit = string | number | boolean;
+/** What the grid holds for a cell. */
+type Entry = Cell | Lit;
+const isCell = (x: Entry | undefined): x is Cell => typeof x === "object";
+/** An entry's value, as a formula sees it before dates are read (see seenAt). */
+const entryValue = (x: Entry | undefined): Scalar => (x === undefined ? null : isCell(x) ? x.value : x);
+
 interface EntityRec {
   id: string;
   /** The ID in lower case: IDs are unique regardless of case. */
@@ -137,7 +149,7 @@ interface EntityRec {
 }
 
 /** A field's column on one sheet, as ENTITIES(type, field) reads it; null when listing IDs. */
-type ColumnOf = null | { k: "value"; v: Value } | { k: "cells"; cells: Map<RowId, Cell> | undefined };
+type ColumnOf = null | { k: "value"; v: Value } | { k: "cells"; sheet: SheetId; col: ColId; cells: Map<RowId, Entry> | undefined };
 
 interface Collect {
   deps: Set<Key>;
@@ -170,9 +182,10 @@ export function parseInput(text: string): Scalar {
 
 export class Engine {
   readonly wb: Workbook;
+  /** Cells that need a Cell (see Lit), by key. */
   private cells = new Map<Key, Cell>();
-  /** The same cells, column-major per sheet, for range reads. */
-  private grid = new Map<SheetId, Map<ColId, Map<RowId, Cell>>>();
+  /** Every cell, column-major per sheet: a constant as its literal, any other as its Cell (the one in `cells`). */
+  private grid = new Map<SheetId, Map<ColId, Map<RowId, Entry>>>();
   private rangeCache = new Map<SheetId, Map<string, { v: ArrayValue; usesIndex: boolean }>>();
   private rangeUsesIndex = false;
   private dependents = new Map<Key, Set<Key>>();
@@ -288,19 +301,38 @@ export class Engine {
 
   get(sheet: SheetId, a1: string): Scalar {
     const { row, col } = this.locate(sheet, a1);
-    return this.cells.get(keyOf(sheet, row, col))?.value ?? null;
+    return entryValue(this.entryAt(sheet, row, col));
   }
 
   getAt(sheet: SheetId, rowPos: number, colPos: number): Scalar {
     const s = this.wb.sheet(sheet);
-    return this.cells.get(keyOf(sheet, s.rows.idAt(rowPos), s.cols.idAt(colPos)))?.value ?? null;
+    return entryValue(this.entryAt(sheet, s.rows.idAt(rowPos), s.cols.idAt(colPos)));
+  }
+
+  /** What the grid holds at a cell: its literal, its Cell, or nothing. */
+  private entryAt(sheet: SheetId, row: RowId, col: ColId): Entry | undefined {
+    return this.grid.get(sheet)?.get(col)?.get(row);
+  }
+
+  /** Put an entry in the grid, or (undefined) take the cell's out. */
+  private putEntry(sheet: SheetId, row: RowId, col: ColId, x: Entry | undefined): void {
+    let g = this.grid.get(sheet);
+    if (x === undefined) {
+      g?.get(col)?.delete(row);
+      return;
+    }
+    if (!g) this.grid.set(sheet, (g = new Map()));
+    let gc = g.get(col);
+    if (!gc) g.set(col, (gc = new Map()));
+    gc.set(row, x);
   }
 
   /** A cell by stable IDs, without materialising rows or columns. */
   cellById(sheet: SheetId, row: RowId, col: ColId): { value: Scalar; formula: boolean; spilled: boolean } {
     this.flush();
-    const c = this.grid.get(sheet)?.get(col)?.get(row);
-    return { value: c?.value ?? null, formula: c?.formula != null || c?.invalidText != null, spilled: c?.spillOf != null };
+    const c = this.entryAt(sheet, row, col);
+    if (!isCell(c)) return { value: c ?? null, formula: false, spilled: false };
+    return { value: c.value, formula: c.formula != null || c.invalidText != null, spilled: c.spillOf != null };
   }
 
   /**
@@ -309,7 +341,7 @@ export class Engine {
    */
   spillArea(sheet: SheetId, row: RowId, col: ColId): { row: RowId; col: ColId; rows: number; cols: number } | null {
     this.flush();
-    const c = this.grid.get(sheet)?.get(col)?.get(row);
+    const c = this.cells.get(keyOf(sheet, row, col));
     const a = c?.spillOf != null ? this.cells.get(c.spillOf) : c;
     if (!a?.array || a.spill === null) return null;
     return { row: a.row, col: a.col, rows: a.array.length, cols: a.array[0]?.length ?? 0 };
@@ -468,9 +500,13 @@ export class Engine {
       const bar = k.indexOf("|");
       const row = k.slice(0, bar);
       const col = k.slice(bar + 1);
+      if (data && (col === a || col === b)) this.dirtyEntityRows.set(row, sheet);
+      if ("v" in content) {
+        this.putEntry(sheet, row, col, content.v);
+        continue;
+      }
       const c = this.newCell(sheet, row, col);
-      if ("v" in content) c.value = content.v;
-      else if ("f" in content) {
+      if ("f" in content) {
         c.formula = content.f;
         c.state = "stale";
         this.pending.push(c.key);
@@ -478,7 +514,6 @@ export class Engine {
         c.invalidText = content.bad;
         c.value = new FError(content.code, content.message);
       }
-      if (data && (col === a || col === b)) this.dirtyEntityRows.set(row, sheet);
     }
     this.changed = "all";
     this.changedRows = "all";
@@ -487,8 +522,10 @@ export class Engine {
 
   /** A cell's stored content. */
   content(sheet: SheetId, row: RowId, col: ColId): Content {
-    const c = this.cells.get(keyOf(sheet, row, col));
-    if (!c || c.spillOf !== null) return null;
+    const c = this.entryAt(sheet, row, col);
+    if (c === undefined) return null;
+    if (!isCell(c)) return { v: c };
+    if (c.spillOf !== null) return null;
     if (c.invalidText !== null) {
       const e = c.value as FError;
       return { bad: c.invalidText, code: e.code, message: e.detail ?? "" };
@@ -699,18 +736,13 @@ export class Engine {
     const k = keyOf(sheet, row, col);
     if (!this.overwrite(k, value === null)) return;
     this.noteChanged(k, sheet, row);
-    let c = this.cells.get(k);
-    if (value === null && c) {
+    const c = this.cells.get(k);
+    if (c) {
       this.commitDeps(c, null);
       this.forget(c);
-    } else if (value !== null) {
-      c ??= this.newCell(sheet, row, col);
-      this.commitDeps(c, null);
-      c.formula = null;
-      c.invalidText = null;
-      c.value = value;
-      c.state = "fresh";
     }
+    if (value === null || !isErr(value)) this.putEntry(sheet, row, col, value ?? undefined);
+    else this.newCell(sheet, row, col).value = value; // an error typed as a value (no input makes one)
     this.touchedCell(sheet, row, col);
     this.pending.push(k);
     if (this.batchDepth === 0) this.flush();
@@ -746,17 +778,14 @@ export class Engine {
       spillOf: null, spill: null, array: null,
     };
     this.cells.set(k, c);
-    let g = this.grid.get(sheet);
-    if (!g) this.grid.set(sheet, (g = new Map()));
-    let gc = g.get(col);
-    if (!gc) g.set(col, (gc = new Map()));
-    gc.set(row, c);
+    this.putEntry(sheet, row, col, c);
     return c;
   }
 
   private forget(c: Cell): void {
     this.cells.delete(c.key);
-    this.grid.get(c.sheet)?.get(c.col)?.delete(c.row);
+    const gc = this.grid.get(c.sheet)?.get(c.col);
+    if (gc?.get(c.row) === c) gc.delete(c.row);
   }
 
   /** Edits in column A or B can change the entity index. */
@@ -766,8 +795,8 @@ export class Engine {
     if (pos === 1 || pos === 2) this.dirtyEntityRows.set(row, sheet);
     if (pos === 1) {
       // Whether column B is an ID (with the ID rules) depends on column A.
-      const b = this.grid.get(sheet)?.get(this.wb.sheet(sheet).cols.idAt(2))?.get(row);
-      if (b?.formula) this.pending.push(b.key);
+      const b = this.entryAt(sheet, row, this.wb.sheet(sheet).cols.idAt(2));
+      if (isCell(b) && b.formula) this.pending.push(b.key);
     }
   }
 
@@ -776,13 +805,8 @@ export class Engine {
     const out: Key[] = [];
     const g = this.grid.get(sheet);
     if (!g) return out;
-    if (axis === "col") for (const id of ids) for (const c of g.get(id)?.values() ?? []) out.push(c.key);
-    else
-      for (const colMap of g.values())
-        for (const id of ids) {
-          const c = colMap.get(id);
-          if (c) out.push(c.key);
-        }
+    if (axis === "col") for (const id of ids) for (const row of g.get(id)?.keys() ?? []) out.push(keyOf(sheet, row, id));
+    else for (const [col, colMap] of g) for (const id of ids) if (colMap.has(id)) out.push(keyOf(sheet, id, col));
     return out;
   }
 
@@ -1129,7 +1153,7 @@ export class Engine {
   /** Is this row an entity row (active type in column A)? */
   private isEntityRow(sheet: SheetId, row: RowId): boolean {
     const s = this.wb.sheet(sheet);
-    const type = this.grid.get(sheet)?.get(s.cols.idAt(1))?.get(row)?.value;
+    const type = entryValue(this.entryAt(sheet, row, s.cols.idAt(1)));
     return typeof type === "string" && type !== "" && this.entityType(type);
   }
 
@@ -1165,8 +1189,8 @@ export class Engine {
   private rowHolds(sheet: SheetId, row: RowId, collect: Collect): boolean {
     const a = this.wb.sheet(sheet).cols.idAt(1);
     collect.deps.add(keyOf(sheet, row, a));
-    const v = this.grid.get(sheet)?.get(a)?.get(row)?.value;
-    return v !== null && v !== undefined && !(typeof v === "string" && (v === "" || v.startsWith("#")));
+    const v = entryValue(this.entryAt(sheet, row, a));
+    return v !== null && !(typeof v === "string" && (v === "" || v.startsWith("#")));
   }
 
   /**
@@ -1212,8 +1236,8 @@ export class Engine {
       for (let j = 0; j < w; j++) {
         if (i === 0 && j === 0) continue;
         const t = g?.get(colIds[c0 + j - 1]!)?.get(rowIds[r0 + i - 1]!);
-        if (t && t.spillOf !== c.key) {
-          collect.deps.add(t.key); // cleared, it lets us spill
+        if (t !== undefined && (!isCell(t) || t.spillOf !== c.key)) {
+          collect.deps.add(keyOf(c.sheet, rowIds[r0 + i - 1]!, colIds[c0 + j - 1]!)); // cleared, it lets us spill
           blocker ??= `${numberToCol(c0 + j)}${r0 + i}`;
         }
       }
@@ -1303,7 +1327,8 @@ export class Engine {
     if (!this.wb.sheets.has(sheet)) return err("#REF!"); // its sheet was removed
     const s = this.wb.sheet(sheet);
     if (s.rows.isDead(row) || s.cols.isDead(col)) return err("#REF!");
-    return this.cellValue(this.cells.get(k));
+    const x = this.entryAt(sheet, row, col);
+    return isCell(x) ? this.cellValue(x) : x === undefined ? null : this.seenAt(sheet, row, col, x);
   }
 
   /** A cell's value for a formula reading it; the caller records the dependency. */
@@ -1319,32 +1344,31 @@ export class Engine {
     if (c.state === "computing") return new FError("#CYCLE!", "Circular reference");
     if (c.state === "stale") return this.notReady(c);
     if (c.usesIndex && this.scope.collect) this.scope.collect.usesIndex = true;
-    return this.seen(c);
+    return c.value; // a formula's value, an error, or a spilled one: no literal to read as a date
   }
 
-  /** How a literal cell's column reads it (FieldKind); "infer" off any typed field. */
-  private literalKind(c: Cell): FieldKind | "infer" {
-    const s = this.wb.sheet(c.sheet);
+  /** How a cell's column reads a literal (FieldKind); "infer" off any typed field. */
+  private literalKind(sheet: SheetId, row: RowId, col: ColId): FieldKind | "infer" {
+    const s = this.wb.sheet(sheet);
     if (s.kind !== "data") return "infer";
-    const pos = s.cols.posOf(c.col);
+    const pos = s.cols.posOf(col);
     if (pos === 1) return "text"; // a type's name, or a comment
-    const rec = this.rowEnt.get(c.row);
-    if (!rec || rec.sheet !== c.sheet) return "infer";
+    const rec = this.rowEnt.get(row);
+    if (!rec || rec.sheet !== sheet) return "infer";
     if (pos === 2) return "text"; // an ID
-    const field = this.layoutCols.get(c.sheet)?.get(rec.type)?.get(c.col)?.[0];
+    const field = this.layoutCols.get(sheet)?.get(rec.type)?.get(col)?.[0];
     return field === undefined ? "infer" : this.fieldKind(rec.type, field);
   }
 
-  /** What a formula reading a literal cell sees: a date or a duration as a number, else the value. */
-  private seen(c: Cell): Scalar {
-    const v = c.value;
-    if (typeof v !== "string" || c.formula || c.spillOf !== null || c.invalidText || !MAY_BE_TIME.test(v)) return v;
-    return this.timeOf(c, v)?.n ?? v;
+  /** What a formula reading a literal sees: a date or a duration as a number, else the value. */
+  private seenAt(sheet: SheetId, row: RowId, col: ColId, v: Lit): Scalar {
+    if (typeof v !== "string" || !MAY_BE_TIME.test(v)) return v;
+    return this.timeOf(sheet, row, col, v)?.n ?? v;
   }
 
   /** A literal's date or duration, if its column reads it as one. */
-  private timeOf(c: Cell, v: string): { n: number; kind: TimeKind } | null {
-    const k = this.literalKind(c);
+  private timeOf(sheet: SheetId, row: RowId, col: ColId, v: string): { n: number; kind: TimeKind } | null {
+    const k = this.literalKind(sheet, row, col);
     if (k === "text") return null;
     if (k !== "duration") {
       const d = dateSerial(v);
@@ -1365,8 +1389,13 @@ export class Engine {
    * `=DATE(...)` and `=start + 7` are dates, `=end - start` and `=cooldown * 2` durations.
    */
   timeKind(sheet: SheetId, row: RowId, col: ColId): TimeKind | null {
-    const c = this.cells.get(keyOf(sheet, row, col));
-    return c ? this.cellTimeKind(c, new Set()) : null;
+    return this.entryTimeKind(sheet, row, col, this.entryAt(sheet, row, col), new Set());
+  }
+
+  private entryTimeKind(sheet: SheetId, row: RowId, col: ColId, x: Entry | undefined, visiting: Set<Key>): TimeKind | null {
+    if (x === undefined) return null;
+    if (isCell(x)) return this.cellTimeKind(x, visiting);
+    return typeof x === "string" && MAY_BE_TIME.test(x) ? (this.timeOf(sheet, row, col, x)?.kind ?? null) : null;
   }
 
   private cellTimeKind(c: Cell, visiting: Set<Key>): TimeKind | null {
@@ -1377,9 +1406,8 @@ export class Engine {
       visiting.add(a.key);
       return this.exprTimeKind(a.formula, visiting);
     }
-    if (!c.formula) return typeof c.value === "string" && MAY_BE_TIME.test(c.value) ? (this.timeOf(c, c.value)?.kind ?? null) : null;
-    if (typeof c.value !== "number") return null;
-    const k = this.literalKind(c);
+    if (!c.formula || typeof c.value !== "number") return null;
+    const k = this.literalKind(c.sheet, c.row, c.col);
     if (k === "datetime") return "date";
     if (k === "duration") return "duration";
     if (k === "text" || visiting.has(c.key)) return null;
@@ -1393,8 +1421,7 @@ export class Engine {
       case "dur":
         return "duration";
       case "ref": {
-        const c = this.cells.get(keyOf(e.sheet, e.p.row!, e.p.col!));
-        return c ? this.cellTimeKind(c, visiting) : null;
+        return this.entryTimeKind(e.sheet, e.p.row!, e.p.col!, this.entryAt(e.sheet, e.p.row!, e.p.col!), visiting);
       }
       case "range":
         return this.rangeTimeKind(e, visiting);
@@ -1458,11 +1485,13 @@ export class Engine {
     for (let c = cols.from; c <= cols.to && looked < 20; c++) {
       const colMap = g?.get(s.cols.idAt(c));
       if (!colMap) continue;
+      const col = s.cols.idAt(c);
       for (let r = rows.from; r <= rows.to && looked < 20; r++) {
-        const cell = colMap.get(s.rows.idAt(r));
-        if (!cell || cell.value === null) continue;
+        const row = s.rows.idAt(r);
+        const cell = colMap.get(row);
+        if (entryValue(cell) === null) continue;
         looked++;
-        const k = this.cellTimeKind(cell, visiting);
+        const k = this.entryTimeKind(e.sheet, row, col, cell, visiting);
         if (k) return k;
       }
     }
@@ -1484,9 +1513,9 @@ export class Engine {
   /** Keys of the literal cells in a row that may read as a date or duration: they change with the row's type. */
   private timeLiterals(sheet: SheetId, row: RowId): Key[] {
     const out: Key[] = [];
-    for (const colMap of this.grid.get(sheet)?.values() ?? []) {
+    for (const [col, colMap] of this.grid.get(sheet) ?? []) {
       const c = colMap.get(row);
-      if (c && !c.formula && typeof c.value === "string" && MAY_BE_TIME.test(c.value)) out.push(c.key);
+      if (typeof c === "string" && MAY_BE_TIME.test(c)) out.push(keyOf(sheet, row, col));
     }
     return out;
   }
@@ -1563,19 +1592,21 @@ export class Engine {
     const sheetGrid = this.grid.get(e.sheet);
     if (sheetGrid) {
       for (let c = cols.from; c <= cols.to; c++) {
-        const colMap = sheetGrid.get(colIds[c - 1]!);
+        const col = colIds[c - 1]!;
+        const colMap = sheetGrid.get(col);
         if (!colMap) continue;
         const ci = c - cols.from;
         const sparse = colMap.size < (rows.to - rows.from + 1) / 4;
         if (sparse) {
           for (const [rid, cell] of colMap) {
             const r = s.rows.posOf(rid);
-            if (r !== null && r >= rows.from && r <= rows.to) out[r - rows.from]![ci] = this.rangeCellValue(cell);
+            if (r !== null && r >= rows.from && r <= rows.to) out[r - rows.from]![ci] = isCell(cell) ? this.rangeCellValue(cell) : this.seenAt(e.sheet, rid, col, cell);
           }
         } else {
           for (let r = rows.from; r <= rows.to; r++) {
-            const cell = colMap.get(rowIds[r - 1]!);
-            if (cell) out[r - rows.from]![ci] = this.rangeCellValue(cell);
+            const rid = rowIds[r - 1]!;
+            const cell = colMap.get(rid);
+            if (cell !== undefined) out[r - rows.from]![ci] = isCell(cell) ? this.rangeCellValue(cell) : this.seenAt(e.sheet, rid, col, cell);
           }
         }
       }
@@ -1610,7 +1641,7 @@ export class Engine {
     }
     if (cell.state === "computing") return new FError("#CYCLE!", "Circular reference");
     if (cell.usesIndex) this.rangeUsesIndex = true;
-    return this.seen(cell);
+    return cell.value;
   }
 
   /** Array mode's depth (Ctx.evalArray): operators work cell by cell. */
@@ -2022,17 +2053,15 @@ export class Engine {
     const s = this.wb.sheet(sheet);
     if (s.kind !== "data" || s.cols.length < 2 || s.rows.isDead(row)) return null;
     const g = this.grid.get(sheet);
-    const typeCell = g?.get(s.cols.idAt(1))?.get(row);
-    if (typeCell?.formula || typeCell?.invalidText) return null; // column A must be literal
-    const type = typeCell?.value;
+    const type = g?.get(s.cols.idAt(1))?.get(row); // column A must be literal: a Cell there is no type
     const idCell = g?.get(s.cols.idAt(2))?.get(row);
     if (typeof type !== "string" || type === "" || !this.entityType(type)) return null;
-    if (idCell?.formula && idCell.state !== "fresh") {
+    if (isCell(idCell) && idCell.formula && idCell.state !== "fresh") {
       // A formula ID not computed yet: keep what we had; recalc updates the row when it is.
       const old = this.rowEnt.get(row);
       return old ? { ...old, type } : null;
     }
-    const id = idCell?.value;
+    const id = entryValue(idCell);
     if (typeof id !== "string" || id === "") return null;
     return { id, lower: id.toLowerCase(), type, sheet, row };
   }
@@ -2065,7 +2094,8 @@ export class Engine {
       return this.entityField(rec.id, field);
     if (field === "id") return rec.id;
     if (col.k === "value") return col.v;
-    return this.cellValue(col.cells?.get(rec.row));
+    const x = col.cells?.get(rec.row);
+    return isCell(x) ? this.cellValue(x) : x === undefined ? null : this.seenAt(col.sheet, rec.row, col.col, x);
   }
 
   /** Where a field of a type lives on a sheet, for reading it from every entity there. */
@@ -2075,7 +2105,7 @@ export class Engine {
     if (col === undefined) return { k: "value", v: new FError("#NAME?", `${type} has no field '${field}'`) };
     if (col === null) return { k: "value", v: null };
     if (this.wb.sheet(sheet).cols.isDead(col)) return { k: "value", v: err("#REF!") };
-    return { k: "cells", cells: this.grid.get(sheet)?.get(col) };
+    return { k: "cells", sheet, col, cells: this.grid.get(sheet)?.get(col) };
   }
 
   /** Re-read the entity on each row; returns formulas affected by what changed. */
@@ -2288,18 +2318,18 @@ export class Engine {
 
   // ------------------------------------------------------------ debugging
 
-  /** All formula cells with values, for tests. */
+  /** Every cell with its value, for tests. */
   dump(sheet: SheetId): Record<string, string> {
     const out: Record<string, string> = {};
     const s = this.wb.sheet(sheet);
-    for (const c of this.cells.values()) {
-      if (c.sheet !== sheet) continue;
-      const r = s.rows.posOf(c.row);
-      const col = s.cols.posOf(c.col);
-      if (r === null || col === null) continue;
-      const v = c.value;
-      out[`${String.fromCharCode(64 + col)}${r}`] = isErr(v) ? v.code : String(v);
-    }
+    for (const [colId, colMap] of this.grid.get(sheet) ?? [])
+      for (const [rowId, x] of colMap) {
+        const r = s.rows.posOf(rowId);
+        const col = s.cols.posOf(colId);
+        if (r === null || col === null) continue;
+        const v = entryValue(x);
+        out[`${String.fromCharCode(64 + col)}${r}`] = isErr(v) ? v.code : String(v);
+      }
     return out;
   }
 }

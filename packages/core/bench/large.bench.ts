@@ -58,6 +58,8 @@ console.log(`  heap, the project besides the document: ${mb(h2 - h1)} (${((h2 - 
 
 const v = time("validate", () => validate(p));
 console.log(`  ${v.issues.length} issues`);
+const h3 = heap();
+console.log(`  heap, what validation keeps (rows as read, each entity's checks): ${mb(h3 - h2)}; document and project together ${mb(h3 - h0)}`);
 time("validate again", () => validate(p));
 
 const items = [...p.wb.sheets.values()].find((s) => s.name === "Items1")!.id;
