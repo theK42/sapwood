@@ -34,9 +34,10 @@ type Key = string;
 const keyOf = (sheet: SheetId, row: RowId, col: ColId): Key => `${sheet}|${row}|${col}`;
 /** A type's field, as one dependency: ENTITIES(type, field). */
 const fieldKey = (type: string, field: string): string => `${type}\u0000${field}`;
-// Constant cells share these rather than each holding empty sets.
-const NONE: ReadonlySet<never> = new Set();
-const NO_RANGES: readonly RangeDep[] = [];
+// Formulas with no precedents share this rather than each holding an empty list.
+const NONE: readonly never[] = [];
+/** Readers of a cell kept in a list, past which a Set (see `dependents`). */
+const SMALL_READERS = 16;
 /**
  * A number in [0, 1) from a string, the same on every machine: cyrb53's hash, its 53 bits as a
  * fraction. RAND's numbers, fixed by their cell (Ctx.random).
@@ -77,6 +78,18 @@ interface RangeDep {
 
 type State = "fresh" | "stale" | "computing";
 
+/** What a formula reads besides cells. */
+interface Watch {
+  ranges: readonly RangeDep[];
+  /** Entity IDs it looked up (lower case). */
+  ents: readonly string[];
+  /** Types it listed (ENTITIES(type)). */
+  types: readonly string[];
+  /** Columns read through ENTITIES(type, field), as fieldKey()s. */
+  fields: readonly string[];
+}
+const NO_WATCH: Watch = { ranges: NONE, ents: NONE, types: NONE, fields: NONE };
+
 /**
  * How a field's literal cells read in formulas (DESIGN §5.3): dates and durations as numbers;
  * text-like fields (string, enum, ref, JSON) as typed, so "2d" in a string field stays text;
@@ -99,33 +112,110 @@ const PICKS: Record<string, number[] | { from: number; step: number }> = {
 /** Text that may be a date or a duration (they start with a digit, a sign, a point or P): the rest is skipped quickly. */
 const MAY_BE_TIME = /^\s*[\d.+\-Pp]/;
 
-interface Cell {
-  key: Key;
-  sheet: SheetId;
-  row: RowId;
-  col: ColId;
-  formula: Expr | null;
-  invalidText: string | null; // formula text that failed to parse/bind
-  value: Scalar;
-  state: State;
-  waiting: boolean;
-  deps: ReadonlySet<Key>;
-  ranges: readonly RangeDep[];
-  ents: ReadonlySet<string>;
-  types: ReadonlySet<string>;
-  /** Columns read through ENTITIES(type, field), as fieldKey()s. */
-  fields: ReadonlySet<string>;
+/** A cell's rarer parts: kept apart, since most formulas have none of them. */
+interface CellMore {
+  invalidText: string | null;
+  spillOf: Key | null;
+  spill: Key[] | null;
+  array: Scalar[][] | null;
+}
+
+const STATES: readonly State[] = ["fresh", "stale", "computing"];
+const STATE_BITS = 3;
+const WAITING = 4;
+const USES_INDEX = 8;
+
+/**
+ * A formula, formula text that failed, or a cell a formula's array spilled into (constants have
+ * none: see Lit). Kept small, since a large project has millions: its flags are one number, and
+ * what most formulas lack is in `more`, made when first set.
+ */
+class Cell {
+  readonly key: Key;
+  readonly sheet: SheetId;
+  readonly row: RowId;
+  readonly col: ColId;
+  formula: Expr | null = null;
+  value: Scalar = null;
+  /**
+   * The cells it reads, each once: the key itself when it reads one, else a list (most formulas
+   * read one or two cells; a Set would cost about 100 bytes more, a list of one 56).
+   */
+  deps: Key | readonly Key[] = NONE;
+  /** What else it reads, if anything (most formulas read only cells). */
+  watch: Watch | null = null;
+  private bits = 0;
+  private more: CellMore | null = null;
+
+  constructor(key: Key, sheet: SheetId, row: RowId, col: ColId) {
+    this.key = key;
+    this.sheet = sheet;
+    this.row = row;
+    this.col = col;
+  }
+
+  get state(): State {
+    return STATES[this.bits & STATE_BITS]!;
+  }
+  set state(s: State) {
+    this.bits = (this.bits & ~STATE_BITS) | STATES.indexOf(s);
+  }
+  /** Waiting on a precedent further down the stack (see recalc). */
+  get waiting(): boolean {
+    return (this.bits & WAITING) !== 0;
+  }
+  set waiting(b: boolean) {
+    this.bits = b ? this.bits | WAITING : this.bits & ~WAITING;
+  }
   /** The value depends, directly or through other cells, on the entity index. */
-  usesIndex: boolean;
+  get usesIndex(): boolean {
+    return (this.bits & USES_INDEX) !== 0;
+  }
+  set usesIndex(b: boolean) {
+    this.bits = b ? this.bits | USES_INDEX : this.bits & ~USES_INDEX;
+  }
+
+  /** Formula text that failed to parse or bind. */
+  get invalidText(): string | null {
+    return this.more?.invalidText ?? null;
+  }
+  set invalidText(t: string | null) {
+    this.setMore("invalidText", t);
+  }
   /**
    * Spills, on scratch sheets: a formula whose result is an array shows it in the cells below
    * and to its right. Those cells hold no content of their own: `spillOf` is their formula's
    * key. The formula keeps the cells it spilled into (`spill`) and its whole array (`array`),
    * for `A1#`.
    */
-  spillOf: Key | null;
-  spill: Key[] | null;
-  array: Scalar[][] | null;
+  get spillOf(): Key | null {
+    return this.more?.spillOf ?? null;
+  }
+  set spillOf(k: Key | null) {
+    this.setMore("spillOf", k);
+  }
+  get spill(): Key[] | null {
+    return this.more?.spill ?? null;
+  }
+  set spill(ks: Key[] | null) {
+    this.setMore("spill", ks);
+  }
+  get array(): Scalar[][] | null {
+    return this.more?.array ?? null;
+  }
+  set array(a: Scalar[][] | null) {
+    this.setMore("array", a);
+  }
+
+  private setMore<K extends keyof CellMore>(k: K, v: CellMore[K]): void {
+    if (this.more === null) {
+      if (v === null) return;
+      this.more = { invalidText: null, spillOf: null, spill: null, array: null };
+    }
+    this.more[k] = v;
+    const m = this.more;
+    if (m.invalidText === null && m.spillOf === null && m.spill === null && m.array === null) this.more = null;
+  }
 }
 
 /**
@@ -195,9 +285,12 @@ export class Engine {
   private stores = new Map<SheetId, CellStore>();
   private rangeCache = new Map<SheetId, Map<string, { v: ArrayValue; usesIndex: boolean }>>();
   private rangeUsesIndex = false;
-  private dependents = new Map<Key, Set<Key>>();
-  /** Keys in `dependents`, by row and by column, for structure changes. */
-  private depsByRow = new Map<RowId, Set<Key>>();
+  /**
+   * The formulas reading each cell: one key, a list of a few (up to SMALL_READERS), or a Set
+   * past that. Most cells read are read by one or a few, and a Set costs over 100 bytes.
+   */
+  private dependents = new Map<Key, Key | Key[] | Set<Key>>();
+  /** Keys in `dependents`, by column, for removing columns (rows are looked up by the sheet's columns). */
   private depsByCol = new Map<ColId, Set<Key>>();
   // Range watchers: all of them per sheet, plus an index by column (or "*" for whole-row ranges).
   private sheetRanges = new Map<SheetId, Set<RangeDep>>();
@@ -587,10 +680,12 @@ export class Engine {
    */
   private readersOf(sheet: SheetId, axis: "row" | "col", ids: readonly string[]): Key[] {
     const out: Key[] = [];
-    const index = axis === "row" ? this.depsByRow : this.depsByCol;
-    for (const id of ids)
-      for (const k of index.get(id) ?? [])
-        if (k.startsWith(`${sheet}|`)) for (const r of this.dependents.get(k) ?? []) out.push(r);
+    if (axis === "row") {
+      const cols = this.wb.sheet(sheet).cols.order();
+      for (const row of ids) for (const col of cols) this.eachDependent(keyOf(sheet, row, col), (r) => out.push(r));
+    } else
+      for (const id of ids)
+        for (const k of this.depsByCol.get(id) ?? []) if (k.startsWith(`${sheet}|`)) this.eachDependent(k, (r) => out.push(r));
     return out;
   }
 
@@ -799,11 +894,7 @@ export class Engine {
 
   private newCell(sheet: SheetId, row: RowId, col: ColId): Cell {
     const k = keyOf(sheet, row, col);
-    const c: Cell = {
-      key: k, sheet, row, col, formula: null, invalidText: null, value: null, state: "fresh",
-      waiting: false, deps: NONE, ranges: NO_RANGES, ents: NONE, types: NONE, fields: NONE, usesIndex: false,
-      spillOf: null, spill: null, array: null,
-    };
+    const c = new Cell(k, sheet, row, col);
     this.cells.set(k, c);
     let g = this.grid.get(sheet);
     if (!g) this.grid.set(sheet, (g = new Map()));
@@ -900,66 +991,107 @@ export class Engine {
 
   // ------------------------------------------------------------ dependency bookkeeping
 
+  /** A cell's readers, one by one. */
+  private eachDependent(k: Key, fn: (d: Key) => void): void {
+    const ds = this.dependents.get(k);
+    if (ds === undefined) return;
+    if (typeof ds === "string") fn(ds);
+    else if (Array.isArray(ds)) for (let i = 0; i < ds.length; i++) fn(ds[i]!);
+    else for (const d of ds) fn(d);
+  }
+
+  private addDependent(k: Key, d: Key): void {
+    const ds = this.dependents.get(k);
+    if (ds === undefined) {
+      this.dependents.set(k, d);
+      const col = k.slice(k.lastIndexOf("|") + 1);
+      let ks = this.depsByCol.get(col);
+      if (!ks) this.depsByCol.set(col, (ks = new Set()));
+      ks.add(k);
+    } else if (typeof ds === "string") {
+      if (ds !== d) this.dependents.set(k, [ds, d]);
+    } else if (Array.isArray(ds)) {
+      if (ds.includes(d)) return;
+      if (ds.length < SMALL_READERS) ds.push(d);
+      else this.dependents.set(k, new Set([...ds, d]));
+    } else ds.add(d);
+  }
+
+  private dropDependent(k: Key, d: Key): void {
+    const ds = this.dependents.get(k);
+    if (ds === undefined) return;
+    if (typeof ds === "string") {
+      if (ds === d) this.dependents.delete(k); // the column index keeps it: a stale key there reads nothing
+    } else if (Array.isArray(ds)) {
+      const i = ds.indexOf(d);
+      if (i < 0) return;
+      ds[i] = ds[ds.length - 1]!;
+      ds.pop();
+      if (ds.length === 1) this.dependents.set(k, ds[0]!);
+    } else if (ds.delete(d) && ds.size === 1) this.dependents.set(k, ds.values().next().value!);
+  }
+
   private sameDeps(c: Cell, next: Collect): boolean {
-    if (c.deps.size !== next.deps.size || c.ranges.length !== next.ranges.length) return false;
-    if (c.ents.size !== next.ents.size || c.types.size !== next.types.size || c.fields.size !== next.fields.size) return false;
-    for (const d of next.deps) if (!c.deps.has(d)) return false;
-    for (let i = 0; i < c.ranges.length; i++) {
-      const x = c.ranges[i]!;
+    const w = c.watch ?? NO_WATCH;
+    const n = typeof c.deps === "string" ? 1 : c.deps.length;
+    if (n !== next.deps.size || w.ranges.length !== next.ranges.length) return false;
+    if (w.ents.length !== next.ents.size || w.types.length !== next.types.size || w.fields.length !== next.fields.size) return false;
+    if (typeof c.deps === "string") {
+      if (!next.deps.has(c.deps)) return false;
+    } else for (const d of c.deps) if (!next.deps.has(d)) return false;
+    for (let i = 0; i < w.ranges.length; i++) {
+      const x = w.ranges[i]!;
       const y = next.ranges[i]!;
       if (x.sheet !== y.sheet || x.a !== y.a || x.b !== y.b) return false; // same bound points
     }
-    for (const id of next.ents) if (!c.ents.has(id)) return false;
-    for (const t of next.types) if (!c.types.has(t)) return false;
-    for (const f of next.fields) if (!c.fields.has(f)) return false;
+    for (const id of w.ents) if (!next.ents.has(id)) return false;
+    for (const t of w.types) if (!next.types.has(t)) return false;
+    for (const f of w.fields) if (!next.fields.has(f)) return false;
     return true;
   }
 
   private commitDeps(c: Cell, next: Collect | null): void {
     if (next && this.sameDeps(c, next)) return; // the common case: nothing to re-index
-    for (const d of c.deps) this.dependents.get(d)?.delete(c.key);
-    for (const rd of c.ranges) {
+    const old = c.watch ?? NO_WATCH;
+    if (typeof c.deps === "string") this.dropDependent(c.deps, c.key);
+    else for (const d of c.deps) this.dropDependent(d, c.key);
+    for (const rd of old.ranges) {
       this.sheetRanges.get(rd.sheet)?.delete(rd);
       for (const set of this.rangeIndex.get(rd.sheet)?.values() ?? []) set.delete(rd);
     }
-    for (const id of c.ents) this.entWatch.get(id)?.delete(c.key);
-    for (const t of c.types) this.typeWatch.get(t)?.delete(c.key);
-    for (const f of c.fields) this.fieldWatch.get(f)?.delete(c.key);
-    c.deps = next?.deps.size ? next.deps : NONE;
-    c.ranges = next?.ranges.length ? next.ranges : NO_RANGES;
-    c.ents = next?.ents.size ? next.ents : NONE;
-    c.types = next?.types.size ? next.types : NONE;
-    c.fields = next?.fields.size ? next.fields : NONE;
-    for (const d of c.deps) {
-      let s = this.dependents.get(d);
-      if (!s) {
-        this.dependents.set(d, (s = new Set()));
-        const [, row, col] = d.split("|") as [SheetId, RowId, ColId];
-        for (const [index, id] of [[this.depsByRow, row], [this.depsByCol, col]] as const) {
-          let ks = index.get(id);
-          if (!ks) index.set(id, (ks = new Set()));
-          ks.add(d);
-        }
-      }
-      s.add(c.key);
-    }
-    for (const rd of c.ranges) {
+    for (const id of old.ents) this.entWatch.get(id)?.delete(c.key);
+    for (const t of old.types) this.typeWatch.get(t)?.delete(c.key);
+    for (const f of old.fields) this.fieldWatch.get(f)?.delete(c.key);
+    c.deps = !next?.deps.size ? NONE : next.deps.size === 1 ? next.deps.values().next().value! : [...next.deps];
+    c.watch =
+      next && (next.ranges.length || next.ents.size || next.types.size || next.fields.size)
+        ? {
+            ranges: next.ranges.length ? next.ranges : NONE,
+            ents: next.ents.size ? [...next.ents] : NONE,
+            types: next.types.size ? [...next.types] : NONE,
+            fields: next.fields.size ? [...next.fields] : NONE,
+          }
+        : null;
+    if (typeof c.deps === "string") this.addDependent(c.deps, c.key);
+    else for (const d of c.deps) this.addDependent(d, c.key);
+    const w = c.watch ?? NO_WATCH;
+    for (const rd of w.ranges) {
       let s = this.sheetRanges.get(rd.sheet);
       if (!s) this.sheetRanges.set(rd.sheet, (s = new Set()));
       s.add(rd);
       this.indexRange(rd);
     }
-    for (const id of c.ents) {
+    for (const id of w.ents) {
       let s = this.entWatch.get(id);
       if (!s) this.entWatch.set(id, (s = new Set()));
       s.add(c.key);
     }
-    for (const t of c.types) {
+    for (const t of w.types) {
       let s = this.typeWatch.get(t);
       if (!s) this.typeWatch.set(t, (s = new Set()));
       s.add(c.key);
     }
-    for (const f of c.fields) {
+    for (const f of w.fields) {
       let s = this.fieldWatch.get(f);
       if (!s) this.fieldWatch.set(f, (s = new Set()));
       s.add(c.key);
@@ -1045,7 +1177,7 @@ export class Engine {
         visit(d);
         queue.push(d);
       };
-      for (const d of this.dependents.get(k) ?? []) next(d);
+      this.eachDependent(k, next);
       // A field of an entity: formulas reading the whole column (ENTITIES(type, field)).
       const rec = this.rowEnt.get(row);
       if (rec !== undefined && rec.sheet === sheet && this.fieldWatch.size > 0) {
