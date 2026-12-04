@@ -597,17 +597,17 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           history={showHistory}
           runWizard={runWizard}
         />
-      ) : !local && (route.kind === "type" || route.kind === "entities" || route.kind === "schema") ? (
+      ) : !local && route.kind === "schema" ? (
         <main className="body">
           <p className="muted">Not yet for a project this large: open its sheets from the home page.</p>
         </main>
-      ) : route.kind === "type" && local ? (
+      ) : route.kind === "type" && source ? (
         <TypeView
           key={route.name}
-          source={local}
+          source={source}
           type={route.name}
           canEdit={editHere}
-          edit={edit}
+          apply={apply}
           undo={() => void session?.undo()}
           redo={() => void session?.redo()}
           back={() => go(branch)}
@@ -622,13 +622,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           moveEntities={moveEntities}
           history={showHistory}
         />
-      ) : route.kind === "entities" && local ? (
+      ) : route.kind === "entities" && source ? (
         <EntitiesPage
-          source={local}
+          source={source}
           type={route.type}
           id={route.id}
           canEdit={editHere}
-          edit={edit}
           apply={apply}
           openType={(t) => go(branch, { kind: "entities", type: t, id: null })}
           showId={(t, id) => (t === route.type ? show : (r: Route) => go(branch, r))({ kind: "entities", type: t, id })}
@@ -770,14 +769,14 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "new" && local && (
+      {side?.kind === "new" && source && (
         <NewEntityPanel
           key={side.n}
-          source={local}
+          source={source}
           type={side.type}
           pack={side.pack}
           canEdit={editHere}
-          edit={edit}
+          apply={apply}
           made={(at, row) => {
             setSide({ kind: "form", at });
             goTo(at.sheet, row, null);

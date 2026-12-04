@@ -4,23 +4,24 @@
 // the first's) until it's applied. Comment out, uncomment, the "don't suggest moving" mark,
 // Move… and Delete act on the whole selection. Every write is one change of the task.
 
-import { useMemo, useState } from "react";
-import { formatType, Sapwood, type Entity, type Op, type PackId, type Patch, type Project } from "@thek42/sapwood-core";
-import { entityAt, refusal } from "./form.ts";
+import { useEffect, useState } from "react";
+import { formatType, type FormJson, type PackId, type Patch, type ResolvedSchema } from "@thek42/sapwood-core";
+import { refusal } from "./form.ts";
 import type { FormRow } from "./FormPanel.tsx";
-import type { LocalSource } from "./head.ts";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { differing, markAll, multiFormOf, setAll, type MultiField } from "./multi.ts";
 import { summary } from "./panel.ts";
 import { RefScope, Value } from "./ValuePanel.tsx";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   rows: FormRow[];
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   /** Show just this one in the form. */
-  showOne(e: Entity): void;
+  showOne(at: FormRow): void;
   clear(): void;
   move?: (ids: string[]) => void;
 }
@@ -29,38 +30,45 @@ const nested = (k: string) => k === "struct" || k === "union" || k === "list" ||
 
 export function MultiForm(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
-  const entities = useMemo(() => p.rows.map((r) => entityAt(project, r.sheet, r.row)).filter((e): e is Entity => e !== null), [project, tick, p.rows]);
-  const form = useMemo(() => multiFormOf(project, entities), [project, tick, entities]);
+  const outline = p.source.outline.project;
+  // Read again as the project changes; the last ones stay meanwhile, unless the rows changed.
+  const [read, setRead] = useState<{ rows: FormRow[]; forms: FormJson[] } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    const rows = p.rows;
+    p.source.reads.forms(rows).then(
+      (got) => !gone && (setRead({ rows, forms: got.filter((f): f is FormJson => f !== null) }), setFailed(null)),
+      (e: unknown) => !gone && setFailed((e as Error).message),
+    );
+    return () => void (gone = true);
+  }, [p.source, p.rows, tick]);
   const [error, setError] = useState<string | null>(null);
+
+  if (!read || read.rows !== p.rows)
+    return (
+      <aside className="entity-form" aria-label="Several entities, as one form">
+        <p className="muted small pad">{failed ?? "Reading…"}</p>
+      </aside>
+    );
+  const entities = read.forms;
+  const form = multiFormOf(outline.schema, entities);
   const readOnly = !p.canEdit;
   const ids = entities.map((e) => e.id).filter((x): x is string => x !== null);
   const noId = entities.length - ids.length;
 
-  /** Patches, all or nothing, as one change; built against the project as it is when written. */
-  const write = (patches: (now: Entity[]) => Patch[]) =>
-    p.edit((proj) => {
-      try {
-        const now = p.rows.map((r) => entityAt(proj, r.sheet, r.row)).filter((e): e is Entity => e !== null);
-        const list = patches(now);
-        if (!list.length) return { ops: [] };
-        const ops = new Sapwood(proj).apply(list).ops;
-        setError(null);
-        return { ops };
-      } catch (x) {
-        const m = refusal(x) ?? (x instanceof Error ? x.message : null);
-        if (m === null) throw x;
-        setError(m);
-        return { ops: [] };
-      }
-    });
+  /** Patches, all or nothing, as one change. */
+  const write = (patches: Patch[]) => {
+    if (!patches.length) return;
+    void p.apply(patches).then((why) => setError(why), (x: unknown) => setError(refusal(x) ?? (x as Error).message));
+  };
   const remove = () => {
     if (!confirm(`Delete ${plural(ids.length, "entity", "entities")}? Their rows go from their sheets (undo brings them back).`)) return;
-    write((now) => now.filter((e) => e.id !== null).map((e) => ({ op: "delete", id: e.id! }) as Patch));
+    write(ids.map((id) => ({ op: "delete", id }) as Patch));
     p.clear();
   };
   const packs = new Set(entities.map((e) => e.pack));
-  const from: PackId = packs.size === 1 ? [...packs][0]! : project.wb.root;
+  const from: PackId = packs.size === 1 ? [...packs][0]! : outline.wb.root;
   const allKept = form.kept === entities.length;
 
   return (
@@ -86,12 +94,12 @@ export function MultiForm(p: Props) {
         {p.canEdit && ids.length > 0 && (
           <>
             {form.inactive < entities.length && (
-              <button className="button quiet small" onClick={() => write((now) => markAll(now, "active", false))} title="Keep them on their sheets, but not in the data">
+              <button className="button quiet small" onClick={() => write(markAll(entities, "active", false))} title="Keep them on their sheets, but not in the data">
                 Comment out
               </button>
             )}
             {form.inactive > 0 && (
-              <button className="button quiet small" onClick={() => write((now) => markAll(now, "active", true))}>
+              <button className="button quiet small" onClick={() => write(markAll(entities, "active", true))}>
                 Uncomment
               </button>
             )}
@@ -111,7 +119,7 @@ export function MultiForm(p: Props) {
           {error && <p className="vf-bad small" role="alert">{error}</p>}
           <p className="small multi-ids">
             {entities.map((e) => (
-              <button key={`${e.at.sheet}|${e.at.row}`} className={e.active ? "chip" : "chip muted"} onClick={() => p.showOne(e)} title="Show just this one">
+              <button key={`${e.sheet}|${e.row}`} className={e.active ? "chip" : "chip muted"} onClick={() => p.showOne({ sheet: e.sheet, row: e.row })} title="Show just this one">
                 {e.id ?? "(no ID)"}
               </button>
             ))}
@@ -131,13 +139,13 @@ export function MultiForm(p: Props) {
                       if (x) x.indeterminate = form.kept > 0 && !allKept;
                     }}
                     disabled={readOnly}
-                    onChange={() => write((now) => markAll(now, "keepHere", !allKept))}
+                    onChange={() => write(markAll(entities, "keepHere", !allKept))}
                   />
                   <span>📌 Don't suggest moving them to another pack{form.kept > 0 && !allKept ? ` (${form.kept} of ${entities.length} now)` : ""}</span>
                 </label>
               )}
               {form.fields.map((f) => (
-                <MultiRow key={f.def.id} project={project} f={f} count={entities.length} readOnly={readOnly || ids.length === 0} write={(v) => write((now) => setAll(now, f.def.name, v, f.computed))} />
+                <MultiRow key={f.def.id} schema={outline.schema} f={f} count={entities.length} readOnly={readOnly || ids.length === 0} write={(v) => write(setAll(entities, f.def.name, v, f.computed))} />
               ))}
             </div>
           )}
@@ -147,10 +155,10 @@ export function MultiForm(p: Props) {
   );
 }
 
-function MultiRow(p: { project: Project; f: MultiField; count: number; readOnly: boolean; write(v: unknown): void }) {
+function MultiRow(p: { schema: ResolvedSchema; f: MultiField; count: number; readOnly: boolean; write(v: unknown): void }) {
   const { f } = p;
   const def = f.def;
-  const schema = p.project.schema;
+  const schema = p.schema;
   const allComputed = f.computed.length === p.count;
   const readOnly = p.readOnly || allComputed;
   // A draft for a field they differ in: nothing is written until it's applied.

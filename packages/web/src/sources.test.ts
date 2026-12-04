@@ -38,6 +38,11 @@ function server(p: Project) {
     form: async (_at: Place, sheet: string, row: string) => s.formAt(sheet, row),
     formById: async (_at: Place, id: string) => s.form(id),
     idSuggestions: async (_at: Place, t: IdTarget, q: string, limit?: number) => s.idSuggestions(t, q, limit),
+    forms: async (_at: Place, rows: readonly { sheet: string; row: string }[]) => s.formsAt(rows),
+    entityList: async (_at: Place, type: string, q: Parameters<Sapwood["entityList"]>[1]) => s.entityList(type, q),
+    typeView: async (_at: Place, type: string) => s.typeView(type),
+    typeRows: async (_at: Place, type: string, from: number, count: number) => s.typeRows(type, from, count),
+    placing: async (_at: Place, type: string, pack: string) => s.placing(type, pack),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
@@ -329,5 +334,31 @@ describe("forms, from either source", () => {
         if ("items" in a) offered += a.items.length;
       }
     expect(offered).toBeGreaterThan(0);
+  });
+});
+
+describe("the entity page and type view, from either source", () => {
+  it("are the same: each type's list, columns and rows, several forms at once, and where a new one goes", async () => {
+    const p = krbsg();
+    const here = new LocalReads(() => p);
+    const src = await ServerSource.open(server(p).api, { branch: "main" });
+    let listed = 0;
+    for (const [type, t] of p.schema.types) {
+      if (t.def.singleton) continue;
+      for (const q of [{}, { search: "s" }, { offset: 1, limit: 2 }]) {
+        const a = await here.entityList(type, q);
+        expect(await src.reads.entityList(type, q)).toEqual(a);
+        if ("items" in a) listed += a.items.length;
+      }
+      const v = await here.typeView(type);
+      expect(await src.reads.typeView(type)).toEqual(v);
+      expect(await src.reads.typeRows(type, 0, 50)).toEqual(await here.typeRows(type, 0, 50));
+      for (const pack of p.wb.packs.keys()) expect(await src.reads.placing(type, pack)).toEqual(await here.placing(type, pack));
+    }
+    expect(listed).toBeGreaterThan(20);
+    const rows = [...p.wb.sheets.values()].flatMap((s) => s.rows.liveIds().slice(0, 4).map((row) => ({ sheet: s.id, row })));
+    const a = await here.forms(rows);
+    expect(a.some((f) => f !== null)).toBe(true);
+    expect(await src.reads.forms(rows)).toEqual(a);
   });
 });

@@ -15,7 +15,7 @@ import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
-type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions">;
+type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing">;
 type OutlineFrom = OutlineJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
@@ -69,6 +69,11 @@ export class ServerSource implements Source {
       form: (sheet, row) => api.form(at, sheet, row),
       formById: (id) => api.formById(at, id),
       idSuggestions: (t, q, limit) => api.idSuggestions(at, t, q, limit),
+      forms: (rows) => api.forms(at, rows),
+      entityList: (type, q) => api.entityList(at, type, q),
+      typeView: (type) => api.typeView(at, type),
+      typeRows: (type, from, count) => api.typeRows(at, type, from, count),
+      placing: (type, pack) => api.placing(at, type, pack),
     };
     this.outline = serverOutline(json);
     this.rev = json.task?.rev ?? null;

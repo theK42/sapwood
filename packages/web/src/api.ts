@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { CellSearchJson, Conflict, DocJson, EntityJson, FormJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, Conflict, DocJson, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -247,6 +247,16 @@ export class Api {
     if (limit !== undefined) s.set("limit", String(limit));
     return this.call<IdSuggestionsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/id-suggestions?${s}`);
   };
+  forms = (at: Place, rows: readonly { sheet: string; row: string }[]) => this.call<(FormJson | null)[]>("POST", `${placePath(at)}/forms`, { rows });
+  entityList = (at: Place, type: string, q: EntityListQuery) => {
+    const s = new URLSearchParams({ search: q.search ?? "" });
+    if (q.offset !== undefined) s.set("offset", String(q.offset));
+    if (q.limit !== undefined) s.set("limit", String(q.limit));
+    return this.call<EntityListJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/entities?${s}`);
+  };
+  typeView = (at: Place, type: string) => this.call<TypeViewJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/view`);
+  typeRows = (at: Place, type: string, from: number, count: number) => this.call<TypeRowsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/rows?from=${from}&count=${count}`);
+  placing = (at: Place, type: string, pack: string) => this.call<PlacingJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/placing?pack=${encodeURIComponent(pack)}`);
   idsAt = (at: Place, sheet: string, row: number, col: number) => this.call<IdsAtJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/ids-at?row=${row}&col=${col}`);
   rows = (at: Place, sheet: string, from: number, count: number) => this.call<RowsJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows?from=${from}&count=${count}`);
 

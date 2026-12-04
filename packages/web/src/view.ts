@@ -3,7 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type FormJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type PlacingJson, type TypeRowsJson, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server (to be measured). */
 export const LOCAL_MAX_ROWS = 200_000;
@@ -58,6 +58,16 @@ export interface Reads {
   formById(id: string): Promise<FormJson | Validating>;
   /** The IDs a ref may be that hold what's typed, best first: for pickers. */
   idSuggestions(target: IdTarget, prefix: string, limit?: number): Promise<IdSuggestionsJson | Validating>;
+  /** Several rows' forms, to edit them together: null for a row that isn't an entity's. */
+  forms(rows: readonly { sheet: SheetId; row: RowId }[]): Promise<(FormJson | null)[]>;
+  /** A page of a type's entities, as the entity page lists them. */
+  entityList(type: string, q: EntityListQuery): Promise<EntityListJson | Validating>;
+  /** A type view's columns and sheets. */
+  typeView(type: string): Promise<TypeViewJson | Validating>;
+  /** A page of a type view's rows. */
+  typeRows(type: string, from: number, count: number): Promise<TypeRowsJson | Validating>;
+  /** Where a new entity of a type goes in a pack. */
+  placing(type: string, pack: PackId): Promise<PlacingJson | Validating>;
 }
 
 /** Reads answered from a project held here (validated in full at once: it's small). */
@@ -98,6 +108,21 @@ export class LocalReads implements Reads {
   }
   idSuggestions(target: IdTarget, prefix: string, limit?: number): Promise<IdSuggestionsJson | Validating> {
     return Promise.resolve(this.api().idSuggestions(target, prefix, limit));
+  }
+  forms(rows: readonly { sheet: SheetId; row: RowId }[]): Promise<(FormJson | null)[]> {
+    return Promise.resolve(this.api().formsAt(rows));
+  }
+  entityList(type: string, q: EntityListQuery): Promise<EntityListJson | Validating> {
+    return Promise.resolve(this.api().entityList(type, q));
+  }
+  typeView(type: string): Promise<TypeViewJson | Validating> {
+    return Promise.resolve(this.api().typeView(type));
+  }
+  typeRows(type: string, from: number, count: number): Promise<TypeRowsJson | Validating> {
+    return Promise.resolve(this.api().typeRows(type, from, count));
+  }
+  placing(type: string, pack: PackId): Promise<PlacingJson | Validating> {
+    return Promise.resolve(this.api().placing(type, pack));
   }
 }
 

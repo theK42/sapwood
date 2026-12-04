@@ -620,6 +620,49 @@ export function heldEntities(project: Project): Iterable<{ at: Location; type: s
   })();
 }
 
+/** An entity's row on its sheet, as validation holds it. */
+export interface HeldRow {
+  row: RowId;
+  /** 0-based. */
+  pos: number;
+  id: string | null;
+  active: boolean;
+}
+
+/**
+ * A sheet's entities of each type, commented-out ones too, rows down, as validation holds
+ * them (DESIGN §12.4 step 5: the type view and the entity page without reading every row).
+ * Kept until what validation holds of the sheet, or its rows' order, changes. Null while a
+ * full validation is due.
+ */
+export function heldTypeRows(project: Project, sheet: SheetId, type: string): readonly HeldRow[] | null {
+  if (fullValidationDue(project)) return null;
+  const h = current(project);
+  const recs = h.recs.get(sheet);
+  if (!recs) return NONE;
+  let epoch = h.epochs.get(sheet);
+  if (epoch === undefined) h.epochs.set(sheet, (epoch = ++clock));
+  const rows = project.wb.sheet(sheet).rows;
+  const order = rows.liveIds();
+  let bySheet = typeRows.get(h);
+  if (!bySheet) typeRows.set(h, (bySheet = new Map()));
+  let had = bySheet.get(sheet);
+  if (had?.epoch !== epoch || had.order !== order) {
+    const types = new Map<string, HeldRow[]>();
+    for (const r of recs.values()) {
+      const pos = rows.posOf(r.at.row);
+      if (pos === null) continue;
+      let list = types.get(r.type);
+      if (!list) types.set(r.type, (list = []));
+      list.push({ row: r.at.row, pos: pos - 1, id: r.id, active: r.active });
+    }
+    for (const list of types.values()) list.sort((a, b) => a.pos - b.pos);
+    bySheet.set(sheet, (had = { epoch, order, types }));
+  }
+  return had.types.get(type) ?? NONE;
+}
+const typeRows = new WeakMap<Held, Map<SheetId, { epoch: number; order: readonly string[]; types: Map<string, HeldRow[]> }>>();
+
 /**
  * Entities of each type, commented-out ones too, as validation holds them (DESIGN §12.4 step
  * 5: the outline after every edit, so not by reading every row); null while a full validation

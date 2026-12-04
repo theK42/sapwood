@@ -1,15 +1,15 @@
 // A type view (DESIGN §9.2): every entity of one type, from all the sheets, in one grid.
 // Typing writes to each entity's home cell; the formula bar names it (Weapons!E2). Rows
 // can't be added, removed or moved here: that's the home sheets' business. Right-click goes
-// to the row on its sheet, or finds the references to its ID.
+// to the row on its sheet, or finds the references to its ID. Read through the source, a
+// window of rows at a time (typeview.ts), so it works the same held here or on the server.
 
 import "@glideapps/glide-data-grid/dist/index.css";
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Item } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Issue, Op, PackId, Project } from "@thek42/sapwood-core";
-import type { LocalSource } from "./head.ts";
+import type { IdsAtJson, Issue, PackId, Patch, TypeViewJson } from "@thek42/sapwood-core";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
-import { idsAt } from "./refs.ts";
 import { cellContent, drawIssue, ISSUE, useTheme } from "./SheetView.tsx";
 import { TypeGrid, type Home } from "./typeview.ts";
 import type { Reads } from "./view.ts";
@@ -20,10 +20,11 @@ import { RefCellEditor, RefEditorContext, useSuggest } from "./Suggest.tsx";
 import type { RefTarget } from "./suggest.ts";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   type: string;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   undo(): void;
   redo(): void;
   back(): void;
@@ -49,19 +50,34 @@ const empty = (): GridSelection => ({ columns: CompactSelection.empty(), rows: C
 
 export function TypeView(p: Props) {
   const tick = useSource(p.source);
-  const t = useMemo(() => {
-    try {
-      return new TypeGrid(p.source.project, p.type);
-    } catch {
-      return null;
-    }
+  // The columns and sheets, read again as the project changes; the rows come as they're shown.
+  const [read, setRead] = useState<{ type: string; view: TypeViewJson | null; why?: string } | null>(null);
+  useEffect(() => {
+    let gone = false;
+    const type = p.type;
+    p.source.reads.typeView(type).then(
+      (v) => !gone && setRead("validating" in v ? { type, view: null, why: `Validating the project (${v.validating.done} of ${v.validating.total} sheets)…` } : { type, view: v }),
+      () => !gone && setRead({ type, view: null }),
+    );
+    return () => void (gone = true);
   }, [p.source, p.type, tick]);
+  // Bumped as rows come, and with each view read: what the grid draws from changes.
+  const [loaded, setLoaded] = useState(0);
+  const grid = useRef<TypeGrid | null>(null);
+  const view = read?.type === p.type ? read.view : null;
+  const t = useMemo(() => {
+    if (!view) return null;
+    const outline = p.source.outline.project;
+    if (grid.current && grid.current.type === view.type) grid.current.refresh(outline, view);
+    else grid.current = new TypeGrid(outline, view, p.source.reads, () => setLoaded((n) => n + 1));
+    return grid.current;
+  }, [view]);
   const ref = useRef<DataEditorRef>(null);
   const bar = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState<GridSelection>(() => ({ ...empty(), current: { cell: [1, 0], range: { x: 1, y: 0, width: 1, height: 1 }, rangeStack: [] } }));
   const [draft, setDraft] = useState<string | null>(null);
   const [tip, setTip] = useState<{ x: number; y: number; issue: Issue } | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; row: number; col: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; row: number; col: number; ids: IdsAtJson | null } | null>(null);
   const [widths, setWidths] = useState<Record<number, number>>({});
   const theme = useTheme();
   useEffect(() => setTip(null), [t]);
@@ -70,8 +86,9 @@ export function TypeView(p: Props) {
   const homeAt = (row: number, col: number): PanelCell | null => {
     const h = t?.home(row, col);
     if (!h) return null;
-    const s = p.source.project.wb.sheet(h.sheet);
-    return { sheet: h.sheet, row: s.rows.idAt(h.row + 1), col: s.cols.idAt(h.col + 1) };
+    const r = t!.rowAt(row);
+    if (!r) return null;
+    return { sheet: h.sheet, row: r.rowId, col: p.source.outline.project.wb.sheet(h.sheet).cols.idAt(h.col + 1) };
   };
   const openPanel = (row: number, col: number) => {
     const at = homeAt(row, col);
@@ -81,18 +98,19 @@ export function TypeView(p: Props) {
   useEffect(() => {
     if (!t || !sel) return p.selected?.(null, false, false);
     p.selected?.(homeAt(sel[1], sel[0]), !!t.cell(sel[1], sel[0]).panel, true);
-  }, [t, sel?.[0], sel?.[1]]);
+  }, [t, view, sel?.[0], sel?.[1]]);
 
-  const columns = useMemo<GridColumn[]>(() => (t ? Array.from({ length: t.cols }, (_, i) => ({ id: String(i), title: t.columnName(i), width: widths[i] ?? (i < 2 ? 140 : 120) })) : []), [t, widths]);
+  const columns = useMemo<GridColumn[]>(() => (t ? Array.from({ length: t.cols }, (_, i) => ({ id: String(i), title: t.columnName(i), width: widths[i] ?? (i < 2 ? 140 : 120) })) : []), [t, view, widths]);
 
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
+      if (t!.pending(row)) return { kind: GridCellKind.Loading, allowOverlay: false };
       const v = t!.cell(row, col);
       if (col === 0) return { kind: GridCellKind.Text, data: v.text, displayData: v.text, allowOverlay: false, readonly: true, themeOverride: { textDark: theme.glide.textMedium! } };
       const writable = p.canEdit && t!.home(row, col) !== null;
       return cellContent(v, writable, theme);
     },
-    [t, p.canEdit, theme],
+    [t, view, loaded, p.canEdit, theme],
   );
   const drawCell = useCallback<DrawCellCallback>(
     (args, draw) => {
@@ -100,12 +118,12 @@ export function TypeView(p: Props) {
       const issue = t!.cell(args.row, args.col).issue;
       if (issue) drawIssue(args.ctx, args.rect, issue.level);
     },
-    [t],
+    [t, view, loaded],
   );
 
   const write = (cells: { row: number; col: number; input: string }[]) => {
-    const mine = cells.filter((c) => t?.home(c.row, c.col));
-    if (mine.length) p.edit((proj) => new TypeGrid(proj, p.type).edit(mine));
+    const patches = t?.patches(cells) ?? [];
+    if (patches.length) void p.apply(patches);
   };
 
   const cur = selection.current?.cell;
@@ -116,9 +134,11 @@ export function TypeView(p: Props) {
         e.preventDefault();
         const h = t.home(cur[1], cur[0]);
         if (!h) return;
-        const ids = idsAt(t.project, h.sheet, h.row, h.col);
-        const id = ids.defines ?? ids.names[0];
-        if (id) (e.shiftKey || ids.defines ? p.findRefs : p.goToDefinition)(id);
+        const shift = e.shiftKey;
+        void p.source.reads.idsAt(h.sheet, h.row, h.col).then((ids) => {
+          const id = ids.defines ?? ids.names[0];
+          if (id) (shift || ids.defines ? p.findRefs : p.goToDefinition)(id);
+        });
         return;
       }
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -154,7 +174,7 @@ export function TypeView(p: Props) {
   if (!t)
     return (
       <div className="body">
-        <p className="muted">There's no entity type called {p.type} here.</p>
+        <p className="muted">{!read || read.type !== p.type ? "Reading…" : (read.why ?? `There's no entity type called ${p.type} here.`)}</p>
         <button className="button" onClick={p.back}>
           Back to the packs
         </button>
@@ -164,11 +184,8 @@ export function TypeView(p: Props) {
   const curView = cur ? t.cell(cur[1], cur[0]) : null;
   const curHome = cur ? t.home(cur[1], cur[0]) : null;
   const counts = t.counts;
-  const menuIds = menu ? (() => {
-    const h = t.home(menu.row, 1);
-    return h ? idsAt(t.project, h.sheet, h.row, menu.col === 0 ? 1 : (t.home(menu.row, menu.col)?.col ?? 1)) : null;
-  })() : null;
-  const rowHome = menu ? t.rows[menu.row] : undefined;
+  const menuIds = menu?.ids ?? null;
+  const rowHome = menu ? t.rowAt(menu.row) : undefined;
   return (
     <div className="sheet">
       <div className="sheet-bar">
@@ -178,7 +195,7 @@ export function TypeView(p: Props) {
         <strong>Every {t.type}</strong>
         <span className="tag">type view</span>
         <span className="muted small">
-          {plural(t.rows.length, "entity", "entities")} on {plural(new Set(t.rows.map((r) => r.sheet)).size, "sheet")}
+          {plural(t.total, "entity", "entities")} on {plural(t.sheetCount, "sheet")}
         </span>
         {(counts.errors > 0 || counts.warnings > 0) && (
           <button className={counts.errors ? "badge error" : "badge warn"} onClick={p.showIssues} title="Show the issues">
@@ -187,7 +204,7 @@ export function TypeView(p: Props) {
         )}
         <span className="spacer" />
         {p.canEdit && p.newEntity && (
-          <button className="button quiet small" onClick={() => p.newEntity!(t.type, t.project.wb.root)} title={`A new ${t.type}, from a form`}>
+          <button className="button quiet small" onClick={() => p.newEntity!(t.type, p.source.outline.project.wb.root)} title={`A new ${t.type}, from a form`}>
             + New {t.type}
           </button>
         )}
@@ -199,7 +216,7 @@ export function TypeView(p: Props) {
           aria-label="Cell contents"
           spellCheck={false}
           readOnly={!p.canEdit || !curHome}
-          placeholder={cur && cur[0] > 1 && !curHome && t.rows[cur[1]] ? `${t.rows[cur[1]]!.sheetName} has no column for ${t.columnName(cur[0])}` : undefined}
+          placeholder={cur && cur[0] > 1 && !curHome && t.rowAt(cur[1]) ? `${t.rowAt(cur[1])!.sheetName} has no column for ${t.columnName(cur[0])}` : undefined}
           value={draft ?? curView?.input ?? ""}
           onChange={(e) => (setDraft(e.target.value), sug.typed())}
           onKeyDown={(e) => {
@@ -219,7 +236,7 @@ export function TypeView(p: Props) {
         {curView?.issue && <span className={`issue ${curView.issue.level}`} title={curView.issue.message}>{curView.issue.message}</span>}
       </div>
       <div className="sheet-grid">
-        {t.rows.length === 0 ? (
+        {t.total === 0 ? (
           <p className="muted body">No {t.type} yet. Add one on a sheet: put {t.type} in column A.</p>
         ) : (
           <RefEditorContext.Provider value={editing}>
@@ -230,7 +247,7 @@ export function TypeView(p: Props) {
             height="100%"
             theme={theme.glide}
             columns={columns}
-            rows={t.rows.length}
+            rows={t.total}
             getCellContent={getCellContent}
             drawCell={drawCell}
             getCellsForSelection={true}
@@ -273,7 +290,14 @@ export function TypeView(p: Props) {
             }}
             onCellContextMenu={([col, row], e) => {
               e.preventDefault();
-              setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY, row, col });
+              const at = { x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY, row, col, ids: null };
+              setMenu(at);
+              // What the cell defines and names, for the menu's go-to and find-references items.
+              const h = t.home(row, 1);
+              if (h)
+                void p.source.reads.idsAt(h.sheet, h.row, col === 0 ? 1 : (t.home(row, col)?.col ?? 1)).then((ids) =>
+                  setMenu((m) => (m && m.row === row && m.col === col ? { ...m, ids } : m)),
+                );
             }}
             onItemHovered={(e) => {
               if (e.kind !== "cell") return setTip(null);
@@ -282,7 +306,7 @@ export function TypeView(p: Props) {
             }}
             getRowThemeOverride={(row) => {
               const l = t.rowLevel(row);
-              const inactive = t.rows[row]?.active === false;
+              const inactive = t.rowAt(row)?.active === false;
               if (!l && !inactive) return undefined;
               return { ...(l ? { textLight: ISSUE[l], markerFontStyle: "700 9px" } : {}), ...(inactive ? { textDark: theme.glide.textMedium! } : {}) };
             }}
@@ -308,7 +332,7 @@ export function TypeView(p: Props) {
               // The selected rows' entities, if the menu's row is among them; else that row's.
               const range = selection.current?.range;
               const rows = range && menu.row >= range.y && menu.row < range.y + range.height ? Array.from({ length: range.height }, (_, i) => range.y + i) : [menu.row];
-              const ids = [...new Set(rows.map((y) => (y < t.rows.length ? t.cell(y, 1).input.trim() : "")).filter(Boolean))];
+              const ids = [...new Set(rows.map((y) => (y < t.total ? t.cell(y, 1).input.trim() : "")).filter(Boolean))];
               if (!p.canEdit || !p.moveEntities || !ids.length) return [];
               return [{ label: `Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, run: () => p.moveEntities!(ids) }];
             })(),

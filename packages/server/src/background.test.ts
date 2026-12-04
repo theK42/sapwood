@@ -70,7 +70,11 @@ describe("a server with a full validation under way", () => {
       const res = await app.request(path, { headers: { authorization: `Bearer ${token}` } });
       return { status: res.status, json: (await res.json()) as Record<string, unknown> };
     };
-    return { repo, auth, token, get };
+    const post = async (path: string, body: unknown) => {
+      const res = await app.request(path, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+      return { status: res.status, json: (await res.json()) as unknown };
+    };
+    return { repo, auth, token, get, post };
   }
 
   it("answers validate with how far it has got, then with the counts", async () => {
@@ -183,6 +187,36 @@ describe("a server with a full validation under way", () => {
     expect((await get("/api/branches/main/id-suggestions?from=nope")).status).toBe(404);
     expect((await get("/api/branches/main/id-suggestions?reach=up")).status).toBe(400);
     expect((await get(`/api/branches/main/sheets/${sheet}/rows/nope/form`)).json).toBeNull();
+  });
+
+  it("has the entity page and type view say how far validation has got, then answer a page at a time", async () => {
+    const { repo, get, post } = setup();
+    const t = "/api/branches/main/types/Item";
+    expect((await get(`${t}/entities`)).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await get(`${t}/view`)).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await get(`${t}/rows?from=0&count=2`)).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await get(`${t}/placing`)).json).toMatchObject({ validating: expect.any(Object) });
+    // Several forms, by row, at once.
+    const sheet = ((await get("/api/branches/main/outline")).json as { doc: { sheets: { id: string }[] } }).doc.sheets[0]!.id;
+    const rows = (await get(`/api/branches/main/sheets/${sheet}/rows?from=5&count=2`)).json as { rows: { id: string }[] };
+    const forms = await post("/api/branches/main/forms", { rows: [...rows.rows.map((r) => ({ sheet, row: r.id })), { sheet, row: "nope" }] });
+    expect(forms.json).toMatchObject([{ id: "i5" }, { id: "i6" }, null]);
+    expect((await post("/api/branches/main/forms", { rows: [{ sheet }] })).status).toBe(400);
+    await repo.background.idle();
+    expect((await get(`${t}/entities?limit=2`)).json).toEqual({
+      total: 30000, offset: 0,
+      items: [expect.objectContaining({ id: "i0", where: "Items1", rowPos: 0, active: true, errors: 0 }), expect.objectContaining({ id: "i1", rowPos: 1 })],
+    });
+    expect((await get(`${t}/entities?search=i2999&offset=1&limit=2`)).json).toMatchObject({ total: 11, offset: 1, items: [{ id: "i29990" }, { id: "i29991" }] });
+    expect((await get(`${t}/view`)).json).toMatchObject({ type: "Item", specs: ["value", "next"], total: 30000, errors: 1, sheets: { length: 5 } });
+    const page = (await get(`${t}/rows?from=5999&count=2`)).json as { from: number; total: number; rows: { rowPos: number; row: { cells: { input: string }[] } }[] };
+    expect(page).toMatchObject({ from: 5999, total: 30000 });
+    expect(page.rows.map((r) => [r.rowPos, r.row.cells[1]!.input])).toEqual([[5999, "i5999"], [0, "i6000"]]); // across sheets
+    expect((await get(`${t}/placing`)).json).toMatchObject({ pick: true, default: "Item", sheets: { length: 5 } });
+    expect((await get("/api/branches/main/types/Nope/view")).status).toBe(404);
+    expect((await get(`${t}/placing?pack=nope`)).status).toBe(404);
+    expect((await get(`${t}/rows?from=-1`)).status).toBe(400);
+    expect((await get(`${t}/entities?limit=x`)).status).toBe(400);
   });
 
   it("waits for it when asked", async () => {

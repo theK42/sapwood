@@ -727,6 +727,45 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if ("validating" in r) want(p);
     return c.json(r);
   });
+  /** Several rows' forms: a body of `{ rows: [{ sheet, row }] }`, by IDs. */
+  app.post(`${prefix}/forms`, async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { rows?: unknown } | null;
+    const rows = body?.rows;
+    if (!Array.isArray(rows) || !rows.every((r) => r && typeof r === "object" && typeof (r as { sheet?: unknown }).sheet === "string" && typeof (r as { row?: unknown }).row === "string"))
+      throw new ApiError("bad-value", "rows must be a list of { sheet, row }");
+    return c.json(place(c).s.formsAt(rows as { sheet: string; row: string }[]));
+  });
+  /** A page of a type's entities, for the entity page: `?search=&offset=&limit=`. */
+  app.get(`${prefix}/types/:type/entities`, (c) => {
+    const p = place(c), s = p.s;
+    const offset = Number(c.req.query("offset") ?? 0), limit = c.req.query("limit");
+    if (!Number.isInteger(offset) || offset < 0 || (limit !== undefined && !/^\d+$/.test(limit))) throw new ApiError("bad-value", "offset and limit must be whole numbers");
+    const r = s.entityList(c.req.param("type")!, { search: c.req.query("search") ?? "", offset, ...(limit !== undefined ? { limit: Number(limit) } : {}) });
+    if ("validating" in r) want(p);
+    return c.json(r);
+  });
+  /** A type view's columns and sheets; and its rows, `?from=&count=` (0-based). */
+  app.get(`${prefix}/types/:type/view`, (c) => {
+    const p = place(c), s = p.s;
+    const r = s.typeView(c.req.param("type")!);
+    if ("validating" in r) want(p);
+    return c.json(r);
+  });
+  app.get(`${prefix}/types/:type/rows`, (c) => {
+    const p = place(c), s = p.s;
+    const from = Number(c.req.query("from") ?? 0), count = Number(c.req.query("count") ?? ROWS_PAGE);
+    if (!Number.isInteger(from) || !Number.isInteger(count) || from < 0 || count < 0) throw new ApiError("bad-value", "from and count must be whole numbers");
+    const r = s.typeRows(c.req.param("type")!, from, count);
+    if ("validating" in r || r.validating) want(p);
+    return c.json(r);
+  });
+  /** Where a new entity of a type goes: `?pack=<pack ID>` (the root by default). */
+  app.get(`${prefix}/types/:type/placing`, (c) => {
+    const p = place(c), s = p.s;
+    const r = s.placing(c.req.param("type")!, c.req.query("pack") ?? s.project.wb.root);
+    if ("validating" in r) want(p);
+    return c.json(r);
+  });
   app.get(`${prefix}/entities/:id`, (c) => c.json(place(c).s.get(c.req.param("id")!)));
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
   /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`. */

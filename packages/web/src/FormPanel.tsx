@@ -11,9 +11,9 @@
 // the sheet named after the type, made if it isn't there).
 
 import { useEffect, useMemo, useState } from "react";
-import { formatType, Sapwood, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type JsonValue, type Op, type PackId, type Patch, type Project, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
-import { aOrAn, placing, refusal } from "./form.ts";
-import type { LocalSource, Source } from "./head.ts";
+import { formatType, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type JsonValue, type PackId, type Patch, type PlacingJson, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
+import { aOrAn, refusal } from "./form.ts";
+import type { Source } from "./head.ts";
 import { useSource } from "./hooks.ts";
 import { issuesByPath, summary } from "./panel.ts";
 import { Fields, Issues, RefScope, Value } from "./ValuePanel.tsx";
@@ -264,12 +264,13 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
 // ------------------------------------------------------------ a new entity
 
 interface NewProps {
-  source: LocalSource;
+  source: Source;
   /** What the form starts with: the type and pack it was opened for. */
   type: string | null;
   pack: PackId | null;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   /** Made: show it in the form, and on its sheet. */
   made(at: FormRow, row: number): void;
   close?: () => void;
@@ -278,7 +279,7 @@ interface NewProps {
 
 export function NewEntityPanel(p: NewProps) {
   const tick = useSource(p.source);
-  const project = p.source.project;
+  const project = p.source.outline.project;
   const schema = project.schema;
   const types = useMemo(() => [...schema.types.entries()].filter(([, x]) => !x.def.singleton).map(([n]) => n).sort((a, b) => a.localeCompare(b)), [schema]);
   const [type, setType] = useState(p.type ?? types[0] ?? "");
@@ -292,7 +293,18 @@ export function NewEntityPanel(p: NewProps) {
     if (p.pack) setPack(p.pack);
   }, [p.type, p.pack]);
   useEffect(() => (setSheet(null), setFields({})), [type, pack]);
-  const where = useMemo(() => (type ? placing(project, type, pack) : null), [project, type, pack, tick]);
+  // Where it goes, read again as the project changes.
+  const [read, setRead] = useState<{ type: string; pack: PackId; where: PlacingJson | null } | null>(null);
+  useEffect(() => {
+    if (!type) return;
+    let gone = false;
+    p.source.reads.placing(type, pack).then(
+      (w) => !gone && setRead({ type, pack, where: "validating" in w ? null : w }),
+      (x: unknown) => !gone && setError((x as Error).message),
+    );
+    return () => void (gone = true);
+  }, [p.source, type, pack, tick]);
+  const where = read && read.type === type && read.pack === pack ? read.where : null;
   const t = schema.types.get(type);
   const packs = [...project.wb.packs.entries()];
   const goesOn = sheet ?? where?.default ?? type;
@@ -308,23 +320,16 @@ export function NewEntityPanel(p: NewProps) {
       ...(isNew ? [{ op: "createSheet" as const, name: goesOn, pack: packName }] : []),
       { op: "create", type, fields: body, sheet: goesOn, pack: packName },
     ];
-    p.edit((proj) => {
-      try {
-        const ops = new Sapwood(proj).apply(patches).ops;
-        const e = proj.project().entities.find((x) => x.id === body.$id && x.active && x.pack === pack);
-        setError(null);
-        if (e) {
-          const row = (proj.wb.sheet(e.at.sheet).rows.posOf(e.at.row) ?? 1) - 1;
-          queueMicrotask(() => p.made({ sheet: e.at.sheet, row: e.at.row }, row));
-        }
-        return { ops };
-      } catch (x) {
-        const m = refusal(x);
-        if (m === null) throw x;
-        setError(m);
-        return { ops: [] };
-      }
-    });
+    void p.apply(patches).then(
+      async (why) => {
+        setError(why);
+        if (why !== null) return;
+        // Show what was made: the active one with the ID, in its pack.
+        const made = await p.source.reads.formById(String(body.$id));
+        if (!("validating" in made) && made.pack === pack) p.made({ sheet: made.sheet, row: made.row }, made.rowPos);
+      },
+      (x: unknown) => setError(refusal(x) ?? (x as Error).message),
+    );
   };
 
   return (

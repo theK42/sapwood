@@ -1,9 +1,15 @@
 // Editing several entities at once (DESIGN §9.3): the entity page's selection as one form.
 // Each field shows the value they share, or that they differ and how; setting it writes it to
-// every one of them as one change, except where a formula computes it (left as it is). Apart
-// from React, so it's tested in Node.
+// every one of them as one change, except where a formula computes it (left as it is). Built
+// from their forms, as either source reads them. Apart from React, so it's tested in Node.
 
-import { formAt, validate, type Entity, type FieldDef, type FormJson, type JsonValue, type Patch, type Project } from "@thek42/sapwood-core";
+import type { FieldDef, FormJson, JsonValue, Patch, ResolvedSchema } from "@thek42/sapwood-core";
+
+/** What a write needs of each: its ID, and whether it's active. */
+export interface Marked {
+  id: string | null;
+  active: boolean;
+}
 
 export interface MultiField {
   def: FieldDef;
@@ -21,7 +27,7 @@ export interface MultiField {
 export interface MultiForm {
   /** The type when they're all one type, else null (only the fields of one type are shown). */
   type: string | null;
-  entities: Entity[];
+  forms: FormJson[];
   fields: MultiField[];
   /** How many are commented out, and how many marked "don't suggest moving". */
   inactive: number;
@@ -39,12 +45,10 @@ export function canon(v: unknown): string {
   );
 }
 
-export function multiFormOf(project: Project, entities: Entity[]): MultiForm {
-  const types = new Set(entities.map((e) => e.type));
+export function multiFormOf(schema: ResolvedSchema, forms: FormJson[]): MultiForm {
+  const types = new Set(forms.map((f) => f.type));
   const type = types.size === 1 ? [...types][0]! : null;
-  validate(project); // a project held here is validated in full at once: it's small
-  const forms = entities.map((e) => formAt(project, e.at.sheet, e.at.row)).filter((f): f is FormJson => f !== null);
-  const defs = new Map((type === null ? [] : (project.schema.types.get(type)?.fields ?? [])).map((f) => [f.def.name, f.def]));
+  const defs = new Map((type === null ? [] : (schema.types.get(type)?.fields ?? [])).map((f) => [f.def.name, f.def]));
   const fields: MultiField[] = [];
   if (type !== null)
     forms[0]?.fields.forEach((f0, i) => {
@@ -70,12 +74,11 @@ export function multiFormOf(project: Project, entities: Entity[]): MultiForm {
       if (i.level === "error") errors++;
       else warnings++;
     }
-  const kept = entities.filter((e) => project.doc.sheets.get(e.at.sheet)?.rowFlags.get(e.at.row)?.has("keepHere")).length;
-  return { type, entities, fields, inactive: entities.filter((e) => !e.active).length, kept, errors, warnings };
+  return { type, forms, fields, inactive: forms.filter((f) => !f.active).length, kept: forms.filter((f) => f.keepHere).length, errors, warnings };
 }
 
 /** The patches that set one field to a value on each of them (by ID), but those a formula computes. */
-export function setAll(entities: Entity[], field: string, value: unknown, computed: readonly string[] = []): Patch[] {
+export function setAll(entities: readonly Marked[], field: string, value: unknown, computed: readonly string[] = []): Patch[] {
   const skip = new Set(computed);
   return entities
     .filter((e) => e.id !== null && !skip.has(e.id))
@@ -83,7 +86,7 @@ export function setAll(entities: Entity[], field: string, value: unknown, comput
 }
 
 /** The patches that comment out (or uncomment) each of them, or set their "don't suggest moving" mark. */
-export function markAll(entities: Entity[], what: "active" | "keepHere", on: boolean): Patch[] {
+export function markAll(entities: readonly Marked[], what: "active" | "keepHere", on: boolean): Patch[] {
   return entities
     .filter((e) => e.id !== null && (what === "keepHere" || e.active !== on))
     .map((e) => ({ op: "set", id: e.id!, fields: { [what === "active" ? "$active" : "$keepHere"]: on } }) as Patch);

@@ -8,23 +8,26 @@
 //
 // The types can be put in your own order (dragged, or Alt+↑↓ on one), kept in this browser
 // (typeOrder.ts); "Schema order" goes back to the schema's, which everyone shares.
+//
+// Everything is read through the source (DESIGN §12.4 step 5), so the page works the same for
+// a project held here or one read through the server: the list a page at a time (the first
+// ENTITY_LIST_PAGE that match; typing narrows it), the forms, and where a new one goes.
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { validate, type Op, type PackId, type Patch, type Project, type SheetId } from "@thek42/sapwood-core";
-import { aOrAn, entityAt, entityList, type ListedEntity } from "./form.ts";
+import { ENTITY_LIST_PAGE, type EntityListJson, type ListedEntityJson, type PackId, type Patch, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { aOrAn } from "./form.ts";
 import { FormPanel, NewEntityPanel, type FormRow } from "./FormPanel.tsx";
 import { MultiForm } from "./MultiForm.tsx";
 import { inOrder, moveIn, saveOrder, savedOrder } from "./typeOrder.ts";
 import { armDrag, noDragFromFields } from "./reorder.tsx";
-import type { LocalSource } from "./head.ts";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   type: string | null;
   id: string | null;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
   /** Make a change, as patches: the reason, if it's refused. */
   apply(patches: Patch[]): Promise<string | null>;
   /** Another type: a new page in the history. */
@@ -42,15 +45,17 @@ interface Props {
   runWizard?(name: string): void;
 }
 
+/** An entity the list shows or the form has: enough to pick it. */
+type Pickable = Pick<ListedEntityJson, "id" | "at">;
+
 export function EntitiesPage(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
-  const issues = useMemo(() => validate(project).issues, [project, tick]);
-  const types = useMemo(() => {
-    const n = new Map<string, number>();
-    for (const e of project.project().entities) n.set(e.type, (n.get(e.type) ?? 0) + 1);
-    return [...project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => ({ id: t.def.id, name: t.def.name, count: n.get(t.def.name) ?? 0 }));
-  }, [project, tick]);
+  const project = p.source.outline.project;
+  const counts = p.source.outline.types;
+  const types = useMemo(
+    () => [...project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => ({ id: t.def.id, name: t.def.name, count: counts[t.def.name] ?? 0 })),
+    [project, counts, tick],
+  );
   // Your own order of them, if you've set one.
   const [order, setOrder] = useState<string[]>(savedOrder);
   const shownTypes = useMemo(() => inOrder(types, order), [types, order]);
@@ -64,31 +69,50 @@ export function EntitiesPage(p: Props) {
   const type = p.type !== null && types.some((t) => t.name === p.type) ? p.type : null;
   const [search, setSearch] = useState("");
   useEffect(() => setSearch(""), [type]);
-  const list = useMemo(() => (type ? entityList(project, type, search, issues) : []), [project, type, search, issues]);
+  // The list, read again as the project changes or the search does; the last one stays meanwhile.
+  const [read, setRead] = useState<{ type: string; search: string; got: EntityListJson | null; validating: ValidationProgress | null } | null>(null);
+  useEffect(() => {
+    if (type === null) return;
+    let gone = false;
+    p.source.reads.entityList(type, { search, limit: ENTITY_LIST_PAGE }).then(
+      (got) => !gone && setRead("validating" in got ? { type, search, got: null, validating: got.validating } : { type, search, got, validating: null }),
+      () => {},
+    );
+    return () => void (gone = true);
+  }, [p.source, type, search, tick]);
+  const shown = read && read.type === type ? read : null;
+  const list: ListedEntityJson[] = shown?.got?.items ?? [];
+  const total = shown?.got?.total ?? 0;
   // A row without an ID has nothing to put in the address: it's chosen here.
   const [noId, setNoId] = useState<FormRow | null>(null);
   const [making, setMaking] = useState<{ pack: PackId | null; n: number } | null>(null);
   useEffect(() => (setNoId(null), setMaking(null)), [type]);
-  const chosen: FormRow | null = useMemo(() => {
-    if (noId) return noId;
-    if (p.id === null || type === null) return null;
-    const all = entityList(project, type, "", issues).filter((e) => e.id === p.id);
-    return (all.find((e) => e.active) ?? all[0])?.at ?? null;
-  }, [noId, p.id, type, project, issues]);
-  const same = (e: ListedEntity) => chosen !== null && e.at.sheet === chosen.sheet && e.at.row === chosen.row;
+  // The entity with the ID in the address: the first active one with it, read by its ID.
+  const [byId, setById] = useState<{ id: string; e: Pickable | null } | null>(null);
+  useEffect(() => {
+    if (p.id === null || type === null) return;
+    let gone = false;
+    const id = p.id;
+    p.source.reads.formById(id).then(
+      (f) => !gone && setById({ id, e: "validating" in f || f.type !== type ? null : { id: f.id, at: { sheet: f.sheet, row: f.row } } }),
+      () => !gone && setById({ id, e: null }),
+    );
+    return () => void (gone = true);
+  }, [p.source, p.id, type, tick]);
+  const chosen: FormRow | null = noId ?? (p.id !== null && byId?.id === p.id ? (byId.e?.at ?? null) : null);
+  const chosenOne: Pickable | null = noId ? { id: null, at: noId } : chosen && byId?.e ? byId.e : null;
+  const same = (e: Pickable) => chosen !== null && e.at.sheet === chosen.sheet && e.at.row === chosen.row;
 
-  // The selection, by row; two or more and the form edits them together. Rows that are no
-  // longer the type's entities (deleted, or another type now) drop out of it.
-  const [picked, setPicked] = useState<Map<string, FormRow>>(new Map());
+  // The selection, by row; two or more and the form edits them together (rows no longer an
+  // entity's drop out of the form).
+  const [picked, setPicked] = useState<Map<string, Pickable>>(new Map());
   useEffect(() => setPicked(new Map()), [type]);
   const key = (at: FormRow) => `${at.sheet}|${at.row}`;
-  const all = useMemo(() => (type ? entityList(project, type, "", issues) : []), [project, type, issues]);
-  const live = useMemo(() => new Set(all.map((e) => key(e.at))), [all]);
-  const selection = [...picked.entries()].filter(([k]) => live.has(k)).map(([, at]) => at);
+  const selection = useMemo(() => [...picked.values()].map((e) => e.at), [picked]);
   const multi = selection.length > 1;
-  const isPicked = (e: ListedEntity) => (multi ? picked.has(key(e.at)) && live.has(key(e.at)) : same(e));
+  const isPicked = (e: Pickable) => (multi ? picked.has(key(e.at)) : same(e));
 
-  const choose = (e: ListedEntity) => {
+  const choose = (e: Pickable) => {
     setMaking(null);
     setPicked(new Map());
     if (e.id === null) setNoId(e.at);
@@ -98,38 +122,35 @@ export function EntitiesPage(p: Props) {
     }
   };
   /** The one in the form joins the selection when another is added to it. */
-  const startingFrom = (): Map<string, FormRow> => (picked.size || !chosen ? new Map(picked) : new Map([[key(chosen), chosen]]));
-  const toggle = (e: ListedEntity) => {
+  const startingFrom = (): Map<string, Pickable> => (picked.size || !chosenOne ? new Map(picked) : new Map([[key(chosenOne.at), chosenOne]]));
+  const toggle = (e: Pickable) => {
     setMaking(null);
     const m = startingFrom();
     if (m.has(key(e.at))) m.delete(key(e.at));
-    else m.set(key(e.at), e.at);
+    else m.set(key(e.at), e);
     settle(m);
   };
   /** Down to one: that one, on its own, in the form. */
-  const settle = (m: Map<string, FormRow>) => {
-    const left = [...m.values()].filter((at) => live.has(key(at)));
-    if (left.length === 1) {
-      const e = all.find((x) => key(x.at) === key(left[0]!));
-      if (e) return choose(e);
-    }
+  const settle = (m: Map<string, Pickable>) => {
+    const left = [...m.values()];
+    if (left.length === 1) return choose(left[0]!);
     setPicked(m);
   };
   /** Shift: everything listed from the last one picked (or the one in the form) to this one. */
-  const extend = (e: ListedEntity) => {
+  const extend = (e: Pickable) => {
     setMaking(null);
-    const anchor = [...picked.values()].at(-1) ?? chosen;
+    const anchor = [...picked.values()].at(-1)?.at ?? chosen;
     const a = anchor ? list.findIndex((x) => key(x.at) === key(anchor)) : -1;
     const b = list.findIndex((x) => key(x.at) === key(e.at));
     if (a < 0 || b < 0) return toggle(e);
     const m = startingFrom();
     m.delete(key(list[a]!.at));
-    for (const x of list.slice(Math.min(a, b), Math.max(a, b) + 1)) m.set(key(x.at), x.at);
+    for (const x of list.slice(Math.min(a, b), Math.max(a, b) + 1)) m.set(key(x.at), x);
     // Keep the anchor last, so another Shift-click runs from it again.
-    m.set(key(list[a]!.at), list[a]!.at);
+    m.set(key(list[a]!.at), list[a]!);
     setPicked(m);
   };
-  const click = (ev: React.MouseEvent, e: ListedEntity) => {
+  const click = (ev: React.MouseEvent, e: Pickable) => {
     if (ev.shiftKey) {
       ev.preventDefault();
       extend(e);
@@ -140,22 +161,22 @@ export function EntitiesPage(p: Props) {
   const step = (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && e.currentTarget === listRef.current) {
       e.preventDefault();
-      setPicked(new Map(list.map((x) => [key(x.at), x.at])));
+      setPicked(new Map(list.map((x) => [key(x.at), x])));
       return;
     }
     if (e.key === "Escape" && multi) return setPicked(new Map());
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     if (!list.length) return;
-    const here = multi ? ([...picked.values()].at(-1) ?? chosen) : chosen;
+    const here = multi ? ([...picked.values()].at(-1)?.at ?? chosen) : chosen;
     const i = here ? list.findIndex((x) => key(x.at) === key(here)) : -1;
     const next = list[e.key === "ArrowDown" ? Math.min(list.length - 1, i + 1) : Math.max(0, i < 0 ? 0 : i - 1)]!;
     if (e.shiftKey) {
       const m = startingFrom();
       if (m.has(key(next.at)) && here && m.size > 1) m.delete(key(here)); // stepping back over the run shrinks it
-      else m.set(key(next.at), next.at);
+      else m.set(key(next.at), next);
       m.delete(key(next.at));
-      m.set(key(next.at), next.at);
+      m.set(key(next.at), next);
       settle(m);
     } else choose(next);
   };
@@ -251,14 +272,17 @@ export function EntitiesPage(p: Props) {
               <input className="vf-input" type="search" placeholder={`Find ${aOrAn(type)} by ID or sheet`} value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={step} aria-label="Find" />
             </div>
             <div className="entities-bar small">
-              <span className="muted">{search ? `${list.length} found` : plural(list.length, "entity", "entities")}</span>
+              <span className="muted">
+                {shown?.validating ? "Validating…" : search ? `${total} found` : plural(total, "entity", "entities")}
+                {list.length < total && ` · the first ${list.length}: type to narrow`}
+              </span>
               {multi ? (
                 <button className="link" onClick={() => setPicked(new Map())} title="Clear the selection (Esc)">
                   {selection.length} picked ×
                 </button>
               ) : (
                 list.length > 1 && (
-                  <button className="link" onClick={() => setPicked(new Map(list.map((x) => [key(x.at), x.at])))} title="Pick every one listed, to edit them together">
+                  <button className="link" onClick={() => setPicked(new Map(list.map((x) => [key(x.at), x])))} title="Pick every one listed, to edit them together">
                     Pick all
                   </button>
                 )
@@ -299,7 +323,12 @@ export function EntitiesPage(p: Props) {
                   </button>
                 </li>
               ))}
-              {list.length === 0 && <li className="muted small pad">{search ? "None match." : `No ${type} yet.`}</li>}
+              {list.length === 0 && shown?.got && <li className="muted small pad">{search ? "None match." : `No ${type} yet.`}</li>}
+              {shown?.validating && (
+                <li className="muted small pad">
+                  Validating the project ({shown.validating.done} of {shown.validating.total} sheets): the list comes when it's done.
+                </li>
+              )}
             </ul>
           </>
         )}
@@ -310,8 +339,8 @@ export function EntitiesPage(p: Props) {
             source={p.source}
             rows={selection}
             canEdit={p.canEdit}
-            edit={p.edit}
-            showOne={(e) => choose({ id: e.id, at: { sheet: e.at.sheet, row: e.at.row }, where: "", active: e.active, errors: 0, warnings: 0 })}
+            apply={p.apply}
+            showOne={(at) => choose(picked.get(key(at)) ?? { id: null, at })}
             clear={() => setPicked(new Map())}
             {...(p.moveEntities ? { move: p.moveEntities } : {})}
           />
@@ -323,12 +352,11 @@ export function EntitiesPage(p: Props) {
             type={type}
             pack={making.pack}
             canEdit={p.canEdit}
-            edit={p.edit}
+            apply={p.apply}
             made={(at) => {
               // It may be of another type, picked in the form: the page goes to that type.
               setMaking(null);
-              const e = entityAt(p.source.project, at.sheet, at.row);
-              if (e?.id) p.showId(e.type, e.id);
+              void p.source.reads.form(at.sheet, at.row).then((f) => f?.id && p.showId(f.type, f.id));
             }}
             close={() => setMaking(null)}
           />

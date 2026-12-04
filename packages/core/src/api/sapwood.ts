@@ -33,6 +33,7 @@ import { classify } from "../project/rows.ts";
 import { fullValidationDue, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
+import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
 import { formAt, formById, idSuggestions, type FormJson, type IdSuggestionsJson, type IdTarget } from "./form.ts";
 import { cellSearch, searchCells, searchNames, SEARCH_LIMITS, type CellSearchJson, type SearchJson, type SearchLimits } from "./search.ts";
 import { idsAt, refItems, type IdsAtJson, type RefItemJson, issueRows, type IssueRowsJson, type IssueRowsQuery, outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
@@ -520,6 +521,47 @@ export class Sapwood {
   /** The IDs a ref may point at holding `prefix`, best first (`idSuggestions`); while a full validation is due, how far it has got. */
   idSuggestions(target: IdTarget, prefix: string, limit?: number): IdSuggestionsJson | { validating: ValidationProgress } {
     return idSuggestions(this.project, target, prefix, limit) ?? { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
+  }
+
+  /** An entity type (not a singleton), or not-found. */
+  private entityType(type: string): void {
+    const t = this.project.schema.types.get(type);
+    if (!t || t.def.singleton) throw new ApiError("not-found", `No entity type ${type}`);
+  }
+
+  private validating(): { validating: ValidationProgress } {
+    return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
+  }
+
+  /** A page of a type's entities as the entity page lists them (`entityList`); while a full validation is due, how far it has got. */
+  entityList(type: string, q: EntityListQuery = {}): EntityListJson | { validating: ValidationProgress } {
+    this.entityType(type);
+    return entityList(this.project, type, q) ?? this.validating();
+  }
+
+  /** A type view's columns and sheets (`typeView`); while a full validation is due, how far it has got. */
+  typeView(type: string): TypeViewJson | { validating: ValidationProgress } {
+    this.entityType(type);
+    return typeView(this.project, type) ?? this.validating();
+  }
+
+  /** Rows `from` to `from + count` (at most ROWS_PAGE) of a type view (`typeRows`); while a full validation is due, how far it has got. */
+  typeRows(type: string, from: number, count: number): TypeRowsJson | { validating: ValidationProgress } {
+    this.entityType(type);
+    return typeRows(this.project, type, from, Math.min(ROWS_PAGE, count)) ?? this.validating();
+  }
+
+  /** Where a new entity of a type goes in a pack, by its ID (`placing`). */
+  placing(type: string, pack: PackId): PlacingJson | { validating: ValidationProgress } {
+    this.entityType(type);
+    if (!this.project.wb.packs.has(pack)) throw new ApiError("not-found", `No pack ${pack}`);
+    return placing(this.project, type, pack) ?? this.validating();
+  }
+
+  /** Several rows' forms (`formsAt`), at most ROWS_PAGE. */
+  formsAt(rows: readonly { sheet: SheetId; row: RowId }[]): (FormJson | null)[] {
+    if (rows.length > ROWS_PAGE) throw new ApiError("bad-value", `At most ${ROWS_PAGE} rows at once`);
+    return formsAt(this.project, rows);
   }
 
   /** Every issue, described: to tell what a change added (newIssues). */

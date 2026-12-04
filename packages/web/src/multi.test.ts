@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadProject, Sapwood, type Entity, type Project } from "@thek42/sapwood-core";
+import { formAt, loadProject, Sapwood, validate, type Entity, type FormJson, type Project } from "@thek42/sapwood-core";
 import { canon, differing, markAll, multiFormOf, setAll } from "./multi.ts";
 
 const schema = `structs:
@@ -31,35 +31,39 @@ const project = () =>
   }).project;
 
 const pick = (p: Project, ...ids: string[]) => ids.map((id) => p.project().entities.find((e) => e.id === id)!) as Entity[];
+const forms = (p: Project, ...ids: string[]): FormJson[] => {
+  validate(p);
+  return pick(p, ...ids).map((e) => formAt(p, e.at.sheet, e.at.row)!);
+};
 
 describe("several entities as one form", () => {
   it("shared values, differing ones, formulas and issues", () => {
     const p = project();
-    const f = multiFormOf(p, pick(p, "sword", "axe", "bow"));
+    const f = multiFormOf(p.schema, forms(p, "sword", "axe", "bow"));
     expect(f.type).toBe("Item");
     const by = (n: string) => f.fields.find((x) => x.def.name === n)!;
     // Key order doesn't make values differ.
     expect(by("price")).toMatchObject({ same: false, values: [{ amount: 3, coin: "gold" }, { amount: 5, coin: "gold" }] });
-    expect(multiFormOf(p, pick(p, "sword", "axe")).fields.find((x) => x.def.name === "price")).toMatchObject({ same: true, value: { amount: 3, coin: "gold" } });
+    expect(multiFormOf(p.schema, forms(p, "sword", "axe")).fields.find((x) => x.def.name === "price")).toMatchObject({ same: true, value: { amount: 3, coin: "gold" } });
     expect(by("weight")).toMatchObject({ same: false, values: [2.5, 4, -1], withIssues: 1 });
     expect(by("double")).toMatchObject({ same: false, computed: ["sword", "bow"] });
     expect(by("rare")).toMatchObject({ same: false, values: [true, undefined] });
     expect([f.errors, f.inactive, f.kept]).toEqual([1, 0, 0]);
     // Of different types: no fields.
-    expect(multiFormOf(p, pick(p, "sword", "o1"))).toMatchObject({ type: null, fields: [] });
+    expect(multiFormOf(p.schema, forms(p, "sword", "o1"))).toMatchObject({ type: null, fields: [] });
   });
 
   it("setting a field writes it to each, as one change, leaving formulas alone", () => {
     const p = project();
     const s = new Sapwood(p);
     const items = pick(p, "sword", "axe", "bow");
-    const double = multiFormOf(p, items).fields.find((x) => x.def.name === "double")!;
+    const double = multiFormOf(p.schema, forms(p, ...items.map((e) => e.id!))).fields.find((x) => x.def.name === "double")!;
     const change = s.apply(setAll(items, "double", 9, double.computed));
     expect(s.get("axe").double).toBe(9);
     expect(s.get("sword").double).toMatchObject({ $formula: "=D1*2" });
     s.apply(setAll(items, "weight", 1));
     expect(items.map((e) => s.get(e.id!).weight)).toEqual([1, 1, 1]);
-    expect(multiFormOf(p, pick(p, "sword", "axe", "bow")).errors).toBe(0);
+    expect(multiFormOf(p.schema, forms(p, "sword", "axe", "bow")).errors).toBe(0);
     // Blank for all.
     s.apply(setAll(items, "rare", undefined));
     expect(items.map((e) => s.get(e.id!).rare)).toEqual([undefined, undefined, undefined]);
@@ -73,13 +77,13 @@ describe("several entities as one form", () => {
     const p = project();
     const s = new Sapwood(p);
     s.apply(markAll(pick(p, "sword", "axe"), "active", false));
-    let f = multiFormOf(p, pick(p, "sword", "axe", "bow"));
+    let f = multiFormOf(p.schema, forms(p, "sword", "axe", "bow"));
     expect(f.inactive).toBe(2);
     // Only those not yet so are written.
-    expect(markAll(f.entities, "active", false).map((x) => (x as { id: string }).id)).toEqual(["bow"]);
-    s.apply(markAll(f.entities, "active", true));
+    expect(markAll(f.forms, "active", false).map((x) => (x as { id: string }).id)).toEqual(["bow"]);
+    s.apply(markAll(f.forms, "active", true));
     s.apply(markAll(pick(p, "sword", "bow"), "keepHere", true));
-    f = multiFormOf(p, pick(p, "sword", "axe", "bow"));
+    f = multiFormOf(p.schema, forms(p, "sword", "axe", "bow"));
     expect([f.inactive, f.kept]).toEqual([0, 2]);
   });
 
