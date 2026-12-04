@@ -9,7 +9,8 @@ export type EventMessage =
   | { type: "head"; branch: string; commit: CommitInfo; by: string; at: string }
   | { type: "branch"; branch: BranchInfo; change: "created" | "discarded"; by: string | null; at: string }
   | { type: "task"; task: TaskInfo; change: string; by: string | null; at: string }
-  | { type: "validation"; branch: string; commit: string; task?: number; errors: number; warnings: number; at: string };
+  | { type: "validation"; branch: string; commit: string; task?: number; errors: number; warnings: number; at: string }
+  | { type: "validation"; branch: string; commit: string; task?: number; validating: { done: number; total: number }; at: string };
 
 /** The socket was closed because the sign-in stopped working. */
 const SIGNED_OUT = 4401;

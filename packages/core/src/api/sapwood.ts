@@ -30,7 +30,7 @@ import { canSplit, canSpread, fieldColumns, type FieldColumns, type Layout, type
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify } from "../project/rows.ts";
-import { validate } from "../project/validate.ts";
+import { fullValidationDue, validate, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 
 export type JsonValue = JsonOut;
@@ -241,6 +241,11 @@ export function issuesSearch(q: IssuesQuery): string {
   return s ? `?${s}` : "";
 }
 
+/** A full validation under way (DESIGN §12.4 step 4), instead of its result: how far it has got. */
+export interface ValidatingJson {
+  validating: ValidationProgress;
+}
+
 export interface ValidationJson {
   /** Errors and warnings in all, whatever the page. */
   errors: number;
@@ -400,6 +405,31 @@ export class Sapwood {
     const out: ValidationJson = { errors: v.errors, warnings: v.warnings, total: list.length, offset, issues };
     if (offset + issues.length < list.length && limit > 0) out.next = offset + issues.length;
     return out;
+  }
+
+  /**
+   * Validation without waiting on a full one (one that reads every row: the first, or after a
+   * schema change): as validate gives it if it's up to date or a little reading brings it up to
+   * date; else the full validation is run for about `ms` (enough for a small project to finish),
+   * and how far it has got is given, unless that finished it. A server runs the rest between
+   * requests (validateSlice).
+   */
+  tryValidate(q: IssuesQuery = {}, ms = 50): ValidationJson | ValidatingJson {
+    if (fullValidationDue(this.project)) {
+      const at = validationSlice(this.project, ms);
+      if (at) return { validating: at };
+    }
+    return this.validate(q);
+  }
+
+  /** Whether validating now would read every row (see tryValidate). */
+  validationDue(): boolean {
+    return fullValidationDue(this.project);
+  }
+
+  /** Run a full validation that's due for about `ms`: how far it has got, or null once it's done (or none was due). */
+  validateSlice(ms: number): ValidationProgress | null {
+    return validationSlice(this.project, ms);
   }
 
   /** Every issue, described: to tell what a change added (newIssues). */

@@ -5,7 +5,8 @@ import { cloneDoc } from "../ops/doc.ts";
 import type { Op } from "../ops/ops.ts";
 import { loadProject } from "./load.ts";
 import { Project } from "./project.ts";
-import { checksEpoch, restoreChecks, savedChecks, validate } from "./validate.ts";
+import { largeDoc } from "../testing/large.ts";
+import { checksEpoch, fullValidationDue, restoreChecks, savedChecks, validate, validationProgress, validationSlice, type ValidationProgress } from "./validate.ts";
 
 const SCHEMA = `types:
   Config: { singleton: true, fields: { lives: { type: int, required: true, min: 1 }, start: "ref<Weapon>" } }
@@ -139,5 +140,51 @@ describe("saved checks", () => {
     p.set(a, "C1", "11");
     expect(checksEpoch(p, a)).not.toBe(ea);
     expect(checksEpoch(p, w)).toBe(ew);
+  });
+});
+
+describe("a full validation, a slice at a time", () => {
+  const big = () => Project.fromDoc(largeDoc({ rows: 9000, formulas: 0.1 }));
+  const items = (p: Project) => [...p.wb.sheets.values()].find((x) => x.name === "Items1")!.id;
+
+  it("goes on through edits between slices, and ends where a fresh validation does", () => {
+    const p = big();
+    const sheet = items(p);
+    const edits = [
+      () => p.set(sheet, "B2", "dupe"),
+      () => p.set(sheet, "B3", "dupe"), // a duplicate ID
+      () => p.remove(sheet, "row", 5),
+      () => p.set(sheet, "A4", "#Item"), // commented out
+      () => p.insert(sheet, "row", 1),
+      () => p.setRows(sheet, [["Item", "dupe", "new"]], 1),
+    ];
+    expect(fullValidationDue(p)).toBe(true);
+    const seen: ValidationProgress[] = [];
+    for (let n = 0; ; n++) {
+      const at = validationSlice(p, 0);
+      if (!at) break;
+      seen.push(at);
+      edits[n]?.();
+    }
+    expect(seen.length).toBeGreaterThan(edits.length);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]!.done).toBeGreaterThan(seen[i - 1]!.done);
+    for (const x of seen) expect(x.done).toBeLessThanOrEqual(x.total);
+    expect(fullValidationDue(p)).toBe(false);
+    expect(said(p)).toEqual(said(Project.fromDoc(cloneDoc(p.doc))));
+    expect(said(p).some((l) => l.includes("id.duplicate"))).toBe(true);
+  });
+
+  it("is finished by validating, and started over by a change that has everything read again", () => {
+    const p = big();
+    const sheet = items(p);
+    validationSlice(p, 0);
+    validationSlice(p, 0);
+    const before = validationProgress(p)!.done;
+    p.apply([{ kind: "renameSheet", sheet, name: "Renamed" }]);
+    expect(validationSlice(p, 0)!.done).toBeLessThan(before); // started over
+    p.set(sheet, "B2", "x");
+    expect(said(p)).toEqual(said(Project.fromDoc(cloneDoc(p.doc))));
+    expect(validationProgress(p)).toBe(null);
+    expect(validationSlice(p, 0)).toBe(null); // nothing due
   });
 });

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   exportFileOf, issuesSearch, parseSchema, resolveSchema,
-  type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidationJson, type IssuesQuery,
+  type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import type { Backend, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
@@ -172,6 +172,10 @@ export class RemoteBackend implements Backend {
   private readonly writeTask: number | undefined;
   private place: string | undefined;
   private resolved: ResolvedSchema | undefined;
+  /** Hears how a full validation on the server is getting on, while validate waits for it. */
+  onValidating?: (at: ValidationProgress) => void;
+  /** How validate waits between asking (for tests). */
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms));
 
   constructor(client: Client, branch: string, at: ReadAt, writeTask?: number) {
     this.client = client;
@@ -244,8 +248,15 @@ export class RemoteBackend implements Backend {
     return { changed: r.ops > 0, formulas: r.formulas, rules: r.rules, scratch: r.scratch, notes: r.notes, task: r.task.id };
   }
 
+  /** Validation; while a full one runs on the server, asked again every second until it's done. */
   async validate(q: IssuesQuery = {}): Promise<ValidationJson> {
-    return this.client.json("GET", `${await this.readPlace()}/validate${issuesSearch(q)}`);
+    const path = `${await this.readPlace()}/validate${issuesSearch(q)}`;
+    for (;;) {
+      const v = await this.client.json<ValidationJson | ValidatingJson>("GET", path);
+      if (!("validating" in v)) return v;
+      this.onValidating?.(v.validating);
+      await this.sleep(1000);
+    }
   }
 
   async previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport> {

@@ -10,10 +10,11 @@
 import { randomBytes } from "node:crypto";
 import {
   applyOps, ApiError, cellTouches, cloneDoc, conflictId, display, docsEqual, entityTouches, numberToCol, rebase, reconcile, restoreChecks, Sapwood,
-  type CellAddress, type Change, type Conflict, type Doc, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidationJson,
+  type CellAddress, type Change, type Conflict, type Doc, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidatingJson, type ValidationJson,
 } from "@thek42/sapwood-core";
 import { now, type Db } from "./db.ts";
-import { hasSnapshot, readSnapshot, readValues, writeSnapshot, writeValues } from "./snapshots.ts";
+import { Background } from "./background.ts";
+import { hasChecks, hasSnapshot, readSnapshot, readValues, writeSnapshot, writeValues } from "./snapshots.ts";
 
 export type RepoErrorCode = "not-found" | "exists" | "conflict" | "invalid" | "state" | "bad-request" | "forbidden" | "upstream" | "stale";
 
@@ -87,7 +88,8 @@ export interface TaskStatus {
   behind: number;
   /** What blocks landing until resolved. */
   conflicts: ConflictJson[];
-  validation: { errors: number; warnings: number };
+  /** The counts; or, while a full validation runs in the background, how far it has got. */
+  validation: { errors: number; warnings: number } | ValidatingJson;
 }
 
 export interface Landed {
@@ -189,6 +191,8 @@ export interface RepoOptions {
   snapshotEvery?: number;
   /** A task with more ops than this gets a project of its own (default OVERLAY_OPS; for tests). */
   overlayOps?: number;
+  /** Full validations in the background (default: a new one of its own). */
+  background?: Background;
 }
 
 /** What a task event says happened to it. */
@@ -282,7 +286,11 @@ export class Repo {
     this.db = db;
     this.snapshotEvery = opts.snapshotEvery ?? 50;
     this.overlayLimit = opts.overlayOps ?? OVERLAY_OPS;
+    this.background = opts.background ?? new Background();
   }
+
+  /** Full validations, run a slice at a time between requests (background.ts). */
+  readonly background: Background;
 
   get initialized(): boolean {
     return this.db.meta("initialized") !== undefined;
@@ -822,8 +830,10 @@ export class Repo {
       conflicts = r.blocking.map((c) => conflictJson(c, h));
     }
     // Read the task again: the head and the task may share a project (an overlay), and reading the head moved it there.
-    const v = (conflicts.length || behind ? this.view(id) : s).validate({ limit: 0 });
-    return { task: t, behind, conflicts, validation: { errors: v.errors, warnings: v.warnings } };
+    const now = conflicts.length || behind ? this.view(id) : s;
+    const v = now.tryValidate({ limit: 0 });
+    if ("validating" in v) this.background.want(now);
+    return { task: t, behind, conflicts, validation: "validating" in v ? v : { errors: v.errors, warnings: v.warnings } };
   }
 
   /**
@@ -1051,15 +1061,23 @@ export class Repo {
       } else h = undefined;
     }
     if (!h) {
-      h = { commit: head, s: this.build(head), exports: new Map(), task: null, leave: [] };
-      this.heads.set(branch, h);
+      const entry: HeadEntry = { commit: head, s: this.build(head), exports: new Map(), task: null, leave: [] };
+      this.heads.set(branch, entry);
+      // Built with no checks saved: validated in the background, and its checks saved with the
+      // snapshot it's at, if it's still there (and not at a task) by then.
+      this.background.want(entry.s, {
+        done: () => {
+          if (this.db.open && this.heads.get(branch) === entry && entry.task === null && hasSnapshot(this.db, entry.commit) && !hasChecks(this.db, entry.commit)) writeValues(this.db, entry.commit, entry.s.project);
+        },
+      });
+      h = entry;
     }
     return h;
   }
 
   /**
    * A project at a commit, built at its nearest snapshot from the values and checks saved with
-   * it (saving them, if it has none, for next time), then brought forward by the commits
+   * it (saving the values, if it has none, for next time), then brought forward by the commits
    * since: the values spare working out every formula, the checks reading every row to
    * validate (DESIGN §12.4 steps 3 and 4). Past MOVE_OPS since, built from the commit's
    * document.
@@ -1080,7 +1098,7 @@ export class Repo {
     const saved = readValues(this.db, c);
     const s = Sapwood.fromDoc(this.stateAt(c), saved?.values);
     if (saved?.checks) restoreChecks(s.project, saved.checks);
-    else writeValues(this.db, c, s.project);
+    if (!saved) writeValues(this.db, c, s.project, { checks: false }); // the checks once validated (headEntry)
     if (ops.length) s.project.apply(ops);
     return s;
   }

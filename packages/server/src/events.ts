@@ -1,8 +1,10 @@
 // Events for the WebSocket (DESIGN §9.4): what changed, pushed as it's committed, to the
 // clients allowed to read the branch it's on. Validation counts follow a head that moved
 // or a task that changed, worked out once per burst of changes, and only while someone
-// is listening.
+// is listening. A full validation runs in the background (background.ts): its progress is
+// sent now and then, and the counts once it's done.
 
+import type { Sapwood, ValidationProgress } from "@thek42/sapwood-core";
 import { allowed, type Auth, type Principal } from "./auth.ts";
 import type { Repo, RepoEvent } from "./repo.ts";
 
@@ -10,6 +12,7 @@ import type { Repo, RepoEvent } from "./repo.ts";
 export type EventMessage =
   | (RepoEvent & { at: string })
   | { type: "validation"; branch: string; commit: string; task?: number; errors: number; warnings: number; at: string }
+  | { type: "validation"; branch: string; commit: string; task?: number; validating: ValidationProgress; at: string }
   | { type: "hello"; login: string; role: string; branches: string[]; at: string };
 
 export interface Listener {
@@ -41,6 +44,9 @@ export class Events {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly recheck: ReturnType<typeof setInterval>;
   private readonly validateAfter: number;
+  /** Validations waited on in the background, by the key of what's due. */
+  private readonly waiting = new Set<string>();
+  private stopped = false;
 
   constructor(repo: Repo, auth: Auth, opts: EventsOptions = {}) {
     this.repo = repo;
@@ -65,6 +71,7 @@ export class Events {
 
   /** Stop: no more validation, no more checks. */
   stop(): void {
+    this.stopped = true;
     clearInterval(this.recheck);
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -89,30 +96,48 @@ export class Events {
   }
 
   private validateLater(key: string, what: { branch: string } | { task: number }): void {
+    if (this.stopped) return;
     this.due.set(key, what);
     this.timer ??= setTimeout(() => this.validateDue(), this.validateAfter);
   }
 
   private validateDue(): void {
     this.timer = null;
-    const due = [...this.due.values()];
+    const due = [...this.due];
     this.due.clear();
     if (!this.listeners.size) return;
     const at = () => new Date().toISOString();
-    for (const d of due) {
+    for (const [key, d] of due) {
       try {
+        let s: Sapwood;
+        let where: { branch: string; commit: string; task?: number };
         if ("branch" in d) {
           const b = this.repo.branch(d.branch);
           if (b.archived) continue;
-          const v = this.repo.head(b.name).validate({ limit: 0 });
-          this.send(b.name, { type: "validation", branch: b.name, commit: b.head, errors: v.errors, warnings: v.warnings, at: at() });
+          s = this.repo.head(b.name);
+          where = { branch: b.name, commit: b.head };
         } else {
           const t = this.repo.task(d.task);
           if (t.state !== "open") continue;
-          const v = this.repo.view(t.id).validate({ limit: 0 }); // may rebase it first, which says so
+          s = this.repo.view(t.id); // may rebase it first, which says so
           const now = this.repo.task(t.id);
-          this.send(now.branch, { type: "validation", branch: now.branch, commit: now.base, task: now.id, errors: v.errors, warnings: v.warnings, at: at() });
+          where = { branch: now.branch, commit: now.base, task: now.id };
         }
+        const v = s.tryValidate({ limit: 0 });
+        if (!("validating" in v)) {
+          this.send(where.branch, { type: "validation", ...where, errors: v.errors, warnings: v.warnings, at: at() });
+          continue;
+        }
+        this.send(where.branch, { type: "validation", ...where, validating: v.validating, at: at() });
+        if (this.waiting.has(key)) continue;
+        this.waiting.add(key);
+        this.repo.background.want(s, {
+          progress: (p) => this.send(where.branch, { type: "validation", ...where, validating: p, at: at() }),
+          done: () => {
+            this.waiting.delete(key);
+            this.validateLater(key, d); // the counts, as they are by then
+          },
+        });
       } catch (err) {
         console.error(err); // one that can't be worked out doesn't stop the rest
       }

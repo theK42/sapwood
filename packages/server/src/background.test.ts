@@ -1,0 +1,129 @@
+// Full validations in the background (DESIGN §12.4 step 4): run a slice at a time between
+// requests, through edits, ending where a validation from scratch does; HTTP answers 202 with
+// how far one has got, and the event stream sends progress, then the counts.
+import { describe, expect, it } from "vitest";
+import { Sapwood, type Doc, type ValidationProgress } from "@thek42/sapwood-core";
+import { Auth } from "./auth.ts";
+import { Background } from "./background.ts";
+import { Db } from "./db.ts";
+import { Events, type EventMessage } from "./events.ts";
+import { createApp } from "./http.ts";
+import { Repo } from "./repo.ts";
+
+const SCHEMA = `types:
+  Item: { fields: { value: int, next: "ref<Item>" } }
+`;
+/** Big enough that a full validation takes many slices: items, each referring to the next, on a few sheets. */
+const big = (): Doc =>
+  Sapwood.load(SCHEMA, {
+    sheets: Array.from({ length: 5 }, (_, n) => ({
+      name: `Items${n + 1}`,
+      rows: Array.from({ length: 6000 }, (_, i) => ["Item", `i${n * 6000 + i}`, i, `i${n * 6000 + i + 1}`]),
+    })),
+  }).doc;
+const said = (s: Sapwood) => s.validate({ limit: Infinity }).issues.map((i) => JSON.stringify(i));
+const itemsSheet = (s: Sapwood) => [...s.project.wb.sheets.values()].find((x) => x.name === "Items1")!.name;
+
+describe("the background", () => {
+  it("validates a slice at a time, through edits, and ends where a fresh validation does", async () => {
+    const s = Sapwood.fromDoc(big());
+    const bg = new Background({ sliceMs: 1, progressEvery: 0 });
+    const seen: ValidationProgress[] = [];
+    let done = false;
+    const sheet = s.project.sheetId(itemsSheet(s));
+    bg.want(s, {
+      progress: (at) => {
+        seen.push(at);
+        if (seen.length === 2) s.project.set(sheet, "B2", "dupe");
+        if (seen.length === 3) s.project.set(sheet, "B3", "dupe");
+      },
+      done: () => (done = true),
+    });
+    expect(bg.size).toBe(1);
+    await bg.idle();
+    expect(done).toBe(true);
+    expect(seen.length).toBeGreaterThan(3);
+    expect(s.validationDue()).toBe(false);
+    expect(said(s)).toEqual(said(Sapwood.fromDoc(s.doc)));
+    expect(said(s).some((l) => l.includes("id.duplicate"))).toBe(true);
+  });
+
+  it("is done at once with nothing due", () => {
+    const s = Sapwood.fromDoc(big());
+    s.validate();
+    let done = false;
+    new Background().want(s, { done: () => (done = true) });
+    expect(done).toBe(true);
+  });
+});
+
+describe("a server with a full validation under way", () => {
+  function setup() {
+    const db = new Db(":memory:");
+    const repo = new Repo(db, { background: new Background({ sliceMs: 5, progressEvery: 0 }) });
+    const auth = new Auth(db);
+    auth.addUser("ada", "admin", "test");
+    repo.init(big(), "ada");
+    const token = auth.createToken("ada", { name: "test" }, "test").token;
+    const app = createApp(repo, auth);
+    const get = async (path: string) => {
+      const res = await app.request(path, { headers: { authorization: `Bearer ${token}` } });
+      return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    };
+    return { repo, auth, token, get };
+  }
+
+  it("answers validate with how far it has got, then with the counts", async () => {
+    const { repo, get } = setup();
+    const first = await get("/api/branches/main/validate");
+    expect(first.status).toBe(202);
+    expect(first.json.validating).toMatchObject({ done: expect.any(Number), total: expect.any(Number) });
+    expect(repo.background.size).toBe(1);
+    await repo.background.idle();
+    expect(await get("/api/branches/main/validate?limit=0")).toEqual({ status: 200, json: { errors: 1, warnings: 0, total: 1, offset: 0, issues: [] } }); // the last item's next
+  });
+
+  it("starts it when a change makes one due, as a task's schema change does", async () => {
+    const { repo, get } = setup();
+    await get("/api/branches/main/validate"); // the head's first read, and its validation
+    await repo.background.idle();
+    const t = repo.createTask("main", "ada");
+    repo.write(t.id, "ada", (s) => s.applySchema(`${SCHEMA}  Extra: { fields: { a: int } }\n`));
+    expect((await get(`/api/tasks/${t.id}/validate`)).status).toBe(202);
+    expect(repo.background.size).toBe(1);
+    await repo.background.idle();
+    expect((await get(`/api/tasks/${t.id}/validate?limit=0`)).json).toMatchObject({ errors: 1 });
+  });
+
+  it("waits for it when asked", async () => {
+    const { get } = setup();
+    expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);
+  });
+
+  it("sends its progress on the event stream, then the counts", async () => {
+    const { repo, auth, token } = setup();
+    const events = new Events(repo, auth, { validateAfter: 1 });
+    const got: EventMessage[] = [];
+    events.add({ token, principal: auth.authenticate(token)!, branches: null, send: (t) => got.push(JSON.parse(t) as EventMessage), close: () => {} });
+    try {
+      // A schema change has the task's project validated in full.
+      const t = repo.createTask("main", "ada");
+      repo.write(t.id, "ada", (s) => s.applySchema(`${SCHEMA}  Extra: { fields: { a: int } }\n`));
+      const counts = await new Promise<EventMessage>((done, fail) => {
+        const timer = setTimeout(() => fail(new Error(`no counts; got ${JSON.stringify(got)}`)), 20_000);
+        const look = () => {
+          const m = got.find((m) => m.type === "validation" && "errors" in m);
+          if (m) (clearTimeout(timer), done(m));
+          else setTimeout(look, 10);
+        };
+        look();
+      });
+      const validating = got.filter((m) => m.type === "validation" && "validating" in m);
+      expect(validating.length).toBeGreaterThan(1);
+      expect(got.indexOf(validating.at(-1)!)).toBeLessThan(got.indexOf(counts));
+      expect(counts).toMatchObject({ type: "validation", task: t.id, errors: 1, warnings: 0 });
+    } finally {
+      events.stop();
+    }
+  });
+});

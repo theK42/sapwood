@@ -22,6 +22,7 @@ import { demand, isRole, type Auth, type Principal, type Role, type Scopes } fro
 import { Events } from "./events.ts";
 import { oauthRoutes } from "./oauth.ts";
 import type { GitHub } from "./github.ts";
+import type { Background } from "./background.ts";
 import { RepoError, type Repo, type Resolutions, type TaskInfo, type TaskState } from "./repo.ts";
 
 type Env = { Variables: { me: Principal; token: string; byCookie: boolean } };
@@ -581,18 +582,18 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
 
   if (opts.web) serveWeb(app, opts.web);
 
-  reads(app, "/api/branches/:b", (c) => {
+  reads(app, "/api/branches/:b", repo.background, (c) => {
     const branch = c.req.param("b")!;
     may(c, "viewer", "read", branch);
     return { s: repo.head(branch), branch, files: (any) => repo.headExport(branch, any) };
   });
-  reads(app, "/api/tasks/:t", (c) => {
+  reads(app, "/api/tasks/:t", repo.background, (c) => {
     const t = task(c);
     may(c, "viewer", "read", t.branch);
     const s = repo.view(t.id);
     return { s, branch: t.branch, task: repo.task(t.id), files: (any) => s.export({ branch: t.branch, allowInvalid: any }) };
   });
-  reads(app, "/api/commits/:c", (c) => {
+  reads(app, "/api/commits/:c", repo.background, (c) => {
     const info = repo.commit(c.req.param("c")!);
     may(c, "viewer", "read", info.branch);
     const s = repo.at(info.id);
@@ -602,7 +603,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
   return app;
 }
 
-function reads(app: Hono<Env>, prefix: string, place: (c: C) => Place): void {
+function reads(app: Hono<Env>, prefix: string, background: Background, place: (c: C) => Place): void {
   /** The whole document (DocJson), for a client that keeps its own copy; at a task, with the task. */
   app.get(`${prefix}/doc`, (c) => {
     const p = place(c);
@@ -621,8 +622,20 @@ function reads(app: Hono<Env>, prefix: string, place: (c: C) => Place): void {
     return c.json(place(c).s.query(c.req.param("type")!, opts));
   });
   app.get(`${prefix}/schema`, (c) => c.body(place(c).s.schemaYaml(), 200, { "Content-Type": "application/yaml; charset=utf-8" }));
-  /** Validation's counts and a page of its issues: `?offset=&limit=&level=error|warning&sheet=` (DESIGN §12.4 step 4). */
-  app.get(`${prefix}/validate`, (c) => c.json(place(c).s.validate(issuesQuery(c.req.query()))));
+  /**
+   * Validation's counts and a page of its issues: `?offset=&limit=&level=error|warning&sheet=`
+   * (DESIGN §12.4 step 4). While a full validation runs in the background, 202 with how far it
+   * has got (`{validating: {done, total}}`), unless `wait=1` waits for it.
+   */
+  app.get(`${prefix}/validate`, (c) => {
+    const s = place(c).s;
+    const q = issuesQuery(c.req.query());
+    if (c.req.query("wait") === "1") return c.json(s.validate(q));
+    const v = s.tryValidate(q);
+    if (!("validating" in v)) return c.json(v);
+    background.want(s);
+    return c.json(v, 202);
+  });
   /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). */
   app.get(`${prefix}/wizard-preview`, (c) => {
     let params: unknown;

@@ -307,7 +307,7 @@ export function createServer(conn: Connection): McpServer {
     "validate",
     {
       title: "Validate",
-      description: `Validation's counts of errors and warnings, and its issues, each with its sheet, cell and entity: ${LIMIT} at a time unless limit says otherwise (at most ${MAX_LIMIT}). "next", when there are more, is the offset to ask for them from.`,
+      description: `Validation's counts of errors and warnings, and its issues, each with its sheet, cell and entity: ${LIMIT} at a time unless limit says otherwise (at most ${MAX_LIMIT}). "next", when there are more, is the offset to ask for them from. After a schema change a large project is validated in full, which can take a while: this waits for it.`,
       inputSchema: {
         level: z.enum(["error", "warning"]).optional().describe("Only errors, or only warnings"),
         sheet: z.string().optional().describe("Only issues on the sheet of this name"),

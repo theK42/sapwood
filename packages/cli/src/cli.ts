@@ -208,7 +208,10 @@ function backend(p: Parsed, io: Io, defaultAt: ReadAt = { current: true }): { b:
   const r = remote(p, io);
   const task = p.values.task === undefined ? undefined : taskId(p.values.task as string);
   const at: ReadAt = p.values.commit !== undefined ? { commit: p.values.commit as string } : task !== undefined ? { task } : p.values.head ? { head: true } : defaultAt;
-  return { b: new RemoteBackend(r.client, r.branch, at, task), r };
+  const b = new RemoteBackend(r.client, r.branch, at, task);
+  b.onValidating = (v) => io.err(`Validating (${percent(v)})…`);
+  if (io.sleep) b.sleep = io.sleep;
+  return { b, r };
 }
 
 function taskId(text: string): number {
@@ -565,7 +568,7 @@ async function command(argv: string[], io: Io): Promise<number> {
       if (s.conflicts.length) {
         io.out(`Later changes conflict with it; settle them with --resolve <n>=mine|theirs on task land (mine is the ${cmd}):`);
         for (const line of conflictLines(s.conflicts)) io.out(line);
-      } else if (s.validation.errors) io.out(`It would leave ${plural(s.validation.errors, "validation error")}; fix them in the task, then land it.`);
+      } else if ("errors" in s.validation && s.validation.errors) io.out(`It would leave ${plural(s.validation.errors, "validation error")}; fix them in the task, then land it.`);
       else io.out("Check it with sapwood task status, then land it with sapwood task land.");
       return 0;
     }
@@ -759,8 +762,12 @@ interface StatusJson {
   task: TaskJson;
   behind: number;
   conflicts: ConflictJson[];
-  validation: { errors: number; warnings: number };
+  /** The counts, or how far a full validation in the background has got. */
+  validation: { errors: number; warnings: number } | { validating: { done: number; total: number } };
 }
+
+/** How far a full validation has got, as a percentage. */
+const percent = (v: { done: number; total: number }): string => `${v.total ? Math.floor((100 * v.done) / v.total) : 0}%`;
 
 interface CarriedJson {
   task: TaskJson | null;
@@ -816,7 +823,8 @@ async function task(args: string[], io: Io): Promise<number> {
       io.out(`Task ${t.id}${t.name ? ` "${t.name}"` : ""} on ${t.branch}, ${t.state}, ${t.owner}'s: ${plural(t.changes, "change")}${t.canRedo ? ", some undone" : ""}.`);
       if (t.state === "open") {
         io.out(s.behind ? `${plural(s.behind, "commit")} behind ${t.branch}.` : `Up to date with ${t.branch}.`);
-        io.out(`Validation: ${plural(s.validation.errors, "error")}, ${plural(s.validation.warnings, "warning")}.`);
+        const v = s.validation;
+        io.out("validating" in v ? `Validation: under way (${percent(v.validating)}); sapwood validate waits for it.` : `Validation: ${plural(v.errors, "error")}, ${plural(v.warnings, "warning")}.`);
       }
       if (s.conflicts.length) {
         io.out(`Conflicts, to settle with --resolve <n>=mine|theirs on task rebase or task land:`);

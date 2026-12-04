@@ -287,7 +287,15 @@ export class Db {
   }
 
   close(): void {
+    this.closed = true;
     this.sql.close();
+  }
+
+  private closed = false;
+
+  /** Whether it's still open (work finishing in the background after it's closed finds it isn't). */
+  get open(): boolean {
+    return !this.closed;
   }
 }
 

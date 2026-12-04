@@ -111,7 +111,8 @@ const knownLines = new WeakMap<Db, WeakMap<Project, Map<SheetId, [Known | undefi
  * values or checks haven't changed since they were last stored from the same project isn't
  * written out again.
  */
-export function writeValues(db: Db, commit: string, p: Project): void {
+export function writeValues(db: Db, commit: string, p: Project, opts: { checks?: boolean } = {}): void {
+  const checks = opts.checks ?? true;
   const piece = db.sql.prepare("INSERT INTO doc_pieces (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO NOTHING");
   const part = db.sql.prepare("INSERT INTO snapshot_values (commit_id, seq, hash) VALUES (?, ?, ?)");
   let mine = knownLines.get(db);
@@ -140,10 +141,10 @@ export function writeValues(db: Db, commit: string, p: Project): void {
       for (let i = 0; i < all.length; i += SAVED_LINE) hashes.push(line(JSON.stringify({ sheet: id, [key]: all.slice(i, i + SAVED_LINE) })));
       learned.push([id, k, { epoch, hashes }]);
     };
-    line(JSON.stringify({ version: VALUES_VERSION, checks: CHECKS_VERSION }));
+    line(JSON.stringify(checks ? { version: VALUES_VERSION, checks: CHECKS_VERSION } : { version: VALUES_VERSION }));
     for (const id of p.doc.sheets.keys()) {
       lines(id, 0, p.engine.valuesEpoch(id), () => p.engine.savedValues(id), "values");
-      if (p.wb.sheets.get(id)?.kind === "data") lines(id, 1, checksEpoch(p, id), () => savedChecks(p, id), "checks");
+      if (checks && p.wb.sheets.get(id)?.kind === "data") lines(id, 1, checksEpoch(p, id), () => savedChecks(p, id), "checks");
     }
   });
   db.afterCommit(() => {
@@ -154,6 +155,14 @@ export function writeValues(db: Db, commit: string, p: Project): void {
       x[k] = h;
     }
   });
+}
+
+/** Whether a commit has checks stored, of this CHECKS_VERSION. */
+export function hasChecks(db: Db, commit: string): boolean {
+  const r = db.one<{ data: string }>("SELECT p.data FROM snapshot_values s JOIN doc_pieces p ON p.hash = s.hash WHERE s.commit_id = ? AND s.seq = 0", commit);
+  if (!r) return false;
+  const h = JSON.parse(r.data) as { version?: number; checks?: number };
+  return h.version === VALUES_VERSION && h.checks === CHECKS_VERSION;
 }
 
 /** Whether a commit has values stored. */

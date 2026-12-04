@@ -992,6 +992,12 @@ export class Project {
     }
   }
 
+  /** Whether takeReadChanges would say everything is to be read again, without taking the changes. */
+  readsAllPending(): boolean {
+    this.refreshReads();
+    return this.readLog.all;
+  }
+
   /** Rows whose reading may have changed since the last call (the first call: all), for validation by what changed. */
   takeReadChanges(): ReadChanges {
     this.refreshReads();

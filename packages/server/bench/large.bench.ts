@@ -3,8 +3,9 @@
 // first snapshot and one after a small change, reading a snapshot back, and the project file.
 // Nothing here builds a formula engine except --export, which builds the project to export it.
 //
-// --tasks: open tasks on the server (DESIGN §12.4 step 3, task overlays): the head's first read,
-// tasks' first reads and edits, switching between them, landing, and the memory each keeps.
+// --tasks: open tasks on the server (DESIGN §12.4 step 3, task overlays): the head's first read
+// and its full validation in slices (step 4), tasks' first reads and edits, switching between
+// them, landing, and the memory each keeps.
 //
 //   node --expose-gc --max-old-space-size=26000 packages/server/bench/large.bench.ts [rows] [formula share] [item sheets] [--export] [--tasks]
 
@@ -76,10 +77,21 @@ try {
     const col = items.cols.order[3]!;
     const setOp = (i: number, v: number) => ({ kind: "setCell" as const, sheet: items.id, row: row(i), col, content: { v } });
     let h = heap();
-    const s = time("the head's first read (worked out and validated, its values and checks saved)", () => repo.head("main"));
+    const s = time("the head's first read (worked out, its values saved)", () => repo.head("main"));
     console.log(`  heap, the head's project: ${mb(heap() - h)}`);
+    // Its full validation, as the server runs it in the background: slices of 50 ms, with requests answered between.
+    const slices: number[] = [];
+    time("  then its full validation, in 50 ms slices", () => {
+      for (;;) {
+        const t = performance.now();
+        const at = s.validateSlice(50);
+        slices.push(performance.now() - t);
+        if (!at) break;
+      }
+    });
+    console.log(`  ${slices.length} slices, the longest ${Math.max(...slices).toFixed(0)} ms`);
+    time("  then save its checks (as the server does once it's validated)", () => writeValues(db, repo.branch("main").head, s.project));
     console.log(`  values and checks saved: ${mb(snapshotStats(db).bytes - s2.bytes)}`);
-    time("  then validate", () => s.validate());
     // (Only a number kept from it: the rest measures one project.)
     const worked = time("a fresh server's first read (from saved values and checks)", () => new Repo(db).head("main").project.engine.lastEvaluations);
     console.log(`  ${worked} formulas worked out`);

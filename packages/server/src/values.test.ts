@@ -6,7 +6,7 @@ import { Sapwood, VALUES_VERSION } from "@thek42/sapwood-core";
 import { Db } from "./db.ts";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 import { Repo } from "./repo.ts";
-import { hasValues, readValues, writeValues } from "./snapshots.ts";
+import { hasChecks, hasValues, readValues, writeValues } from "./snapshots.ts";
 
 const everything = (s: Sapwood) => Object.fromEntries([...s.project.wb.sheets.values()].map((x) => [x.name, s.project.engine.dump(x.id)]));
 
@@ -95,16 +95,31 @@ describe("saved checks", () => {
     }
   });
 
-  it("of another version are made again, the values still used", () => {
+  it("are saved once a head built without them is validated in the background", async () => {
     const db = new Db(":memory:");
     const first = new Repo(db).init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
-    new Repo(db).head("main");
+    const repo = new Repo(db);
+    repo.head("main");
+    expect(hasValues(db, first.id)).toBe(true);
+    expect(hasChecks(db, first.id)).toBe(false); // the values at once; the checks once validated
+    await repo.background.idle();
+    expect(hasChecks(db, first.id)).toBe(true);
+  });
+
+  it("of another version are made again, the values still used", async () => {
+    const db = new Db(":memory:");
+    const first = new Repo(db).init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    const one = new Repo(db);
+    one.head("main");
+    await one.background.idle();
     // A header saying checks of another version (pieces are by hash: a new piece).
     db.run("INSERT INTO doc_pieces (hash, data) VALUES ('old-checks', ?)", JSON.stringify({ version: VALUES_VERSION, checks: -1 }));
     db.run("UPDATE snapshot_values SET hash = 'old-checks' WHERE commit_id = ? AND seq = 0", first.id);
     expect(readValues(db, first.id)!.checks).toBeUndefined();
-    const again = new Repo(db).head("main");
+    const two = new Repo(db);
+    const again = two.head("main");
     expect(again.project.engine.lastEvaluations).toBe(0);
+    await two.background.idle();
     expect(readValues(db, first.id)!.checks).toBeDefined(); // saved again
     expect(said(again)).toEqual(said(Sapwood.load(SCHEMA, PROJECT)));
   });

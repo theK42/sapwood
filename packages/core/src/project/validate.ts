@@ -126,15 +126,142 @@ function addTo<K>(m: Map<K, Set<RowId>>, k: K, row: RowId): void {
   s.add(row);
 }
 
-/** What validation keeps, brought up to date with what's been read again since. */
+/** What validation keeps, brought up to date with what's been read again since: a full validation under way is finished first. */
 function current(project: Project): Held {
+  const job = jobs.get(project);
+  if (job) {
+    if (stale(project, job)) jobs.delete(project); // done afresh below
+    else advance(project, job, Infinity);
+  }
   const changes = project.takeReadChanges();
   let h = held.get(project);
   if (!h || changes.all || h.schema !== project.schema) {
-    h = rebuild(project);
-    held.set(project, h);
+    const j = startJob(project);
+    advance(project, j, Infinity);
+    h = j.h;
   } else update(project, h, changes);
   return h;
+}
+
+// ------------------------------------------------------------ a full validation, a slice at a time
+
+/**
+ * How far a full validation has got (DESIGN §12.4 step 4): rows read, then entities indexed and
+ * checked. `total` is an estimate until the rows are read.
+ */
+export interface ValidationProgress {
+  done: number;
+  total: number;
+}
+
+/**
+ * A full validation under way: it reads every row, then indexes and checks what it read, a
+ * slice at a time (validationSlice), so a server can go on answering between slices. Edits
+ * may come between: a row read and then changed is in the project's read changes, read again
+ * once the validation is done, as after any edit. A change that has everything read again (or
+ * a new schema) starts it over.
+ */
+interface Job {
+  h: Held;
+  progress: ValidationProgress;
+  steps: Generator<void, void, void>;
+}
+const jobs = new WeakMap<Project, Job>();
+/** Rows read, and entities indexed or checked, between looks at the clock. */
+const READ_SLICE = 2000;
+const CHECK_SLICE = 5000;
+
+function startJob(project: Project): Job {
+  const h = emptyHeld(project);
+  const sheets = [...project.wb.sheets.values()].filter((s) => s.kind === "data").map((s) => s.id);
+  let rows = 0;
+  for (const id of sheets) rows += project.wb.sheet(id).rows.length;
+  const progress = { done: 0, total: rows * 3 };
+  const job: Job = { h, progress, steps: fullSteps(project, h, sheets, progress) };
+  jobs.set(project, job);
+  return job;
+}
+
+function* fullSteps(project: Project, h: Held, sheets: readonly SheetId[], progress: ValidationProgress): Generator<void, void, void> {
+  const added: Rec[] = [];
+  for (const sheet of sheets) {
+    h.epochs.set(sheet, ++clock);
+    // Its rows as they are now: one gone by its turn reads as nothing, and one come since is in the read changes.
+    const ids = project.wb.sheet(sheet).rows.liveIds();
+    for (let i = 0; i < ids.length; i += READ_SLICE) {
+      const end = Math.min(ids.length, i + READ_SLICE);
+      for (let j = i; j < end; j++) readRow(project, h, sheet, ids[j]!, added);
+      progress.done += end - i;
+      yield;
+    }
+    if (h.singletonRows.get(sheet)?.size) readSingletons(project, h, sheet);
+  }
+  progress.total = progress.done + 2 * added.length;
+  for (let i = 0; i < added.length; i += CHECK_SLICE) {
+    index(project, h, added.slice(i, i + CHECK_SLICE), null);
+    progress.done += Math.min(CHECK_SLICE, added.length - i);
+    yield;
+  }
+  const reach = new Map<string, boolean>();
+  for (let i = 0; i < added.length; i += CHECK_SLICE) {
+    const part = added.slice(i, i + CHECK_SLICE);
+    checkIds(project, h, part);
+    checkRefs(project, h, part, reach);
+    progress.done += part.length;
+    yield;
+  }
+}
+
+/** A job that the project has outrun: everything is to be read again, or the schema changed. */
+const stale = (project: Project, job: Job): boolean => job.h.schema !== project.schema || project.readsAllPending();
+
+/** Run a job until it's done (true: what it found is now what validation keeps) or the clock passes `until`. */
+function advance(project: Project, job: Job, until: number): boolean {
+  for (;;) {
+    if (job.steps.next().done) {
+      jobs.delete(project);
+      held.set(project, job.h);
+      return true;
+    }
+    if (performance.now() >= until) return false;
+  }
+}
+
+/**
+ * Whether validating the project now would read all of it (it hasn't been validated, its
+ * schema changed, or a change had everything read again): a full validation, which
+ * validationSlice runs a slice at a time.
+ */
+export function fullValidationDue(project: Project): boolean {
+  if (jobs.has(project)) return true;
+  const h = held.get(project);
+  return !h || h.schema !== project.schema || project.readsAllPending();
+}
+
+/**
+ * Run the project's full validation, if one is due (fullValidationDue), for about `ms`
+ * (starting it if need be): how far it has got, or null once validation is up to date (and
+ * validate is quick again).
+ */
+export function validationSlice(project: Project, ms: number): ValidationProgress | null {
+  const until = performance.now() + ms;
+  let job = jobs.get(project);
+  if (job && stale(project, job)) {
+    jobs.delete(project);
+    job = undefined;
+  }
+  if (!job) {
+    if (!fullValidationDue(project)) return null;
+    project.takeReadChanges(); // everything is read
+    job = startJob(project);
+  }
+  return advance(project, job, until) ? null : { ...job.progress };
+}
+
+/** How far the project's full validation under way has got, or null if there's none. */
+export function validationProgress(project: Project): ValidationProgress | null {
+  const job = jobs.get(project);
+  return job ? { ...job.progress } : null;
 }
 
 /**
@@ -215,18 +342,6 @@ function emptyHeld(project: Project): Held {
   };
 }
 
-/** Everything read and checked again. */
-function rebuild(project: Project): Held {
-  const h = emptyHeld(project);
-  const added: Rec[] = [];
-  for (const s of project.wb.sheets.values()) {
-    if (s.kind !== "data") continue;
-    if (readSheet(project, h, s.id, added)) readSingletons(project, h, s.id);
-  }
-  recheck(project, h, added, null);
-  return h;
-}
-
 /** Note a row as read now (null: not a live row of a data sheet); its record, if it holds an entity. */
 function hold(h: Held, sheet: SheetId, row: RowId, rec: Rec | null, issues: readonly Issue[], singleton: boolean): void {
   h.epochs.set(sheet, ++clock);
@@ -247,14 +362,17 @@ function hold(h: Held, sheet: SheetId, row: RowId, rec: Rec | null, issues: read
 /** A sheet's rows, read into `h`: their records onto `added`. Whether it has singleton rows. */
 function readSheet(project: Project, h: Held, sheet: SheetId, added: Rec[]): boolean {
   h.epochs.set(sheet, ++clock);
-  for (const row of project.wb.sheet(sheet).rows.liveIds()) {
-    const v = project.rowView(sheet, row);
-    if (!v || (!v.entity && !v.issues.length && !v.singleton)) continue;
-    const rec = v.entity && recOf(project, v.entity);
-    hold(h, sheet, row, rec, v.issues, v.singleton);
-    if (rec) added.push(rec);
-  }
+  for (const row of project.wb.sheet(sheet).rows.liveIds()) readRow(project, h, sheet, row, added);
   return (h.singletonRows.get(sheet)?.size ?? 0) > 0;
+}
+
+/** A row, newly read into `h` (it holds nothing of it yet): its record onto `added`. */
+function readRow(project: Project, h: Held, sheet: SheetId, row: RowId, added: Rec[]): void {
+  const v = project.rowView(sheet, row);
+  if (!v || (!v.entity && !v.issues.length && !v.singleton)) return;
+  const rec = v.entity && recOf(project, v.entity);
+  hold(h, sheet, row, rec, v.issues, v.singleton);
+  if (rec) added.push(rec);
 }
 
 function readSingletons(project: Project, h: Held, sheet: SheetId): void {
@@ -322,6 +440,27 @@ function update(project: Project, h: Held, changes: ReadChanges): void {
  * ID, or reference's ID, is in `dirty` or theirs. With `dirty` null, `added` is everything.
  */
 function recheck(project: Project, h: Held, added: readonly Rec[], dirty: Set<string> | null): void {
+  index(project, h, added, dirty);
+  let ids: Iterable<Rec> = added;
+  let refs: Iterable<Rec> = added;
+  if (dirty) {
+    const i = new Set(added);
+    const r = new Set(added);
+    for (const lower of dirty) {
+      for (const e of idList(h, lower)) i.add(e);
+      const x = h.refsTo.get(lower);
+      if (x instanceof Set) for (const e of x) r.add(e);
+      else if (x) r.add(x);
+    }
+    ids = i;
+    refs = r;
+  }
+  checkIds(project, h, ids);
+  checkRefs(project, h, refs, new Map());
+}
+
+/** Index records newly read: by ID, by the IDs they refer to, and with their own issues. Their IDs onto `dirty`. */
+function index(project: Project, h: Held, added: readonly Rec[], dirty: Set<string> | null): void {
   let pos: ((at: Location) => number) | undefined;
   for (const e of added) {
     if (e.id !== null) {
@@ -349,23 +488,16 @@ function recheck(project: Project, h: Held, added: readonly Rec[], dirty: Set<st
       else if (x !== e) h.refsTo.set(u.lower, new Set([x, e]));
     }
   }
-  let ids: Iterable<Rec> = added;
-  let refs: Iterable<Rec> = added;
-  if (dirty) {
-    const i = new Set(added);
-    const r = new Set(added);
-    for (const lower of dirty) {
-      for (const e of idList(h, lower)) i.add(e);
-      const x = h.refsTo.get(lower);
-      if (x instanceof Set) for (const e of x) r.add(e);
-      else if (x) r.add(x);
-    }
-    ids = i;
-    refs = r;
-  }
-  for (const e of ids) if (e.active) setIssues(h.idIssues, e, idIssues(project, h, e));
-  const reach = new Map<string, boolean>();
-  for (const e of refs) {
+}
+
+/** Check these entities' IDs again. */
+function checkIds(project: Project, h: Held, recs: Iterable<Rec>): void {
+  for (const e of recs) if (e.active) setIssues(h.idIssues, e, idIssues(project, h, e));
+}
+
+/** Check these entities' references again (`reach`: which packs reach which, as found). */
+function checkRefs(project: Project, h: Held, recs: Iterable<Rec>, reach: Map<string, boolean>): void {
+  for (const e of recs) {
     if (!e.active) continue;
     if (!e.refs.length) {
       h.refIssues.delete(e);
@@ -527,6 +659,7 @@ export function restoreChecks(project: Project, saved: (sheet: SheetId) => Saved
   }
   recheck(project, h, added, null);
   held.set(project, h);
+  jobs.delete(project); // what's restored stands for it
 }
 
 /** Singletons: one active entry per field, in the singleton's pack, required fields present; their references onto `refs`. */
