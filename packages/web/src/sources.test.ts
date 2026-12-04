@@ -31,6 +31,8 @@ function server(p: Project) {
     undo: async () => (s.undo(), rev++, { done: true, ops: [], task: task() }),
     redo: async () => (s.redo(), rev++, { done: true, ops: [], task: task() }),
     issueRows: async (_at: Place, q: Parameters<Sapwood["issueRows"]>[0]) => s.issueRows(q),
+    refs: async (_at: Place, id: string) => s.refs(id),
+    idsAt: async (_at: Place, sheet: string, row: number, col: number) => s.idsAt(sheet, row, col),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
@@ -244,5 +246,36 @@ describe("the issues panel's pages, from either source", () => {
     if ("validating" in all || "validating" in page) throw new Error("validating");
     expect(page.items).toEqual(all.items.slice(1, 3));
     expect(page.total).toBe(all.total);
+  });
+});
+
+describe("references, from either source", () => {
+  it("are the same: what each cell names, and where each ID is defined and used", async () => {
+    const p = krbsg();
+    const w = p.sheetId("Weapons");
+    new SheetGrid(p, w).edit([{ row: 1, col: 0, input: "Weapon" }, { row: 1, col: 1, input: "W1" }, { row: 1, col: 2, input: '=ENTITY("W1").damage' }]);
+    const here = new LocalReads(() => p);
+    const src = await ServerSource.open(server(p).api, { branch: "main" });
+    const ids = new Set<string>();
+    let named = 0;
+    for (const sheet of p.wb.sheets.values()) {
+      if (sheet.kind !== "data") continue;
+      for (let r = 0; r < sheet.rows.length; r++)
+        for (let c = 0; c < sheet.cols.length; c++) {
+          const a = await here.idsAt(sheet.id, r, c);
+          expect(await src.reads.idsAt(sheet.id, r, c)).toEqual(a);
+          if (a.defines) ids.add(a.defines);
+          for (const n of a.names) ids.add(n), named++;
+        }
+    }
+    expect(named).toBeGreaterThan(0);
+    let used = 0;
+    for (const id of [...ids, "nothing"]) {
+      const a = await here.refs(id);
+      expect(await src.reads.refs(id)).toEqual(a);
+      if ("validating" in a) throw new Error("validating");
+      used += a.filter((x) => x.kind !== "definition").length;
+    }
+    expect(used).toBeGreaterThan(0);
   });
 });

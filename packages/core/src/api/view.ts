@@ -5,7 +5,9 @@
 // run this code, so the two show the same.
 
 import { classify } from "../project/rows.ts";
-import type { Issue, Project } from "../project/project.ts";
+import type { Issue, Location, Project } from "../project/project.ts";
+import { findReferences, refsIn } from "../project/refs.ts";
+import { numberToCol } from "../formula/parse.ts";
 import { entityCounts, fullValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
 import { display, isErr } from "../formula/values.ts";
 import { showDate, showDuration } from "../formula/time.ts";
@@ -363,4 +365,89 @@ function issueRow(project: Project, x: Placed): IssueRowJson {
     }
   }
   return { level, code, message, sheet: x.sheet, row: x.row, col: x.col, entity };
+}
+
+// ------------------------------------------------------------ references, by position
+
+/** A place by position, 0-based as the grid counts; col null for a whole row. */
+export interface PlaceJson {
+  sheet: SheetId;
+  sheetName: string;
+  row: number;
+  col: number | null;
+  /** "C2", or "Row 3". */
+  where: string;
+}
+
+export function placeOf(project: Project, at: Location): PlaceJson | null {
+  const s = project.wb.sheets.get(at.sheet);
+  if (!s || s.rows.isDead(at.row)) return null;
+  const r = s.rows.posOf(at.row);
+  if (r === null) return null;
+  let col: number | null = null;
+  if (at.col !== undefined) {
+    const c = s.cols.posOf(at.col);
+    if (c === null || s.cols.isDead(at.col)) return null;
+    col = c - 1;
+  }
+  return { sheet: at.sheet, sheetName: s.name, row: r - 1, col, where: col === null ? `Row ${r}` : `${numberToCol(col + 1)}${r}` };
+}
+
+/** One line of the references panel: where an ID is defined, or used. */
+export interface RefItemJson extends PlaceJson {
+  kind: "definition" | "field" | "formula";
+  /** "Enemy grunt", "Config". */
+  owner: string | null;
+  field: string | null;
+  active: boolean;
+}
+
+/** Where an ID is defined, then where it's used, in document order (findReferences), by position. */
+export function refItems(project: Project, id: string): RefItemJson[] {
+  const u = findReferences(project, id);
+  const out: RefItemJson[] = [];
+  for (const d of u.definitions) {
+    const s = project.wb.sheet(d.at.sheet);
+    const b = s.cols.length >= 2 ? s.cols.idAt(2) : undefined;
+    const at = placeOf(project, b === undefined ? { sheet: d.at.sheet, row: d.at.row } : { sheet: d.at.sheet, row: d.at.row, col: b });
+    if (at) out.push({ ...at, kind: "definition", owner: `${d.type} ${d.id}`, field: null, active: d.active });
+  }
+  for (const r of u.references) {
+    const at = placeOf(project, r.at);
+    if (at) out.push({ ...at, kind: r.kind, owner: r.owner ? (r.owner.id ? `${r.owner.type} ${r.owner.id}` : r.owner.type) : null, field: r.field, active: r.active });
+  }
+  return out;
+}
+
+/** The IDs a cell is about: the one it defines (an entity's ID cell), and those it names. */
+export interface IdsAtJson {
+  defines: string | null;
+  names: string[];
+}
+
+/** What a cell, by position, defines and names: for go to definition and find references. */
+export function idsAt(project: Project, sheet: SheetId, row: number, col: number): IdsAtJson {
+  const none: IdsAtJson = { defines: null, names: [] };
+  const s = project.wb.sheets.get(sheet);
+  if (!s || row < 0 || col < 0 || row >= s.rows.length || col >= s.cols.length) return none;
+  const rowId = s.rows.liveIds()[row] as RowId | undefined;
+  const colId = s.cols.liveIds()[col] as ColId | undefined;
+  if (rowId === undefined || colId === undefined) return none;
+  const v = project.rowView(sheet, rowId);
+  const e = v?.entity ?? null;
+  if (e && col === 1) return { defines: e.id, names: [] };
+  const names = new Set<string>();
+  const input = project.inputAt(sheet, rowId, colId);
+  // A formula naming an entity as text: ENTITY("Blaster").
+  if (input.startsWith("=")) for (const m of input.matchAll(/ENTITY\(\s*"((?:[^"]|"")+)"\s*\)/gi)) names.add(m[1]!.replace(/""/g, '"'));
+  const fieldsHere = e
+    ? [...e.fields.values()].filter((f) => f.cells.some((c) => c.col === colId)).map((f) => ({ value: f.value, split: f.cells.length > 1 }))
+    : v?.singleton
+      ? project.sheetSingletons(sheet).singletons.filter((x) => x.at.row === rowId).map((x) => ({ value: x.value, split: false }))
+      : [];
+  for (const f of fieldsHere)
+    for (const id of refsIn(f.value))
+      // A split list's cell holds one element: only the IDs typed in it.
+      if (!f.split || input.toLowerCase().includes(id.toLowerCase())) names.add(id);
+  return { defines: null, names: [...names] };
 }

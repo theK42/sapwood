@@ -3,7 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import { outlineCounts, Sapwood, sheetRows, validate, validationCounts, type IssueRowsJson, type IssueRowsQuery, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { outlineCounts, Sapwood, sheetRows, validate, validationCounts, type IdsAtJson, type IssueRowsJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server (to be measured). */
 export const LOCAL_MAX_ROWS = 200_000;
@@ -44,6 +44,10 @@ export type Validating = { validating: ValidationProgress };
 export interface Reads {
   /** A page of the issues, as the issues panel lists them. */
   issues(q: IssueRowsQuery): Promise<IssueRowsJson | Validating>;
+  /** Where an ID is defined and used, as the references panel lists them. */
+  refs(id: string): Promise<RefItemJson[] | Validating>;
+  /** What a cell, by position, defines and names: for go to definition and find references. */
+  idsAt(sheet: SheetId, row: number, col: number): Promise<IdsAtJson>;
 }
 
 /** Reads answered from a project held here (validated in full at once: it's small). */
@@ -59,6 +63,12 @@ export class LocalReads implements Reads {
   }
   issues(q: IssueRowsQuery): Promise<IssueRowsJson | Validating> {
     return Promise.resolve(this.api().issueRows(q));
+  }
+  refs(id: string): Promise<RefItemJson[] | Validating> {
+    return Promise.resolve(this.api().refs(id));
+  }
+  idsAt(sheet: SheetId, row: number, col: number): Promise<IdsAtJson> {
+    return Promise.resolve(new Sapwood(this.project()).idsAt(sheet, row, col));
   }
 }
 

@@ -15,14 +15,13 @@ import {
   type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type DrawHeaderCallback, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Highlight, type Item, type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FieldColumns, Format, Issue, PackId, Patch, Project, SheetEdit, WizardCursor } from "@thek42/sapwood-core";
+import type { FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Project, SheetEdit, WizardCursor } from "@thek42/sapwood-core";
 import { numberToCol } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste } from "./clipboard.ts";
 import { SheetGrid, typeColor, type Axis, type CellEdit, type CellView, type Rect } from "./grid.ts";
 import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { useHeaderDrag } from "./headerDrag.ts";
-import { idsAt } from "./refs.ts";
 import { RefCellEditor, RefEditorContext, useSuggest } from "./Suggest.tsx";
 import { FormulaMirror, PointingContext, usePointTarget, usePointing } from "./Pointing.tsx";
 import { REF_COLORS } from "./pointing.ts";
@@ -30,6 +29,7 @@ import type { RefTarget } from "./suggest.ts";
 import type { PanelCell } from "./ValuePanel.tsx";
 import type { FormRow } from "./FormPanel.tsx";
 import type { HistoryOf } from "./HistoryPanel.tsx";
+import type { Reads } from "./view.ts";
 
 export interface SheetProps {
   source: Source;
@@ -317,9 +317,11 @@ export function SheetView(p: SheetProps) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "F12" && cur && g && document.activeElement?.closest(".sheet-grid")) {
         e.preventDefault();
-        const ids = idsAt(g.project, g.sheet, cur[1], cur[0]);
-        const id = ids.defines ?? ids.names[0];
-        if (id) (e.shiftKey || ids.defines ? p.findRefs : p.goToDefinition)(id);
+        const shift = e.shiftKey;
+        p.source.reads.idsAt(g.sheet, cur[1], cur[0]).then((ids) => {
+          const id = ids.defines ?? ids.names[0];
+          if (id) (shift || ids.defines ? p.findRefs : p.goToDefinition)(id);
+        }, () => {});
         return;
       }
       if (!(e.ctrlKey || e.metaKey) || !document.activeElement?.closest(".sheet-grid")) return;
@@ -571,6 +573,7 @@ export function SheetView(p: SheetProps) {
       {menu && (
         <SheetMenu
           grid={g}
+          reads={p.source.reads}
           at={menu}
           canEdit={p.canEdit}
           close={() => setMenu(null)}
@@ -632,6 +635,7 @@ function Spread(p: { field: string; start: number; run(n: number): void }) {
 /** Right-click: copy and cut, clear, and inserting and deleting rows and columns. */
 function SheetMenu(p: {
   grid: SheetGrid;
+  reads: Reads;
   at: { x: number; y: number; rect: Rect; cell: { row: number; col: number } | null; whole: Axis | null };
   navigate(f: (s: SheetProps) => void): void;
   openPanel(): void;
@@ -644,6 +648,16 @@ function SheetMenu(p: {
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: p.at.x, top: p.at.y });
+  // What the cell is about (the ID it defines or names), read through the source.
+  const [ids, setIds] = useState<IdsAtJson>({ defines: null, names: [] });
+  const c = p.at.cell;
+  const idCell = c && p.grid.kind === "data" ? c : null;
+  useEffect(() => {
+    if (!idCell) return;
+    let gone = false;
+    p.reads.idsAt(p.grid.sheet, idCell.row, idCell.col).then((x) => !gone && setIds(x), () => {});
+    return () => void (gone = true);
+  }, [p.reads, p.grid.sheet, idCell?.row, idCell?.col]);
   // Inside the window: up from the pointer if there's no room below, left if none to the right.
   useLayoutEffect(() => {
     const el = ref.current;
@@ -653,7 +667,7 @@ function SheetMenu(p: {
       left: Math.max(8, p.at.x + width > innerWidth - 8 ? p.at.x - width : p.at.x),
       top: Math.max(8, p.at.y + height > innerHeight - 8 ? p.at.y - height : p.at.y),
     });
-  }, [p.at.x, p.at.y]);
+  }, [p.at.x, p.at.y, ids]);
   useEffect(() => {
     const away = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && p.close();
     const esc = (e: KeyboardEvent) => e.key === "Escape" && p.close();
@@ -682,9 +696,7 @@ function SheetMenu(p: {
   const rowsHere = r.row < g.liveRows;
   const colsHere = r.col < g.liveCols;
   const fixed = g.kind === "data" ? 2 : 0;
-  // What the cell is about: the ID it defines or names, and its row's type.
-  const c = p.at.cell;
-  const ids = c && g.kind === "data" && g.whole ? idsAt(g.whole, g.sheet, c.row, c.col) : { defines: null, names: [] as string[] };
+  // The row's type.
   const rowType = c ? g.rowType(c.row) : null;
   const type = rowType && !g.project.schema.types.get(rowType)?.def.singleton ? rowType : null;
   const quote = (id: string) => `“${id.length > 24 ? id.slice(0, 23) + "…" : id}”`;

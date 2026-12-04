@@ -492,6 +492,17 @@ export class Engine {
     return { row: a.row, col: a.col, rows: a.array.length, cols: a.array[0]?.length ?? 0 };
   }
 
+  /** The formulas that read an entity by its ID (ENTITY("x"), as last worked out), by their cells. */
+  formulasReadingEntity(id: string): { sheet: SheetId; row: RowId; col: ColId }[] {
+    this.flush();
+    const out: { sheet: SheetId; row: RowId; col: ColId }[] = [];
+    for (const k of this.entWatch.get(id.toLowerCase()) ?? []) {
+      const [sheet, row, col] = k.split("|") as [SheetId, RowId, ColId];
+      out.push({ sheet, row, col });
+    }
+    return out;
+  }
+
   /**
    * The rows and columns a formula's array needs added below and to the right of the sheet's
    * to spill (it shows #SPILL! until then); null if it needs none.

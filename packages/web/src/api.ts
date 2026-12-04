@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { Conflict, DocJson, EntityJson, IssueRowsJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { Conflict, DocJson, EntityJson, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -236,6 +236,8 @@ export class Api {
     for (const [k, v] of Object.entries(q)) if (v !== undefined) p.set(k, String(v));
     return this.call<IssueRowsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/issue-rows?${p}`);
   };
+  refs = (at: Place, id: string) => this.call<RefItemJson[] | { validating: ValidationProgress }>("GET", `${placePath(at)}/refs/${seg(id)}`);
+  idsAt = (at: Place, sheet: string, row: number, col: number) => this.call<IdsAtJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/ids-at?row=${row}&col=${col}`);
   rows = (at: Place, sheet: string, from: number, count: number) => this.call<RowsJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows?from=${from}&count=${count}`);
 
   tasks = (b: string, state: TaskState = "open") => this.call<TaskInfo[]>("GET", `/api/branches/${seg(b)}/tasks?state=${state}`);

@@ -95,6 +95,15 @@ export class Events {
     else if (e.type === "task" && e.task.state === "open" && ["created", "changed", "rebased", "reopened"].includes(e.change)) this.validateLater(`t:${e.task.id}`, { task: e.task.id });
   }
 
+  /**
+   * Say when the full validation a read found due at a task is done (with its counts), as
+   * after a change: a client shown "Validating…" waits for that.
+   */
+  watchValidation(task: number): void {
+    const key = `t:${task}`;
+    if (!this.waiting.has(key) && !this.due.has(key)) this.validateLater(key, { task });
+  }
+
   private validateLater(key: string, what: { branch: string } | { task: number }): void {
     if (this.stopped) return;
     this.due.set(key, what);

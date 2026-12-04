@@ -14,7 +14,6 @@ import { SearchBox } from "./SearchBox.tsx";
 import { AccountPage, AdminPage } from "./Admin.tsx";
 import type { CellHit, Hit } from "./search.ts";
 import { IssuePanel } from "./IssuePanel.tsx";
-import { refList } from "./refs.ts";
 import { RefsPanel } from "./RefsPanel.tsx";
 import { ValuePanel, type PanelCell } from "./ValuePanel.tsx";
 import { FormPanel, NewEntityPanel, type FormRow } from "./FormPanel.tsx";
@@ -457,13 +456,18 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
       return x;
     });
   const goToDefinition = (id: string) => {
-    if (!local) return;
-    const defs = refList(local.project, id).filter((x) => x.kind === "definition");
-    if (defs.length === 1) goTo(defs[0]!.sheet, defs[0]!.row, defs[0]!.col);
-    else {
-      findRefs(id); // none, or a duplicate: the panel says which
-      if (defs.length === 0) setNotice(`No entity has the ID “${id}”.`);
-    }
+    if (!source) return;
+    source.reads.refs(id).then(
+      (r) => {
+        const defs = "validating" in r ? null : r.filter((x) => x.kind === "definition");
+        if (defs?.length === 1) goTo(defs[0]!.sheet, defs[0]!.row, defs[0]!.col);
+        else {
+          findRefs(id); // none, a duplicate, or not known yet: the panel says which
+          if (defs?.length === 0) setNotice(`No entity has the ID “${id}”.`);
+        }
+      },
+      (e: unknown) => setNotice((e as Error).message),
+    );
   };
   useEffect(() => {
     if (!notice) return;
@@ -781,7 +785,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "refs" && local && <RefsPanel key={side.id} source={local} id={side.id} close={() => setSide(null)} jump={(x) => goTo(x.sheet, x.row, x.col)} />}
+      {side?.kind === "refs" && source && <RefsPanel key={side.id} source={source} id={side.id} close={() => setSide(null)} jump={(x) => goTo(x.sheet, x.row, x.col)} />}
       </div>
     </div>
   );

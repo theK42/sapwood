@@ -127,6 +127,22 @@ describe("a server with a full validation under way", () => {
     expect((await get("/api/branches/main/issue-rows?limit=x")).status).toBe(400);
   });
 
+  it("has references say how far validation has got, then where an ID is defined and used", async () => {
+    const { repo, get } = setup();
+    expect((await get("/api/branches/main/refs/i5")).json).toMatchObject({ validating: expect.any(Object) });
+    await repo.background.idle();
+    const r = await get("/api/branches/main/refs/i5");
+    expect(r.json).toEqual([
+      expect.objectContaining({ kind: "definition", sheetName: "Items1", where: "B6", owner: "Item i5" }),
+      expect.objectContaining({ kind: "field", sheetName: "Items1", where: "D5", owner: "Item i4", field: "next" }),
+    ]);
+    const sheet = ((await get("/api/branches/main/outline")).json as { doc: { sheets: { id: string }[] } }).doc.sheets[0]!.id;
+    expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=4&col=3`)).json).toEqual({ defines: null, names: ["i5"] });
+    expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=5&col=1`)).json).toEqual({ defines: "i5", names: [] });
+    expect((await get("/api/branches/main/sheets/nope/ids-at?row=0&col=0")).status).toBe(404);
+    expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=x&col=0`)).status).toBe(400);
+  });
+
   it("waits for it when asked", async () => {
     const { get } = setup();
     expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);
@@ -154,6 +170,31 @@ describe("a server with a full validation under way", () => {
       expect(validating.length).toBeGreaterThan(1);
       expect(got.indexOf(validating.at(-1)!)).toBeLessThan(got.indexOf(counts));
       expect(counts).toMatchObject({ type: "validation", task: t.id, errors: 1, warnings: 0 });
+    } finally {
+      events.stop();
+    }
+  });
+
+  it("says on the event stream when a validation a read found due at a task is done, with no change to set it off", async () => {
+    const { repo, auth, token } = setup();
+    const events = new Events(repo, auth, { validateAfter: 1 });
+    const app = createApp(repo, auth, { events });
+    const got: EventMessage[] = [];
+    events.add({ token, principal: auth.authenticate(token)!, branches: null, send: (t) => got.push(JSON.parse(t) as EventMessage), close: () => {} });
+    try {
+      const t = repo.createTask("main", "ada");
+      const res = await app.request(`/api/tasks/${t.id}/outline`, { headers: { authorization: `Bearer ${token}` } });
+      expect(((await res.json()) as { validation: object }).validation).toMatchObject({ validating: expect.any(Object) });
+      const counts = await new Promise<EventMessage>((done, fail) => {
+        const timer = setTimeout(() => fail(new Error(`no counts; got ${JSON.stringify(got)}`)), 20_000);
+        const look = () => {
+          const m = got.find((m) => m.type === "validation" && "errors" in m);
+          if (m) (clearTimeout(timer), done(m));
+          else setTimeout(look, 10);
+        };
+        look();
+      });
+      expect(counts).toMatchObject({ type: "validation", branch: "main", task: t.id, errors: 1, warnings: 0 });
     } finally {
       events.stop();
     }

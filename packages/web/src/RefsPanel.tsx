@@ -1,13 +1,15 @@
 // Find references (DESIGN §9.2): where an ID is defined and every place that uses it, beside
-// the home page or the sheet, kept current as the task changes. Clicking one goes there.
+// the home page or the sheet, kept current as the task changes. Clicking one goes there. It
+// reads through the source (DESIGN §12.4 step 5).
 
-import { useMemo } from "react";
-import type { LocalSource } from "./head.ts";
+import { useEffect, useState } from "react";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
-import { refList, type RefItem } from "./refs.ts";
+import type { RefItem } from "./refs.ts";
+import type { Validating } from "./view.ts";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   id: string;
   jump(at: RefItem): void;
   close(): void;
@@ -15,7 +17,17 @@ interface Props {
 
 export function RefsPanel(p: Props) {
   const tick = useSource(p.source);
-  const items = useMemo(() => refList(p.source.project, p.id), [p.source, p.id, tick]);
+  const [read, setRead] = useState<RefItem[] | Validating | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    p.source.reads.refs(p.id).then(
+      (r) => !gone && (setRead(r), setFailed(null)),
+      (e: unknown) => !gone && setFailed((e as Error).message),
+    );
+    return () => void (gone = true);
+  }, [p.source, p.id, tick]);
+  const items = read && !("validating" in read) ? read : [];
   const defs = items.filter((x) => x.kind === "definition");
   const uses = items.filter((x) => x.kind !== "definition");
   const row = (x: RefItem, i: number) => (
@@ -34,6 +46,8 @@ export function RefsPanel(p: Props) {
       </button>
     </li>
   );
+  const v = read && "validating" in read ? read.validating : null;
+  const waiting = failed ?? (v ? `Validating${v.total > 0 ? ` (${Math.floor((100 * v.done) / v.total)}%)` : ""}…` : read ? null : "Reading…");
   return (
     <aside className="issues" aria-label={`References to ${p.id}`}>
       <div className="issues-head">
@@ -45,23 +59,29 @@ export function RefsPanel(p: Props) {
           ×
         </button>
       </div>
-      <div className="issues-filter small muted">
-        {defs.length === 0 ? "No entity has this ID." : defs.length > 1 ? `Defined ${defs.length} times.` : "Defined once."} {uses.length === 0 ? "Nothing uses it." : `Used ${plural(uses.length, "time")}.`}
-      </div>
-      <div className="issues-list">
-        {defs.length > 0 && (
-          <section>
-            <h3>Definition</h3>
-            <ul>{defs.map(row)}</ul>
-          </section>
-        )}
-        {uses.length > 0 && (
-          <section>
-            <h3>Used by</h3>
-            <ul>{uses.map(row)}</ul>
-          </section>
-        )}
-      </div>
+      {waiting ? (
+        <p className="muted issues-none">{waiting}</p>
+      ) : (
+        <>
+          <div className="issues-filter small muted">
+            {defs.length === 0 ? "No entity has this ID." : defs.length > 1 ? `Defined ${defs.length} times.` : "Defined once."} {uses.length === 0 ? "Nothing uses it." : `Used ${plural(uses.length, "time")}.`}
+          </div>
+          <div className="issues-list">
+            {defs.length > 0 && (
+              <section>
+                <h3>Definition</h3>
+                <ul>{defs.map(row)}</ul>
+              </section>
+            )}
+            {uses.length > 0 && (
+              <section>
+                <h3>Used by</h3>
+                <ul>{uses.map(row)}</ul>
+              </section>
+            )}
+          </div>
+        </>
+      )}
     </aside>
   );
 }

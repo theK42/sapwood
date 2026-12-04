@@ -34,6 +34,12 @@ interface Place {
   files(allowInvalid: boolean): ExportFile[];
   /** At a task: the task, as it is once read (a read can rebase it). */
   task?: TaskInfo;
+  /**
+   * Have the event stream say when a full validation here is done: at a task. (Not at a head:
+   * a task over the head shares its project, and a head and a task both watched would each
+   * undo the other's progress while the task's changes call for reading every row again.)
+   */
+  watch?(): void;
 }
 
 const API_STATUS: Record<ApiErrorCode, number> = {
@@ -595,7 +601,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     const t = task(c);
     may(c, "viewer", "read", t.branch);
     const s = repo.view(t.id);
-    return { s, branch: t.branch, task: repo.task(t.id), files: (any) => s.export({ branch: t.branch, allowInvalid: any }) };
+    return { s, branch: t.branch, task: repo.task(t.id), files: (any) => s.export({ branch: t.branch, allowInvalid: any }), watch: () => events.watchValidation(t.id) };
   });
   reads(app, "/api/commits/:c", repo.background, (c) => {
     const info = repo.commit(c.req.param("c")!);
@@ -608,6 +614,8 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
 }
 
 function reads(app: Hono<Env>, prefix: string, background: Background, place: (c: C) => Place): void {
+  /** Run a full validation that's due in the background; the event stream says when it's done. */
+  const want = (p: Place) => (background.want(p.s), p.watch?.());
   /** The whole document (DocJson), for a client that keeps its own copy; at a task, with the task. */
   app.get(`${prefix}/doc`, (c) => {
     const p = place(c);
@@ -623,22 +631,35 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   app.get(`${prefix}/outline`, (c) => {
     const p = place(c);
     const o = p.s.outline();
-    if ("validating" in o.validation) background.want(p.s);
+    if ("validating" in o.validation) want(p);
     // At a task, the task: its revision is what the client's edits by position were made on.
     return c.json({ ...o, ...(p.task ? { task: p.task } : {}) });
   });
   app.get(`${prefix}/sheets/:sheet/rows`, (c) => {
-    const s = place(c).s;
+    const p = place(c), s = p.s;
     const r = s.rows(c.req.param("sheet")!, Number(c.req.query("from") ?? 0), Number(c.req.query("count") ?? ROWS_PAGE));
-    if (r.validating) background.want(s);
+    if (r.validating) want(p);
     return c.json(r);
   });
   /** The issues as the web app's panel lists them: `?offset=&limit=&level=&sheet=<id>`. */
   app.get(`${prefix}/issue-rows`, (c) => {
-    const s = place(c).s;
+    const p = place(c), s = p.s;
     const r = s.issueRows(issuesQuery(c.req.query()));
-    if ("validating" in r) background.want(s);
+    if ("validating" in r) want(p);
     return c.json(r);
+  });
+  /** Where an ID is defined and used, for the references panel. */
+  app.get(`${prefix}/refs/:id`, (c) => {
+    const p = place(c), s = p.s;
+    const r = s.refs(c.req.param("id")!);
+    if ("validating" in r) want(p);
+    return c.json(r);
+  });
+  /** What a cell defines and names: `?row=&col=`, 0-based. */
+  app.get(`${prefix}/sheets/:sheet/ids-at`, (c) => {
+    const row = Number(c.req.query("row")), col = Number(c.req.query("col"));
+    if (!Number.isInteger(row) || !Number.isInteger(col)) throw new ApiError("bad-value", "row and col must be whole numbers");
+    return c.json(place(c).s.idsAt(c.req.param("sheet")!, row, col));
   });
   app.get(`${prefix}/entities/:id`, (c) => c.json(place(c).s.get(c.req.param("id")!)));
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
@@ -659,12 +680,12 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    * has got (`{validating: {done, total}}`), unless `wait=1` waits for it.
    */
   app.get(`${prefix}/validate`, (c) => {
-    const s = place(c).s;
+    const p = place(c), s = p.s;
     const q = issuesQuery(c.req.query());
     if (c.req.query("wait") === "1") return c.json(s.validate(q));
     const v = s.tryValidate(q);
     if (!("validating" in v)) return c.json(v);
-    background.want(s);
+    want(p);
     return c.json(v, 202);
   });
   /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). */

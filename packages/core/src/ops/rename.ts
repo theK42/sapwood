@@ -345,6 +345,15 @@ export interface Mention {
   col: ColId;
 }
 
+/** Of these cells, the formulas mentioning the ID `s` as text, as renameIdFormulas finds them. */
+export function idFormulasAmong(doc: Doc, s: string, cells: readonly Mention[]): Mention[] {
+  return cells.filter((m) => {
+    const sheet = doc.sheets.get(m.sheet);
+    const c = sheet?.cells.get(`${m.row}|${m.col}`);
+    return !!c && "f" in c && !sheet!.rows.dead.has(m.row) && !sheet!.cols.dead.has(m.col) && mentions(c.f, (x) => x.k === "str" && x.v === s);
+  });
+}
+
 function formulaMentions(doc: Doc, test: (e: Expr) => boolean): Mention[] {
   const out: Mention[] = [];
   for (const s of doc.sheets.values())

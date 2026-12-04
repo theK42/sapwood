@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadProject } from "./load.ts";
 import { findReferences, refsIn } from "./refs.ts";
+import { fullValidationDue, validate } from "./validate.ts";
 
 const SCHEMA = `
 structs:
@@ -50,5 +51,28 @@ describe("find references", () => {
     const e = p.project().entities[0]!;
     expect(refsIn(e.fields.get("next")!.value)).toEqual(["b"]);
     expect(refsIn(e.fields.get("shots")!.value)).toEqual(["c", "d"]);
+  });
+});
+
+describe("find references, from what validation holds", () => {
+  it("finds the same as reading every row, in the same order, after edits too", () => {
+    const { project: p } = loadProject(SCHEMA, {
+      sheets: [
+        { name: "W", rows: [["Weapon", "blaster", 1], ["Weapon", "laser", 2, "Blaster", '["laser", "blaster"]'], ["#Weapon", "old", 3, "blaster"], ["Weapon", "calc", '=ENTITY("blaster").damage*2'], ["Config.starter", "blaster"]] },
+        { name: "E", rows: [["Enemy", "grunt", '[{"item": "blaster", "chance": 0.5}]'], ["#Enemy", "ghost", '[{"item": "laser", "chance": 1}]']] },
+        { name: "W2", rows: [["Weapon", "Blaster", 9, "laser"]] },
+      ],
+    });
+    const plain = (u: ReturnType<typeof findReferences>) => ({ definitions: u.definitions.map((e) => [e.id, e.at]), references: u.references });
+    expect(fullValidationDue(p)).toBe(true);
+    const scanned = ["blaster", "laser", "old", "nothing"].map((id) => plain(findReferences(p, id)));
+    validate(p);
+    expect(["blaster", "laser", "old", "nothing"].map((id) => plain(findReferences(p, id)))).toEqual(scanned);
+    expect(scanned[1]!.references.map((r) => r.active)).toContain(false); // the commented-out ghost's
+    // An edit: validation follows it, and so do the references.
+    const w = p.sheetId("W");
+    p.apply(p.set(w, "D1", "laser").ops);
+    const after = plain(findReferences(p, "laser"));
+    expect(after.references.length).toBe(scanned[1]!.references.length + 1);
   });
 });

@@ -5,9 +5,10 @@
 // mentions the ID as text (`ENTITY("Blaster")`). IDs match as validation matches them,
 // ignoring case. Commented-out rows count, marked inactive.
 
-import type { ColId } from "../formula/model.ts";
-import { renameIdFormulas } from "../ops/rename.ts";
-import type { Entity, FieldEntry, Location, Project } from "./project.ts";
+import type { ColId, RowId, SheetId } from "../formula/model.ts";
+import { idFormulasAmong, type Mention } from "../ops/rename.ts";
+import type { Entity, FieldEntry, Location, Project, SingletonEntry } from "./project.ts";
+import { idCandidates } from "./validate.ts";
 import { Ref, type FieldValue } from "./values.ts";
 
 export interface IdUse {
@@ -27,10 +28,44 @@ export interface IdUses {
   references: IdUse[];
 }
 
+/**
+ * Where an ID is defined and used. While validation is up to date, only the rows it says may
+ * hold the ID are read (DESIGN §12.4 step 5: a large project isn't read whole for this);
+ * otherwise every row is. Either way the same uses, in document order.
+ */
 export function findReferences(project: Project, id: string): IdUses {
   const lower = id.toLowerCase();
-  const p = project.project();
-  const definitions = p.entities.filter((e) => e.id !== null && e.id.toLowerCase() === lower);
+  const c = idCandidates(project, id);
+  let defining: Entity[];
+  let using: Entity[];
+  let singletons: SingletonEntry[];
+  let ownerAt: (sheet: SheetId, row: RowId) => Entity | null;
+  if (c) {
+    const order = new Map([...project.wb.sheets.keys()].map((k, i) => [k, i]));
+    const read = (ats: readonly Location[]) => {
+      const seen = new Set<string>();
+      const out: { e: Entity; s: number; r: number }[] = [];
+      for (const at of ats) {
+        const k = `${at.sheet}|${at.row}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const e = project.rowView(at.sheet, at.row)?.entity;
+        if (e) out.push({ e, s: order.get(at.sheet) ?? 0, r: project.wb.sheet(at.sheet).rows.posOf(at.row) ?? 0 });
+      }
+      return out.sort((x, y) => x.s - y.s || x.r - y.r).map((x) => x.e);
+    };
+    defining = read(c.defining);
+    using = read(c.referring);
+    singletons = c.singletonSheets.sort((x, y) => (order.get(x) ?? 0) - (order.get(y) ?? 0)).flatMap((sh) => project.sheetSingletons(sh).singletons);
+    ownerAt = (sheet, row) => project.rowView(sheet, row)?.entity ?? null;
+  } else {
+    const p = project.project();
+    defining = p.entities;
+    using = p.entities;
+    singletons = p.singletons;
+    ownerAt = (sheet, row) => p.entities.find((e) => e.at.sheet === sheet && e.at.row === row) ?? null;
+  }
+  const definitions = defining.filter((e) => e.id !== null && e.id.toLowerCase() === lower);
   const references: IdUse[] = [];
   const seen = new Set<string>();
   const add = (u: IdUse) => {
@@ -38,22 +73,31 @@ export function findReferences(project: Project, id: string): IdUses {
     if (!seen.has(k)) seen.add(k), references.push(u);
   };
 
-  for (const e of p.entities)
+  for (const e of using)
     for (const f of e.fields.values()) {
       const paths = refPaths(f.value, f.field.name, lower);
       if (paths.length === 0) continue;
       add({ at: cellFor(project, f, id), kind: "field", owner: { type: e.type, id: e.id }, field: paths[0]!, active: e.active });
     }
-  for (const s of p.singletons) {
+  for (const s of singletons) {
     const paths = refPaths(s.value, s.path.join("."), lower);
     const b = project.wb.sheet(s.at.sheet).cols.liveIds()[1]; // a singleton's value is in column B
     if (paths.length) add({ at: b === undefined || s.at.col !== undefined ? s.at : { ...s.at, col: b }, kind: "field", owner: { type: s.type, id: null }, field: paths[0]!, active: s.active });
   }
   // Formulas: by the exact text, and by any other spelling a ref would match.
   const spellings = new Set([id, ...definitions.map((d) => d.id!)]);
+  const sheetNo = new Map([...project.wb.sheets.keys()].map((k, i) => [k, i]));
+  const pos = (m: Mention) => {
+    const s = project.wb.sheet(m.sheet);
+    return [sheetNo.get(m.sheet) ?? 0, s.rows.posOf(m.row) ?? 0, s.cols.posOf(m.col) ?? 0] as const;
+  };
+  const inOrder = (ms: Mention[]) =>
+    ms.map((m) => ({ m, p: pos(m) })).sort((a, b) => a.p[0] - b.p[0] || a.p[1] - b.p[1] || a.p[2] - b.p[2]).map((x) => x.m);
+  // Formulas naming it: those the engine knows read the entity, with the ID in their text.
+  const reading = project.engine.formulasReadingEntity(id);
   for (const sp of spellings)
-    for (const m of renameIdFormulas(project.doc, sp)) {
-      const owner = p.entities.find((e) => e.at.sheet === m.sheet && e.at.row === m.row) ?? null;
+    for (const m of inOrder(idFormulasAmong(project.doc, sp, reading))) {
+      const owner = ownerAt(m.sheet, m.row);
       add({ at: { sheet: m.sheet, row: m.row, col: m.col }, kind: "formula", owner: owner && { type: owner.type, id: owner.id }, field: null, active: owner?.active ?? true });
     }
   return { definitions, references };

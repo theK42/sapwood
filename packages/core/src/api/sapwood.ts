@@ -33,7 +33,7 @@ import { classify } from "../project/rows.ts";
 import { fullValidationDue, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
-import { issueRows, type IssueRowsJson, type IssueRowsQuery, outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
+import { idsAt, refItems, type IdsAtJson, type RefItemJson, issueRows, type IssueRowsJson, type IssueRowsQuery, outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
 
 export type JsonValue = JsonOut;
 
@@ -463,6 +463,21 @@ export class Sapwood {
   issueRows(q: IssueRowsQuery = {}): IssueRowsJson | { validating: ValidationProgress } {
     if (q.sheet !== undefined && !this.project.wb.sheets.has(q.sheet)) throw new ApiError("not-found", `No sheet ${q.sheet}`);
     return issueRows(this.project, { ...q, limit: Math.min(q.limit ?? ISSUES_PAGE, MAX_ISSUES_PAGE) }) ?? { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
+  }
+
+  /**
+   * Where an ID is defined and used, as the references panel lists them (`refItems`). While a
+   * full validation is due, how far it has got instead: the rows to read come from it.
+   */
+  refs(id: string): RefItemJson[] | { validating: ValidationProgress } {
+    if (fullValidationDue(this.project)) return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
+    return refItems(this.project, id);
+  }
+
+  /** What a cell, by position (0-based), defines and names (`idsAt`). */
+  idsAt(sheet: SheetId, row: number, col: number): IdsAtJson {
+    if (!this.project.wb.sheets.has(sheet)) throw new ApiError("not-found", `No sheet ${sheet}`);
+    return idsAt(this.project, sheet, row, col);
   }
 
   /** Every issue, described: to tell what a change added (newIssues). */

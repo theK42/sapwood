@@ -589,6 +589,25 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
 export const CHECKS_VERSION = 1;
 
 /**
+ * The rows that may hold an ID's definitions and references, from what validation holds
+ * (DESIGN §12.4 step 5: found without reading every row): the entities with the ID, the active
+ * entities referring to it, every commented-out entity (validation doesn't follow their
+ * references; they're few), and the sheets with singleton rows. Null while a full validation is
+ * due.
+ */
+export function idCandidates(project: Project, id: string): { defining: Location[]; referring: Location[]; singletonSheets: SheetId[] } | null {
+  if (fullValidationDue(project)) return null;
+  const h = current(project);
+  const lower = id.toLowerCase();
+  const defining = idList(h, lower).map((r) => r.at);
+  const users = h.refsTo.get(lower);
+  const referring = users === undefined ? [] : users instanceof Set ? [...users].map((r) => r.at) : [users.at];
+  for (const recs of h.recs.values()) for (const r of recs.values()) if (!r.active) referring.push(r.at);
+  const singletonSheets = [...h.singletonRows].filter(([, rows]) => rows.size > 0).map(([s]) => s);
+  return { defining, referring, singletonSheets };
+}
+
+/**
  * Entities of each type, commented-out ones too, as validation holds them (DESIGN §12.4 step
  * 5: the outline after every edit, so not by reading every row); null while a full validation
  * is due. A sheet's count is kept until what validation holds of it changes.
