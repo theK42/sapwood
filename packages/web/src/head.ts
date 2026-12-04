@@ -3,7 +3,7 @@
 
 import { docFromJson, Project, type SheetId } from "@thek42/sapwood-core";
 import type { Api } from "./api.ts";
-import { LocalView, type Outline, type SheetRows } from "./view.ts";
+import { LocalView, type Outline, type Reads, type SheetRows } from "./view.ts";
 
 /**
  * What the features read from (DESIGN §12.4 step 5): a task's session or a head, held here
@@ -14,6 +14,8 @@ export interface Source {
   readonly project: Project | null;
   readonly outline: Outline;
   sheetRows(sheet: SheetId): SheetRows;
+  /** Everything else the features read. */
+  readonly reads: Reads;
   subscribe(fn: () => void): () => void;
 }
 
@@ -43,6 +45,10 @@ export class HeadView implements LocalSource {
 
   get outline(): Outline {
     return this.view.outline;
+  }
+
+  get reads(): Reads {
+    return this.view.reads;
   }
 
   sheetRows(sheet: SheetId): SheetRows {

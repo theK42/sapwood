@@ -30,10 +30,10 @@ import { canSplit, canSpread, fieldColumns, type FieldColumns, type Layout, type
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify } from "../project/rows.ts";
-import { fullValidationDue, validate, validationSlice, type ValidationProgress } from "../project/validate.ts";
+import { fullValidationDue, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
-import { outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
+import { issueRows, type IssueRowsJson, type IssueRowsQuery, outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
 
 export type JsonValue = JsonOut;
 
@@ -453,6 +453,16 @@ export class Sapwood {
     const at = Math.max(0, Math.floor(from) || 0);
     const n = Math.max(0, Math.min(ROWS_PAGE, Math.floor(count) || 0));
     return sheetRows(this.project, sheet, at, n);
+  }
+
+  /**
+   * A page of the issues as the issues panel lists them (`issueRows`): in the pack tree's
+   * order, where each is as the grid counts, `sheet` by its ID. While a full validation is
+   * due, how far it has got instead.
+   */
+  issueRows(q: IssueRowsQuery = {}): IssueRowsJson | { validating: ValidationProgress } {
+    if (q.sheet !== undefined && !this.project.wb.sheets.has(q.sheet)) throw new ApiError("not-found", `No sheet ${q.sheet}`);
+    return issueRows(this.project, { ...q, limit: Math.min(q.limit ?? ISSUES_PAGE, MAX_ISSUES_PAGE) }) ?? { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
   }
 
   /** Every issue, described: to tell what a change added (newIssues). */

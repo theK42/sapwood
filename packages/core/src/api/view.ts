@@ -10,7 +10,7 @@ import { entityCounts, fullValidationDue, validate, validationProgress, type Val
 import { display, isErr } from "../formula/values.ts";
 import { showDate, showDuration } from "../formula/time.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
-import { docToJson, type DocJson, type Format } from "../ops/doc.ts";
+import { docToJson, rootPack, type DocJson, type Format } from "../ops/doc.ts";
 
 /** One cell as the grid shows it. Absent flags are false. */
 export interface CellJson {
@@ -249,4 +249,118 @@ function issuesByRow(v: Validation, sheet: SheetId): Map<RowId, Issue[]> {
     indexes.set(v, bySheet);
   }
   return bySheet.get(sheet) ?? new Map();
+}
+
+// ------------------------------------------------------------ the issues panel
+
+/** An issue as the issues panel lists it: where it is as the grid counts, and the entity its row makes. */
+export interface IssueRowJson {
+  level: Issue["level"];
+  code: string;
+  message: string;
+  /** The sheet, or null for an issue on no sheet. */
+  sheet: SheetId | null;
+  /** 0-based, as the grid counts; col is null for an issue about the whole row. */
+  row: number | null;
+  col: number | null;
+  /** "Weapon blaster", when the row is an entity's. */
+  entity: string | null;
+}
+
+/** Which issues, and which page of them: from `offset` (0), at most `limit` (ISSUES_PAGE). */
+export interface IssueRowsQuery {
+  offset?: number;
+  limit?: number;
+  level?: Issue["level"];
+  sheet?: SheetId;
+}
+
+export interface IssueRowsJson {
+  /** Validation's counts, over every issue. */
+  errors: number;
+  warnings: number;
+  /** How many the query matches. */
+  total: number;
+  offset: number;
+  items: IssueRowJson[];
+}
+
+/**
+ * A page of the issues, in the pack tree's order of sheets (issues on no sheet first), then
+ * down each sheet, as the issues panel lists them (DESIGN §9.2, §12.4 step 5). Null while a
+ * full validation is due. The order is worked out once for each validation.
+ */
+export function issueRows(project: Project, q: IssueRowsQuery = {}): IssueRowsJson | null {
+  const v = currentValidation(project);
+  if (!v) return null;
+  let sorted = ordered.get(v);
+  if (!sorted) ordered.set(v, (sorted = orderIssues(project, v)));
+  const offset = Math.max(0, Math.floor(q.offset ?? 0));
+  const limit = Math.max(0, Math.floor(q.limit ?? 500));
+  const items: IssueRowJson[] = [];
+  let total = 0;
+  for (const x of sorted) {
+    if (q.level && x.issue.level !== q.level) continue;
+    if (q.sheet !== undefined && x.sheet !== q.sheet) continue;
+    if (total >= offset && items.length < limit) items.push(issueRow(project, x));
+    total++;
+  }
+  return { errors: v.errors, warnings: v.warnings, total, offset, items };
+}
+
+interface Placed {
+  issue: Issue;
+  sheet: SheetId | null;
+  row: number | null;
+  col: number | null;
+}
+const ordered = new WeakMap<Validation, Placed[]>();
+
+/** Sheets in the pack tree's order: a pack's sheets, then its packs', from the root. */
+export function sheetOrder(doc: Project["doc"]): Map<SheetId, number> {
+  const sheets = new Map<string, SheetId[]>();
+  for (const s of doc.sheets.values()) (sheets.get(s.pack) ?? sheets.set(s.pack, []).get(s.pack)!).push(s.id);
+  const packs = new Map<string, string[]>();
+  for (const p of doc.packs.values()) if (p.parent !== null) (packs.get(p.parent) ?? packs.set(p.parent, []).get(p.parent)!).push(p.id);
+  const out = new Map<SheetId, number>();
+  const walk = (id: string) => {
+    for (const s of sheets.get(id) ?? []) out.set(s, out.size);
+    for (const p of packs.get(id) ?? []) walk(p);
+  };
+  walk(rootPack(doc));
+  return out;
+}
+
+function orderIssues(project: Project, v: Validation): Placed[] {
+  const order = sheetOrder(project.doc);
+  const placed: Placed[] = v.issues.map((issue) => {
+    const a = issue.at;
+    if (!a || !project.doc.sheets.has(a.sheet)) return { issue, sheet: null, row: null, col: null };
+    const s = project.wb.sheet(a.sheet);
+    const r = s.rows.posOf(a.row);
+    const c = a.col === undefined ? null : s.cols.posOf(a.col);
+    return { issue, sheet: a.sheet, row: r === null ? null : r - 1, col: c === null ? null : c - 1 };
+  });
+  const rank = (x: Placed) => (x.sheet === null ? -1 : (order.get(x.sheet) ?? order.size));
+  return placed
+    .map((x, i) => ({ x, i }))
+    .sort((a, b) => rank(a.x) - rank(b.x) || (a.x.row ?? -1) - (b.x.row ?? -1) || (a.x.col ?? -1) - (b.x.col ?? -1) || a.i - b.i)
+    .map(({ x }) => x);
+}
+
+function issueRow(project: Project, x: Placed): IssueRowJson {
+  const { level, code, message } = x.issue;
+  let entity: string | null = null;
+  const a = x.issue.at;
+  if (x.sheet !== null && x.row !== null && a) {
+    const s = project.wb.sheet(x.sheet);
+    if (s.kind === "data" && s.cols.length > 0) {
+      const k = classify(project.schema, project.inputAt(x.sheet, a.row, s.cols.idAt(1)));
+      if (k.kind === "entity") {
+        const id = s.cols.length > 1 ? project.inputAt(x.sheet, a.row, s.cols.idAt(2)) : "";
+        entity = id ? `${k.type} ${id}` : k.type;
+      }
+    }
+  }
+  return { level, code, message, sheet: x.sheet, row: x.row, col: x.col, entity };
 }

@@ -633,6 +633,13 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (r.validating) background.want(s);
     return c.json(r);
   });
+  /** The issues as the web app's panel lists them: `?offset=&limit=&level=&sheet=<id>`. */
+  app.get(`${prefix}/issue-rows`, (c) => {
+    const s = place(c).s;
+    const r = s.issueRows(issuesQuery(c.req.query()));
+    if ("validating" in r) background.want(s);
+    return c.json(r);
+  });
   app.get(`${prefix}/entities/:id`, (c) => c.json(place(c).s.get(c.req.param("id")!)));
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
   /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`. */

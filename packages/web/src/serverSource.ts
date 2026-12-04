@@ -13,9 +13,9 @@
 import { docFromJson, Project, type OutlineJson, type Patch, type RowJson, type SheetId } from "@thek42/sapwood-core";
 import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
-import { ROWS_CHUNK, type Outline, type SheetRows } from "./view.ts";
+import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
-type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo">;
+type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows">;
 type OutlineFrom = OutlineJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
@@ -55,10 +55,14 @@ export class ServerSource implements Source {
 
   readonly api: ApiFor;
   readonly at: Place;
+  readonly reads: Reads;
 
   private constructor(api: ApiFor, at: Place, json: OutlineFrom) {
     this.api = api;
     this.at = at;
+    this.reads = {
+      issues: (q) => api.issueRows(at, q),
+    };
     this.outline = serverOutline(json);
     this.rev = json.task?.rev ?? null;
     this.taskInfo = json.task ?? null;

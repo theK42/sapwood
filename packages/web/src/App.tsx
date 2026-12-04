@@ -688,9 +688,9 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           <Home suggestMoves={(pack) => setSide({ kind: "suggest", pack })} source={source} atHead={remote ? "branch" in remote.at : source === head} commits={commits} others={others} canSheets={editHere} canPacks={editHere && (me.role === "developer" || me.role === "admin")} apply={apply} open={(id) => go(branch, { kind: "sheet", id })} href={(id) => routePath(branch, { kind: "sheet", id })} showIssues={() => setSide({ kind: "issues" })} openType={(t) => go(branch, { kind: "type", name: t })} typeHref={(t) => routePath(branch, { kind: "type", name: t })} go={(r) => go(branch, r)} routeHref={(r) => routePath(branch, r)} />
         </main>
       )}
-      {side?.kind === "issues" && local && (
+      {side?.kind === "issues" && source && (
         <IssuePanel
-          source={local}
+          source={source}
           sheet={sheet}
           close={() => setSide(null)}
           jump={(x) => {

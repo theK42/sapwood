@@ -3,7 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import { outlineCounts, sheetRows, validate, validationCounts, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { outlineCounts, Sapwood, sheetRows, validate, validationCounts, type IssueRowsJson, type IssueRowsQuery, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server (to be measured). */
 export const LOCAL_MAX_ROWS = 200_000;
@@ -31,6 +31,35 @@ export interface SheetRows {
   row(i: number): RowJson | null;
   /** The rows here now, by position. */
   loaded(): Iterable<[number, RowJson]>;
+}
+
+/** While a full validation is under way: how far it has got. */
+export type Validating = { validating: ValidationProgress };
+
+/**
+ * What the features ask a source for, beyond the outline and rows (DESIGN §12.4 step 5): a
+ * local source answers from the project it holds, a server source asks the server, which
+ * answers with the same core code.
+ */
+export interface Reads {
+  /** A page of the issues, as the issues panel lists them. */
+  issues(q: IssueRowsQuery): Promise<IssueRowsJson | Validating>;
+}
+
+/** Reads answered from a project held here (validated in full at once: it's small). */
+export class LocalReads implements Reads {
+  private readonly project: () => Project;
+  constructor(project: () => Project) {
+    this.project = project;
+  }
+  private api(): Sapwood {
+    const p = this.project();
+    validate(p);
+    return new Sapwood(p);
+  }
+  issues(q: IssueRowsQuery): Promise<IssueRowsJson | Validating> {
+    return Promise.resolve(this.api().issueRows(q));
+  }
 }
 
 /** The outline of a project held here. */
@@ -84,8 +113,10 @@ export class LocalView {
   private o: Outline | null = null;
   private sheets = new Map<SheetId, LocalRows>();
   private readonly project: () => Project;
+  readonly reads: Reads;
   constructor(project: () => Project) {
     this.project = project;
+    this.reads = new LocalReads(project);
   }
 
   private fresh(): Project {

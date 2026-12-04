@@ -8,7 +8,7 @@ import { ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
 import { ServerSource, STALE } from "./serverSource.ts";
-import { LocalView, ROWS_CHUNK } from "./view.ts";
+import { LocalReads, LocalView, ROWS_CHUNK } from "./view.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
@@ -30,6 +30,7 @@ function server(p: Project) {
     },
     undo: async () => (s.undo(), rev++, { done: true, ops: [], task: task() }),
     redo: async () => (s.redo(), rev++, { done: true, ops: [], task: task() }),
+    issueRows: async (_at: Place, q: Parameters<Sapwood["issueRows"]>[0]) => s.issueRows(q),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
@@ -222,5 +223,26 @@ describe("edits, from either source", () => {
   it("can't be sent from a head: a task is started first", async () => {
     const src = await ServerSource.open(server(krbsg()).api, { branch: "main" });
     await expect(src.write(typing("Weapons"))).rejects.toThrow(/Not in a task/);
+  });
+});
+
+describe("the issues panel's pages, from either source", () => {
+  it("are the same, filtered and paged alike", async () => {
+    const p = krbsg();
+    const w = p.sheetId("Weapons");
+    new SheetGrid(p, w).edit([1, 2, 3].flatMap((row) => [{ row, col: 0, input: "Weapon" }, { row, col: 1, input: `W${row}` }, { row, col: 2, input: `["Nope${row}"]` }]));
+    const here = new LocalReads(() => p);
+    const src = await ServerSource.open(server(p).api, { branch: "main" });
+    for (const q of [{}, { level: "error" as const }, { level: "warning" as const }, { sheet: w }, { offset: 1, limit: 2 }]) {
+      const a = await here.issues(q);
+      expect(await src.reads.issues(q)).toEqual(a);
+      if ("validating" in a) throw new Error("validating");
+      if (q !== undefined && !("level" in q)) expect(a.items.length, JSON.stringify([q, a])).toBeGreaterThan(0);
+    }
+    const all = await here.issues({});
+    const page = await here.issues({ offset: 1, limit: 2 });
+    if ("validating" in all || "validating" in page) throw new Error("validating");
+    expect(page.items).toEqual(all.items.slice(1, 3));
+    expect(page.total).toBe(all.total);
   });
 });

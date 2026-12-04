@@ -115,6 +115,18 @@ describe("a server with a full validation under way", () => {
     expect((await get("/api/branches/main/sheets/nope/rows")).status).toBe(404);
   });
 
+  it("has the issues panel's pages say how far it has got, then list the issues where the grid has them", async () => {
+    const { repo, get } = setup();
+    const first = await get("/api/branches/main/issue-rows?limit=5");
+    expect(first.json).toMatchObject({ validating: expect.any(Object) });
+    await repo.background.idle();
+    const r = await get("/api/branches/main/issue-rows?limit=5&level=error");
+    expect(r.json).toMatchObject({ errors: 1, total: 1, offset: 0 });
+    expect(r.json.items).toEqual([expect.objectContaining({ level: "error", row: 5999, col: 3, entity: expect.any(String) })]);
+    expect((await get("/api/branches/main/issue-rows?sheet=nope")).status).toBe(404);
+    expect((await get("/api/branches/main/issue-rows?limit=x")).status).toBe(400);
+  });
+
   it("waits for it when asked", async () => {
     const { get } = setup();
     expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);

@@ -12,7 +12,7 @@
 import { docFromJson, OpError, Project, type Op, type Patch, type SheetId } from "@thek42/sapwood-core";
 import { ApiError, type Api, type TaskInfo } from "./api.ts";
 import type { LocalSource } from "./head.ts";
-import { LocalView, type Outline, type SheetRows } from "./view.ts";
+import { LocalView, type Outline, type Reads, type SheetRows } from "./view.ts";
 
 /** What an edit gives back: the ops it applied (every Project edit returns these). */
 export interface Edited {
@@ -57,6 +57,10 @@ export class TaskSession implements LocalSource {
 
   get outline(): Outline {
     return this.view.outline;
+  }
+
+  get reads(): Reads {
+    return this.view.reads;
   }
 
   sheetRows(sheet: SheetId): SheetRows {
