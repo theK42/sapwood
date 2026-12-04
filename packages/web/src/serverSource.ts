@@ -15,7 +15,7 @@ import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
-type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt">;
+type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells">;
 type OutlineFrom = OutlineJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
@@ -64,6 +64,8 @@ export class ServerSource implements Source {
       issues: (q) => api.issueRows(at, q),
       refs: (id) => api.refs(at, id),
       idsAt: (sheet, row, col) => api.idsAt(at, sheet, row, col),
+      search: (q) => api.search(at, q),
+      searchCells: (q) => api.searchCells(at, q),
     };
     this.outline = serverOutline(json);
     this.rev = json.task?.rev ?? null;

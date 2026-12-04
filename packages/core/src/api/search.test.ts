@@ -1,9 +1,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject, Sapwood } from "@thek42/sapwood-core";
-import { cellIndex, rank, score, search, searchCells } from "./search.ts";
+import { loadProject } from "../project/load.ts";
+import type { Project } from "../project/project.ts";
+import { validate } from "../project/validate.ts";
+import { Sapwood } from "./sapwood.ts";
+import { cellIndex, cellSearch, rank, score, searchCellIndex, searchCells, searchNames } from "./search.ts";
 
-const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
+const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
+/** As the web app asks: validated first (the entities come from validation). */
+const search = (p: Project, q: string, limits?: { types: number; sheets: number; entities: number }) => (validate(p), searchNames(p, q, limits)!);
+
 const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
 const names = (hits: ReturnType<typeof search>["hits"]) => hits.map((h) => `${h.kind} ${h.kind === "entity" ? h.id : h.name}`);
 
@@ -49,31 +55,43 @@ describe("search", () => {
 
   it("inside cells: part of a string, a token's uses, formulas, and what each cell holds", () => {
     const p = krbsg();
-    const idx = cellIndex(p);
-    const lua = searchCells(p, idx, ".lua");
+    const lua = searchCells(p, ".lua");
     expect(lua.hits.map((h) => h.text).sort()).toEqual(["Flyoff.lua", "blaster.lua", "blaster_bolt.lua", "enemyShip.lua"]);
     expect(lua.hits[0]).toMatchObject({ kind: "cell", text: "enemyShip.lua", entity: { id: "basic_enemy", type: "Enemy", field: "script" } });
     // Sheets in the pack tree's order: the root's first.
     const level1 = new Sapwood(p);
     level1.apply([{ op: "createPack", name: "level1" }, { op: "createSheet", name: "Extra", pack: "level1" }, { op: "create", type: "Enemy", sheet: "Extra", pack: "level1", fields: { $id: "e_late", sprite: "spr_ship", script: "late.lua", collider: "house" } }]);
-    const tree = searchCells(p, cellIndex(p), ".lua").hits.map((h) => h.address);
+    const tree = searchCells(p, ".lua").hits.map((h) => h.address);
     expect(tree.at(-1)).toBe("level1 / Extra!D1");
     // A token: the cells that are exactly it first (its uses, and its own ID), then those that contain it.
-    const tex = searchCells(p, idx, "Textured");
+    const tex = searchCells(p, "Textured");
     expect(tex.hits[0]!.text).toBe("Textured");
     expect(tex.hits.every((h) => /textured/i.test(h.text))).toBe(true);
     expect(tex.hits.some((h) => h.entity?.field === "shader")).toBe(true);
     expect(tex.hits.some((h) => h.entity?.field === "$id" && h.entity.type === "Shader")).toBe(true);
     // Every word must be there; the limit cuts the list and counts the rest.
-    expect(searchCells(p, idx, "blaster lua").hits.map((h) => h.text)).toEqual(["blaster.lua", "blaster_bolt.lua"]);
-    const few = searchCells(p, idx, "spr_", 2);
+    expect(searchCells(p, "blaster lua").hits.map((h) => h.text)).toEqual(["blaster.lua", "blaster_bolt.lua"]);
+    const few = searchCells(p, "spr_", 2);
     expect([few.hits.length, few.more > 0]).toEqual([2, true]);
   });
 
   it("finds a formula by its text, and its value by what it shows", () => {
     const p = loadProject("types:\n  T: { fields: { n: float } }\n", { sheets: [{ name: "S", rows: [["T", "a", 4], ["T", "b", "=C1*2.5"]] }] }).project;
+    expect(searchCells(p, "C1*2").hits).toMatchObject([{ text: "10", formula: "=C1*2.5", entity: { id: "b", field: "n" } }]);
+    expect(searchCells(p, "10").hits.map((h) => h.address)).toEqual(["S!C2"]);
+  });
+
+  it("finds the same cells from an index as by reading them, a slice at a time", () => {
+    const p = krbsg();
     const idx = cellIndex(p);
-    expect(searchCells(p, idx, "C1*2").hits).toMatchObject([{ text: "10", formula: "=C1*2.5", entity: { id: "b", field: "n" } }]);
-    expect(searchCells(p, idx, "10").hits.map((h) => h.address)).toEqual(["S!C2"]);
+    for (const q of ["s", ".lua", "Textured", "spr_ 1", "=", "nothing"]) {
+      const scan = cellSearch(p, q, 7);
+      let pauses = 0;
+      let r = scan.next();
+      while (!r.done) (pauses++, (r = scan.next()));
+      expect(searchCellIndex(p, idx, q, 7)).toEqual(r.value);
+      expect(searchCells(p, q, 7)).toEqual(r.value);
+      expect(pauses).toBeGreaterThanOrEqual(0);
+    }
   });
 });

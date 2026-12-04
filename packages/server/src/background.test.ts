@@ -143,6 +143,30 @@ describe("a server with a full validation under way", () => {
     expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=x&col=0`)).status).toBe(400);
   });
 
+  it("has search say how far validation has got, then find entities by ID; cells it finds at once", async () => {
+    const { repo, get } = setup();
+    expect((await get("/api/branches/main/search?q=i5")).json).toMatchObject({ validating: expect.any(Object) });
+    const cells = await get("/api/branches/main/search-cells?q=i29999&limit=5");
+    expect(cells.json).toEqual({ hits: [expect.objectContaining({ address: "Items5!D5999", entity: { id: "i29998", type: "Item", field: "next" } }), expect.objectContaining({ address: "Items5!B6000", text: "i29999", entity: { id: "i29999", type: "Item", field: "$id" } })], more: 0 });
+    await repo.background.idle();
+    const r = await get("/api/branches/main/search?q=i29999&entities=3");
+    expect(r.json).toEqual({ hits: [expect.objectContaining({ kind: "entity", id: "i29999", type: "Item", where: "Items5", rowPos: 5999 })], moreEntities: 0 });
+    expect((await get("/api/branches/main/search?q=i1&entities=3")).json).toMatchObject({ moreEntities: expect.any(Number) });
+    expect((await get("/api/branches/main/search?q=items&types=0")).json).toMatchObject({ hits: [{ kind: "sheet", name: "Items1", rows: 6000 }, {}, {}, {}, {}] });
+    expect((await get("/api/branches/main/search?q=i&entities=x")).status).toBe(400);
+    expect((await get("/api/branches/main/search-cells?q=i&limit=-1")).status).toBe(400);
+  });
+
+  it("answers other requests while it searches inside every cell", async () => {
+    const { get } = setup();
+    const order: string[] = [];
+    const cells = get("/api/branches/main/search-cells?q=i").then((r) => (order.push("cells"), r));
+    const outline = get("/api/branches/main/outline").then((r) => (order.push("outline"), r));
+    expect((await cells).json).toMatchObject({ hits: { length: 50 }, more: 5 * 6000 * 3 - 50 }); // each row's type, ID and next
+    expect((await outline).status).toBe(200);
+    expect(order).toEqual(["outline", "cells"]);
+  });
+
   it("waits for it when asked", async () => {
     const { get } = setup();
     expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);

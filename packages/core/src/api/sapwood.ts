@@ -33,6 +33,7 @@ import { classify } from "../project/rows.ts";
 import { fullValidationDue, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
+import { cellSearch, searchCells, searchNames, SEARCH_LIMITS, type CellSearchJson, type SearchJson, type SearchLimits } from "./search.ts";
 import { idsAt, refItems, type IdsAtJson, type RefItemJson, issueRows, type IssueRowsJson, type IssueRowsQuery, outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
 
 export type JsonValue = JsonOut;
@@ -478,6 +479,24 @@ export class Sapwood {
   idsAt(sheet: SheetId, row: number, col: number): IdsAtJson {
     if (!this.project.wb.sheets.has(sheet)) throw new ApiError("not-found", `No sheet ${sheet}`);
     return idsAt(this.project, sheet, row, col);
+  }
+
+  /**
+   * Types, sheets and entities by name, best first (`searchNames`). While a full validation is
+   * due, how far it has got instead: the entities come from it.
+   */
+  search(query: string, limits: Partial<SearchLimits> = {}): SearchJson | { validating: ValidationProgress } {
+    return searchNames(this.project, query, { ...SEARCH_LIMITS, ...limits }) ?? { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
+  }
+
+  /** The cells whose text or formula holds every word of `query` (`searchCells`). */
+  searchCells(query: string, limit?: number): CellSearchJson {
+    return searchCells(this.project, query, limit);
+  }
+
+  /** `searchCells` a slice at a time: it yields where it can pause (`cellSearch`). */
+  cellSearch(query: string, limit?: number): Generator<void, CellSearchJson> {
+    return cellSearch(this.project, query, limit);
   }
 
   /** Every issue, described: to tell what a change added (newIssues). */

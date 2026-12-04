@@ -421,8 +421,8 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     }
     if (h.kind === "sheet") return go(branch, { kind: "sheet", id: h.id });
     if (h.kind === "type") return go(branch, other ? { kind: "type", name: h.name } : { kind: "entities", type: h.name, id: null });
-    const pos = local?.project.wb.sheet(h.at.sheet).rows.posOf(h.at.row);
-    if (other && pos) return goTo(h.at.sheet, pos - 1, null);
+    // Read through the server, an entity is shown on its row (the entity page comes later).
+    if (other || remote) return goTo(h.at.sheet, h.rowPos, null);
     go(branch, { kind: "entities", type: h.type, id: h.id });
   };
   const openPanel = (at: PanelCell) => setSide({ kind: "value", at });
@@ -526,7 +526,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
             );
           })}
         </nav>
-        {local && <SearchBox source={local} open={openHit} />}
+        {source && <SearchBox source={source} open={openHit} />}
         <span className="spacer" />
         <a
           className={route.kind === "account" ? "me on" : "me"}
@@ -562,7 +562,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
       />
       {remote && (
         <p className="large-note small muted" role="note">
-          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. An edit shows once the server has it. Search, forms, the side panels and the other views come later.
+          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. An edit shows once the server has it. Forms, the side panels and the other views come later.
         </p>
       )}
       {notice && (

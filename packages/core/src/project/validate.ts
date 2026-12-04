@@ -608,6 +608,19 @@ export function idCandidates(project: Project, id: string): { defining: Location
 }
 
 /**
+ * Every entity, commented-out ones too, as validation holds them: where it is, its type, ID
+ * and pack (DESIGN §12.4 step 5: search by ID without reading every row). Null while a full
+ * validation is due.
+ */
+export function heldEntities(project: Project): Iterable<{ at: Location; type: string; id: string | null; active: boolean; pack: PackId }> | null {
+  if (fullValidationDue(project)) return null;
+  const h = current(project);
+  return (function* () {
+    for (const recs of h.recs.values()) yield* recs.values();
+  })();
+}
+
+/**
  * Entities of each type, commented-out ones too, as validation holds them (DESIGN §12.4 step
  * 5: the outline after every edit, so not by reading every row); null while a full validation
  * is due. A sheet's count is kept until what validation holds of it changes.

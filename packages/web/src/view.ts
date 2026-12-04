@@ -3,7 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import { outlineCounts, Sapwood, sheetRows, validate, validationCounts, type IdsAtJson, type IssueRowsJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type IdsAtJson, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server (to be measured). */
 export const LOCAL_MAX_ROWS = 200_000;
@@ -48,6 +48,10 @@ export interface Reads {
   refs(id: string): Promise<RefItemJson[] | Validating>;
   /** What a cell, by position, defines and names: for go to definition and find references. */
   idsAt(sheet: SheetId, row: number, col: number): Promise<IdsAtJson>;
+  /** Types, sheets and entities by name, best first, as the top bar's search lists them. */
+  search(query: string): Promise<SearchJson | Validating>;
+  /** The cells whose text or formula holds what's typed. */
+  searchCells(query: string): Promise<CellSearchJson>;
 }
 
 /** Reads answered from a project held here (validated in full at once: it's small). */
@@ -69,6 +73,16 @@ export class LocalReads implements Reads {
   }
   idsAt(sheet: SheetId, row: number, col: number): Promise<IdsAtJson> {
     return Promise.resolve(new Sapwood(this.project()).idsAt(sheet, row, col));
+  }
+  search(query: string): Promise<SearchJson | Validating> {
+    return Promise.resolve(this.api().search(query));
+  }
+  /** Every cell's text, gathered once per version of the project, so typing only filters it. */
+  private cells: { of: Project; at: number; index: CellIndex } | null = null;
+  searchCells(query: string): Promise<CellSearchJson> {
+    const p = this.project();
+    if (this.cells?.of !== p || this.cells.at !== p.changes) this.cells = { of: p, at: p.changes, index: cellIndex(p) };
+    return Promise.resolve(searchCellIndex(p, this.cells.index, query));
   }
 }
 

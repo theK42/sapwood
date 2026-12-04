@@ -7,6 +7,7 @@ export * from "./api/move.ts";
 export * from "./api/suggest.ts";
 export * from "./api/wizard.ts";
 export * from "./api/view.ts";
+export * from "./api/search.ts";
 export * from "./api/sheetedit.ts";
 
 export * from "./schema/model.ts";

@@ -4,15 +4,18 @@
 // using it), each named by the entity and field it holds where it holds one. ↑↓ choose;
 // Enter opens (an entity or a type on the entity page, a sheet as itself, a cell on its
 // sheet); Shift+Enter or Shift-click the other way (an entity's row on its sheet, a type's
-// grid, a cell's entity in its form). Ctrl+K (⌘K) or / from anywhere goes to the box.
+// grid, a cell's entity in its form). Ctrl+K (⌘K) or / from anywhere goes to the box. It
+// reads through the source (DESIGN §12.4 step 5): core searches, here or on the server.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { LocalSource } from "./head.ts";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { CellSearchJson, SearchJson } from "@thek42/sapwood-core";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
-import { cellIndex, search, searchCells, type CellHit, type CellIndex, type Hit } from "./search.ts";
+import type { CellHit, Hit } from "./search.ts";
+import type { Validating } from "./view.ts";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   /** Open a hit; `other`: the other way (an entity on its sheet, a type as a grid, a cell's entity in its form). */
   open(hit: Hit | CellHit, other: boolean): void;
 }
@@ -49,7 +52,7 @@ function snippet(text: string, query: string): ReactNode {
 
 export function SearchBox(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
+  const reads = p.source.reads;
   const [q, setQ] = useState("");
   const [shown, setShown] = useState("");
   const [at, setAt] = useState(0);
@@ -63,18 +66,32 @@ export function SearchBox(p: Props) {
   }, [q, full]);
   const showList = openList && q.trim() !== "";
 
-  // Every cell's text, gathered once per version of the project, just after the list shows
-  // "Reading every cell…" (it takes a moment on a big project).
-  const [index, setIndex] = useState<{ of: unknown; tick: number; index: CellIndex } | null>(null);
-  const fresh = index !== null && index.of === project && index.tick === tick;
+  // What was found, and for what: kept until the next answer comes, so the list doesn't flicker.
+  const [names, setNames] = useState<{ q: string; r: SearchJson | Validating } | null>(null);
+  const [inCells, setInCells] = useState<{ q: string; r: CellSearchJson } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
-    if (!full || !showList || fresh) return;
-    const t = setTimeout(() => setIndex({ of: project, tick, index: cellIndex(project) }), 30);
-    return () => clearTimeout(t);
-  }, [full, showList, fresh, project, tick]);
+    if (!shown.trim()) return setNames(null);
+    let gone = false;
+    reads.search(shown).then(
+      (r) => !gone && (setNames({ q: shown, r }), setFailed(null)),
+      (e: unknown) => !gone && setFailed((e as Error).message),
+    );
+    return () => void (gone = true);
+  }, [reads, shown, tick]);
+  useEffect(() => {
+    if (!full || !shown.trim()) return setInCells(null);
+    let gone = false;
+    reads.searchCells(shown).then(
+      (r) => !gone && (setInCells({ q: shown, r }), setFailed(null)),
+      (e: unknown) => !gone && setFailed((e as Error).message),
+    );
+    return () => void (gone = true);
+  }, [reads, shown, full, tick]);
 
-  const found = useMemo(() => search(project, shown), [project, tick, shown]);
-  const cells = useMemo(() => (full && fresh && shown.trim() ? searchCells(project, index.index, shown) : { hits: [], more: 0 }), [full, fresh, index, project, shown]);
+  const validating = names && "validating" in names.r ? names.r.validating : null;
+  const found: SearchJson = names && !("validating" in names.r) ? names.r : { hits: [], moreEntities: 0 };
+  const cells: CellSearchJson = full && inCells ? inCells.r : { hits: [], more: 0 };
   const hits: (Hit | CellHit)[] = [...found.hits, ...cells.hits];
   useEffect(() => setAt(0), [shown, full]);
   useEffect(() => {
@@ -106,8 +123,9 @@ export function SearchBox(p: Props) {
     }
     box.current?.focus();
   };
-  const reading = full && !fresh;
-  const behind = shown !== q;
+  /** The names listed are for what's typed now; the cells, for what was searched. */
+  const behind = names?.q !== q;
+  const searchingCells = full && inCells?.q !== shown;
 
   const row = (h: Hit | CellHit, i: number) => {
     const key = h.kind === "cell" ? `cell|${h.sheet}|${h.row}|${h.col}` : `${h.kind}|${h.kind === "entity" ? `${h.at.sheet}|${h.at.row}` : h.kind === "sheet" ? h.id : h.name}`;
@@ -183,12 +201,17 @@ export function SearchBox(p: Props) {
             e.preventDefault();
             if (hits.length) setAt((i) => (e.key === "ArrowDown" ? Math.min(hits.length - 1, i + 1) : Math.max(0, i - 1)));
           } else if (e.key === "Enter") {
-            // What's listed may be a moment behind the box: names are searched now; cells wait.
-            const h = behind ? search(project, q).hits[0] : hits[at];
-            if (h) {
-              e.preventDefault();
-              go(h, e.shiftKey);
-            }
+            // What's listed may be a moment behind the box: the names are searched now; cells wait.
+            e.preventDefault();
+            const other = e.shiftKey;
+            if (!behind) {
+              const h = hits[at];
+              if (h) go(h, other);
+            } else if (q.trim())
+              reads.search(q).then(
+                (r) => "hits" in r && r.hits[0] && go(r.hits[0], other),
+                () => {},
+              );
           }
         }}
       />
@@ -204,9 +227,7 @@ export function SearchBox(p: Props) {
           {full && (
             <>
               <h3 className="search-group">In cells</h3>
-              {reading ? (
-                <p className="muted small pad">Reading every cell…</p>
-              ) : behind && cells.hits.length === 0 ? (
+              {searchingCells && cells.hits.length === 0 ? (
                 <p className="muted small pad">Searching…</p>
               ) : cells.hits.length === 0 ? (
                 <p className="muted small pad">No cell holds that.</p>
@@ -216,7 +237,9 @@ export function SearchBox(p: Props) {
               {cells.more > 0 && <p className="muted small pad">and {plural(cells.more, "more cell")}: type more to narrow it</p>}
             </>
           )}
-          {!full && found.hits.length === 0 && <p className="muted small pad">{behind ? "Searching…" : "Nothing called that. Search inside cells for text in them."}</p>}
+          {failed && <p className="error small pad">{failed}</p>}
+          {validating && <p className="muted small pad">Validating{validating.total > 0 ? ` (${Math.floor((100 * validating.done) / validating.total)}%)` : ""}…: entities are found by ID once it's done</p>}
+          {!full && !validating && found.hits.length === 0 && <p className="muted small pad">{behind ? "Searching…" : "Nothing called that. Search inside cells for text in them."}</p>}
           {hits.length > 0 && <p className="muted small search-help">Enter opens · Shift+Enter: an entity on its sheet, a type as a grid, a cell's entity in its form</p>}
         </div>
       )}

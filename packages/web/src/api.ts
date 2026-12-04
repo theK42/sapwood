@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { Conflict, DocJson, EntityJson, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, Conflict, DocJson, EntityJson, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -237,6 +237,8 @@ export class Api {
     return this.call<IssueRowsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/issue-rows?${p}`);
   };
   refs = (at: Place, id: string) => this.call<RefItemJson[] | { validating: ValidationProgress }>("GET", `${placePath(at)}/refs/${seg(id)}`);
+  search = (at: Place, q: string) => this.call<SearchJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/search?q=${encodeURIComponent(q)}`);
+  searchCells = (at: Place, q: string) => this.call<CellSearchJson>("GET", `${placePath(at)}/search-cells?q=${encodeURIComponent(q)}`);
   idsAt = (at: Place, sheet: string, row: number, col: number) => this.call<IdsAtJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/ids-at?row=${row}&col=${col}`);
   rows = (at: Place, sheet: string, from: number, count: number) => this.call<RowsJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows?from=${from}&count=${count}`);
 

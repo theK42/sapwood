@@ -641,6 +641,14 @@ export class Engine {
     return c.formula ? render(c.formula, { wb: this.wb, sheet }) : null;
   }
 
+  /** A cell's formula text, by its row and column IDs (as `formula`): for reading many without locating each. */
+  formulaById(sheet: SheetId, row: RowId, col: ColId): string | null {
+    const c = this.cells.get(keyOf(sheet, row, col));
+    if (!c) return null;
+    if (c.invalidText !== null) return c.invalidText;
+    return c.formula ? render(c.formula, { wb: this.wb, sheet }) : null;
+  }
+
   /** Copy a cell's formula, shifting relative references (copy-paste / fill). */
   copy(sheet: SheetId, fromA1: string, toSheet: SheetId, toA1: string): void {
     const text = this.formula(sheet, fromA1);

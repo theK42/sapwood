@@ -122,19 +122,28 @@ export function SheetView(p: SheetProps) {
     if (before) flash(errs.filter((c) => !before.keys.has(c.key) && before.rows.has(c.key.slice(0, c.key.indexOf("|")))).map((c) => ({ ...c, color: ISSUE.error })));
   }, [g]);
 
-  // Going to a cell, from the issues panel.
+  // Going to a cell, from the issues panel, search or references: once the grid is there to
+  // go to (read through the server, a sheet just opened has no rows yet), and once only.
+  const jumped = useRef<number | null>(null);
   useEffect(() => {
-    if (!p.jump || !g) return;
+    if (!p.jump || !g || jumped.current === p.jump.n) return;
+    jumped.current = p.jump.n;
     const { row, col } = p.jump;
     const c = col ?? 0;
     setSelection({ ...empty(), current: { cell: [c, row], range: { x: c, y: row, width: 1, height: 1 }, rangeStack: [] } });
-    ref.current?.scrollTo(c, row, "both", 0, 0, { vAlign: "center", hAlign: "center" });
+    // Centred once Glide has brought the new selection into view itself: scrolling before
+    // that, its own scroll is worked out from where the grid was, and carries it past the cell.
     // On a sheet that just opened, Glide takes focus only once it has drawn.
     ref.current?.focus();
-    requestAnimationFrame(() => requestAnimationFrame(() => ref.current?.focus()));
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        ref.current?.scrollTo(c, row, "both", 0, 0, { vAlign: "center", hAlign: "center" });
+        ref.current?.focus();
+      }),
+    );
     const level = g.cell(row, c).issue?.level;
     flash([{ row, col: c, color: level ? ISSUE[level] : theme.glide.accentColor! }]);
-  }, [p.jump?.n]);
+  }, [p.jump?.n, g !== null]);
 
   const cur = selection.current?.cell;
   /** A cell by its stable IDs, for the panel; null past the sheet's end. */

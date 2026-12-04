@@ -15,7 +15,7 @@ import { Hono, type Context } from "hono";
 import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  ApiError, checkOps, docToJson, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter,
+  ApiError, checkOps, docToJson, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter, type SearchLimits,
   type ApiErrorCode, type ExportFile, type JsonValue, type Patch, type QueryOptions,
 } from "@thek42/sapwood-core";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
@@ -613,6 +613,9 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
   return app;
 }
 
+/** How long a cell search runs before letting other requests in. */
+const SEARCH_SLICE_MS = 20;
+
 function reads(app: Hono<Env>, prefix: string, background: Background, place: (c: C) => Place): void {
   /** Run a full validation that's due in the background; the event stream says when it's done. */
   const want = (p: Place) => (background.want(p.s), p.watch?.());
@@ -660,6 +663,42 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const row = Number(c.req.query("row")), col = Number(c.req.query("col"));
     if (!Number.isInteger(row) || !Number.isInteger(col)) throw new ApiError("bad-value", "row and col must be whole numbers");
     return c.json(place(c).s.idsAt(c.req.param("sheet")!, row, col));
+  });
+  /** Types, sheets and entities by name, as the top bar's search lists them: `?q=&types=&sheets=&entities=` (how many of each). */
+  app.get(`${prefix}/search`, (c) => {
+    const p = place(c), s = p.s;
+    const limits: Partial<SearchLimits> = {};
+    for (const k of ["types", "sheets", "entities"] as const) {
+      const v = c.req.query(k);
+      if (v === undefined) continue;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 0) throw new ApiError("bad-value", `${k} must be a whole number`);
+      limits[k] = n;
+    }
+    const r = s.search(c.req.query("q") ?? "", limits);
+    if ("validating" in r) want(p);
+    return c.json(r);
+  });
+  /**
+   * The cells whose text or formula holds what's typed: `?q=&limit=`. Every cell is read, which
+   * takes seconds on the largest projects: a slice at a time, other requests answered between
+   * (a task's place entered again for each), given up if the client goes.
+   */
+  app.get(`${prefix}/search-cells`, async (c) => {
+    const limit = c.req.query("limit");
+    const n = limit === undefined ? undefined : Number(limit);
+    if (n !== undefined && (!Number.isInteger(n) || n < 0)) throw new ApiError("bad-value", "limit must be a whole number");
+    const scan = place(c).s.cellSearch(c.req.query("q") ?? "", n);
+    let from = performance.now();
+    for (;;) {
+      const r = scan.next();
+      if (r.done) return c.json(r.value);
+      if (performance.now() - from < SEARCH_SLICE_MS) continue;
+      await new Promise((go) => setImmediate(go));
+      if (c.req.raw.signal.aborted) return c.body(null, 204);
+      place(c);
+      from = performance.now();
+    }
   });
   app.get(`${prefix}/entities/:id`, (c) => c.json(place(c).s.get(c.req.param("id")!)));
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));

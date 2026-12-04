@@ -33,6 +33,8 @@ function server(p: Project) {
     issueRows: async (_at: Place, q: Parameters<Sapwood["issueRows"]>[0]) => s.issueRows(q),
     refs: async (_at: Place, id: string) => s.refs(id),
     idsAt: async (_at: Place, sheet: string, row: number, col: number) => s.idsAt(sheet, row, col),
+    search: async (_at: Place, q: string) => s.search(q),
+    searchCells: async (_at: Place, q: string) => s.searchCells(q),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
@@ -277,5 +279,25 @@ describe("references, from either source", () => {
       used += a.filter((x) => x.kind !== "definition").length;
     }
     expect(used).toBeGreaterThan(0);
+  });
+});
+
+describe("search, from either source", () => {
+  it("finds the same names and cells", async () => {
+    const p = krbsg();
+    const here = new LocalReads(() => p);
+    const src = await ServerSource.open(server(p).api, { branch: "main" });
+    let names = 0;
+    let cells = 0;
+    for (const q of ["s", "star", "sprite", "Textured", "bolt lua", ".lua", "spr_", "nothing at all"]) {
+      const a = await here.search(q);
+      expect(await src.reads.search(q)).toEqual(a);
+      if ("validating" in a) throw new Error("validating");
+      names += a.hits.length;
+      const c = await here.searchCells(q);
+      expect(await src.reads.searchCells(q)).toEqual(c);
+      cells += c.hits.length;
+    }
+    expect([names > 0, cells > 0]).toEqual([true, true]);
   });
 });
