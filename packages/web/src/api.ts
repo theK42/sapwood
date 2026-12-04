@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { CellSearchJson, Conflict, DocJson, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, Conflict, DocDiff, DocJson, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -222,6 +222,10 @@ export class Api {
   cellHistory = (b: string, sheet: string, row: string, col: string) =>
     this.call<CellChange[]>("GET", `/api/branches/${seg(b)}/history/cell?sheet=${encodeURIComponent(sheet)}&row=${encodeURIComponent(row)}&col=${encodeURIComponent(col)}`);
   commitDoc = (id: string) => this.call<{ doc: DocJson }>("GET", `/api/commits/${seg(id)}/doc`);
+  /** What a commit changed against its first parent: only the sheets it touched, at most `limit` entities and cells per sheet. */
+  commitDiff = (id: string) => this.call<DocDiff>("GET", `/api/commits/${seg(id)}/diff`);
+  /** What a task changes against the commit it's based on, as commitDiff. */
+  taskDiff = (id: number) => this.call<DocDiff>("GET", `/api/tasks/${id}/diff`);
   /** A new task, your current one, undoing the commit. */
   revert = (id: string) => this.call<TaskStatus>("POST", `/api/commits/${seg(id)}/revert`, {});
   /** A new task, your current one, taking the branch back to the commit's state. */

@@ -9,8 +9,8 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  applyOps, ApiError, cellTouches, cloneDoc, conflictId, display, docsEqual, entityTouches, numberToCol, rebase, reconcile, restoreChecks, Sapwood,
-  type CellAddress, type Change, type Conflict, type Doc, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidatingJson, type ValidationJson,
+  applyOps, ApiError, cellTouches, cloneDoc, conflictId, diffProjects, display, docsEqual, emptyDoc, entityTouches, numberToCol, Project, rebase, reconcile, restoreChecks, Sapwood, sheetsTouched,
+  type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidatingJson, type ValidationJson,
 } from "@thek42/sapwood-core";
 import { now, type Db } from "./db.ts";
 import { Background } from "./background.ts";
@@ -270,6 +270,9 @@ function idAtStart(steps: readonly HistoryStep[], id: string): string {
   for (let i = steps.length - 1; i >= 0; i--) for (const op of [...steps[i]!.ops].reverse()) if (op.kind === "renameId" && op.to === cur) cur = op.from;
   return cur;
 }
+
+/** Entities and cells a diff gives per sheet; past that it says how many more. */
+export const DIFF_LIMIT = 200;
 
 export class Repo {
   private readonly snapshotEvery: number;
@@ -664,6 +667,28 @@ export class Repo {
   /** The project at any commit, for reading. */
   at(commit: string): Sapwood {
     return Sapwood.fromDoc(this.stateAt(this.resolveCommit(commit)));
+  }
+
+  /**
+   * What a commit changed against its first parent (DESIGN §8.7), for its page: only the
+   * sheets its ops touch are read, each state's shape without computing it, and at most
+   * `limit` entities and cells per sheet are given (DESIGN §12.4 step 5).
+   */
+  commitDiff(commit: string, limit = DIFF_LIMIT): DocDiff {
+    const id = this.resolveCommit(commit);
+    const parent = this.commitRow(id).parent;
+    const after = Project.shapeOf(this.stateAt(id));
+    if (parent === null) return diffProjects(Project.shapeOf(emptyDoc(after.doc.schema)), after, { limit });
+    return diffProjects(Project.shapeOf(this.stateAt(parent)), after, { sheets: sheetsTouched(this.commitOps(id)), limit });
+  }
+
+  /** What a task changes against the commit it's based on, as commitDiff gives it. A landed task's is its commit's. */
+  taskDiff(id: number, limit = DIFF_LIMIT): DocDiff {
+    const t = this.task(id);
+    if (t.state === "landed") return this.commitDiff(t.landedCommit!, limit);
+    const after = this.view(id).project;
+    const base = this.task(id).base; // brought up to the head, if it could be
+    return diffProjects(Project.shapeOf(this.stateAt(base)), after, { sheets: sheetsTouched(this.taskOps(id)), limit });
   }
 
   // ------------------------------------------------------------ tasks

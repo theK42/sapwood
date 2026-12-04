@@ -77,6 +77,7 @@ describe("the HTTP API", () => {
     expect((await vic("GET /api/branches/main/entities/w1")).json.damage).toBe(10); // not landed yet
     expect((await vic(`GET /api/tasks/${id}`)).json).toMatchObject({ behind: 0, conflicts: [], validation: { errors: 0 } });
     expect((await vic(`GET /api/tasks/${id}/ops`)).json).toHaveLength(1);
+    expect((await vic(`GET /api/tasks/${id}/diff`)).json.sheets).toMatchObject([{ name: "Weapons", entities: [{ id: "w1", fields: [{ before: "10", after: "15" }] }] }]);
     expect((await bob(`POST /api/tasks/${id}/undo`)).json.done).toBe(true);
     expect((await bob(`POST /api/tasks/${id}/redo`)).json.done).toBe(true);
     const land = await bob(`POST /api/tasks/${id}/land`, { message: "Buff w1" });
@@ -86,6 +87,9 @@ describe("the HTTP API", () => {
     expect(log[0]).toMatchObject({ message: "Buff w1", author: "bob", task: id });
     expect((await vic(`GET /api/commits/${log[1].id}/entities/w1`)).json.damage).toBe(10);
     expect((await vic(`GET /api/commits/${log[0].id}`)).json.ops).toHaveLength(1);
+    expect((await vic(`GET /api/commits/${log[0].id}/diff`)).json.sheets).toMatchObject([{ name: "Weapons", entities: [{ id: "w1" }] }]);
+    expect((await vic(`GET /api/commits/${log[1].id}/diff?limit=1`)).json.sheets[0]).toMatchObject({ status: "added", more: expect.any(Number) });
+    expect((await vic(`GET /api/commits/${log[0].id}/diff?limit=x`)).status).toBe(400);
   });
 
   it("refusals carry a code and status", async () => {

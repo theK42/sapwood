@@ -25,6 +25,18 @@ const rows = (s: Sapwood, name = "Weapons") => {
 };
 
 describe("a sheet patch", () => {
+  it("types one cell by its row's and column's IDs, wherever it is now; refused if it's gone", () => {
+    const s = project();
+    const id = s.project.sheetId("Weapons");
+    const sh = s.project.wb.sheet(id);
+    const [row, col] = [sh.rows.idAt(2), sh.cols.idAt(3)]; // w2's damage
+    s.apply([sheet({ kind: "cells", cells: [] }), sheet({ kind: "insert", axis: "row", at: 0, count: 1 })]);
+    s.apply([sheet({ kind: "cell", row, col, input: "25" })]);
+    expect(s.get("w2").damage).toBe(25);
+    s.apply([sheet({ kind: "remove", axis: "row", from: 2, count: 1 })]);
+    expect(() => s.apply([sheet({ kind: "cell", row, col, input: "1" })])).toThrow(/isn't there now/);
+  });
+
   it("types cells, making the rows and columns they need, and reads a plain list as its JSON", () => {
     const s = project();
     s.apply([sheet({ kind: "cells", cells: [{ row: 2, col: 0, input: "Weapon" }, { row: 2, col: 1, input: "w3" }, { row: 2, col: 3, input: "a, b" }, { row: 0, col: 2, input: "=C2+1", format: { bold: true } }] })]);

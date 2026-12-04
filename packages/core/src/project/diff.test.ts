@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Sapwood } from "../api/sapwood.ts";
 import { cloneDoc } from "../ops/doc.ts";
-import { diffProjects } from "./diff.ts";
+import { diffProjects, sheetsTouched } from "./diff.ts";
 import { Project } from "./project.ts";
 
 const SCHEMA = `
@@ -67,5 +67,31 @@ describe("a diff", () => {
     const d = diffProjects(before, p);
     expect(d.schema).toEqual(expect.arrayContaining(["field Weapon.range added", "type Shield added", "field Shield.hp added", "field Weapon.damage renamed to dmg", "Weapon.dmg: type float → int"]));
     expect(d.sheets.find((x) => x.name === "W")!.entities.find((e) => e.id === "a")).toMatchObject({ change: "removed", row: null });
+  });
+});
+
+describe("a diff for a large project", () => {
+  it("reads only the sheets the ops touch, from the states' shapes, and gives so many per sheet", () => {
+    const s = start();
+    const before = cloneDoc(s.project.doc);
+    const w = s.project.sheetId("W");
+    const ops = [
+      ...s.project.set(w, "C2", "10").ops,
+      ...s.project.set(w, "C3", "=C2*3").ops,
+      ...s.project.set(w, "C4", "30").ops,
+    ];
+    s.project.set(s.project.sheetId("Notes"), "B1", "2"); // not among the ops given
+    const after = Project.shapeOf(cloneDoc(s.project.doc));
+    const d = diffProjects(Project.shapeOf(before), after, { sheets: sheetsTouched(ops), limit: 2 });
+    expect(d.sheets.map((x) => x.name)).toEqual(["W"]);
+    const W = d.sheets[0]!;
+    expect(W.entities.map((e) => [e.id, e.fields.map((f) => [f.before, f.after])])).toEqual([
+      ["a", [["1", "10"]]],
+      ["b", [["2", "=C2*3"]]], // formulas as typed: nothing is computed
+    ]);
+    expect(W.more).toBe(1);
+    expect(diffProjects(Project.shapeOf(before), after).sheets.map((x) => x.name)).toEqual(["W", "Notes"]);
+    // A rename may rewrite cells on any sheet.
+    expect(sheetsTouched([...ops, { kind: "renameId", from: "a", to: "b" }])).toBeUndefined();
   });
 });

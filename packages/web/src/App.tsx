@@ -681,8 +681,9 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           key={route.task}
           api={api}
           task={route.task}
-          source={session && session.task.id === route.task ? session : null}
-          mine={!!session && session.task.id === route.task}
+          live={session && session.task.id === route.task ? session : null}
+          source={source}
+          mine={(!!session && session.task.id === route.task) || (!!remote && "task" in remote.at && remote.at.task === route.task)}
           back={() => go(branch)}
           goTo={goTo}
         />
@@ -742,15 +743,15 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "history" && local && (
+      {side?.kind === "history" && source && (
         <HistoryPanel
           key={JSON.stringify(side.of)}
           api={api}
           branch={branch}
           of={side.of}
-          source={local}
+          source={source}
           canEdit={editHere}
-          edit={edit}
+          apply={apply}
           openCommit={(id) => go(branch, { kind: "commit", id })}
           close={() => setSide(null)}
         />

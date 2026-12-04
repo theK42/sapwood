@@ -252,7 +252,16 @@ export class Project {
    * A project from a document. `saved`, given, has each sheet's formulas as savedValues gave
    * them for this same document (with VALUES_VERSION): those aren't worked out again.
    */
-  static fromDoc(doc: Doc, saved?: (sheet: SheetId) => Iterable<SavedValue> | undefined): Project {
+  /**
+   * A document's shape, for reading what it holds (a diff) without computing it: its packs,
+   * sheets, rows, columns, layouts and cells as typed, but no cell in the formula engine, so
+   * no value is computed. Far quicker than fromDoc for a large project.
+   */
+  static shapeOf(doc: Doc): Project {
+    return Project.fromDoc(doc, undefined, false);
+  }
+
+  static fromDoc(doc: Doc, saved?: (sheet: SheetId) => Iterable<SavedValue> | undefined, compute = true): Project {
     const root = doc.packs.get(rootPack(doc))!;
     const p = new Project(resolvedSchema(doc), root.id);
     const ops: Op[] = [];
@@ -291,7 +300,7 @@ export class Project {
         mine.shared = true;
         mine.cells = s.cells;
         mine.formats = s.formats;
-        p.engine.loadCells(s.id, s.cells);
+        if (compute) p.engine.loadCells(s.id, s.cells);
       }
       p.apply(dead);
       if (saved)

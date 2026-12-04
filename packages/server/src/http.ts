@@ -23,7 +23,7 @@ import { Events } from "./events.ts";
 import { oauthRoutes } from "./oauth.ts";
 import type { GitHub } from "./github.ts";
 import type { Background } from "./background.ts";
-import { RepoError, type Repo, type Resolutions, type TaskInfo, type TaskState } from "./repo.ts";
+import { DIFF_LIMIT, RepoError, type Repo, type Resolutions, type TaskInfo, type TaskState } from "./repo.ts";
 
 type Env = { Variables: { me: Principal; token: string; byCookie: boolean } };
 type C = Context<Env>;
@@ -415,6 +415,12 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     };
     return c.json(repo.cellHistory(b, q("sheet"), q("row"), q("col"), Math.min(Number(c.req.query("limit") ?? 50) || 50, 500)));
   });
+  /** What a commit changed against its first parent: `?limit=` entities and cells per sheet at most. */
+  app.get("/api/commits/:c/diff", (c) => {
+    const info = repo.commit(c.req.param("c"));
+    may(c, "viewer", "read", info.branch);
+    return c.json(repo.commitDiff(info.id, diffLimit(c.req.query("limit"))));
+  });
   app.get("/api/commits/:c", (c) => {
     const info = repo.commit(c.req.param("c"));
     may(c, "viewer", "read", info.branch);
@@ -472,6 +478,12 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     const t = task(c);
     may(c, "viewer", "read", t.branch);
     return c.json(repo.status(t.id));
+  });
+  /** What a task changes against the commit it's based on: `?limit=` entities and cells per sheet at most. */
+  app.get("/api/tasks/:t/diff", (c) => {
+    const t = task(c);
+    may(c, "viewer", "read", t.branch);
+    return c.json(repo.taskDiff(t.id, diffLimit(c.req.query("limit"))));
   });
   app.get("/api/tasks/:t/ops", (c) => {
     const t = task(c);
@@ -919,6 +931,13 @@ async function body(c: C, optional = false): Promise<Record<string, JsonValue> &
   } catch {
     throw new RepoError("bad-request", "The body isn't JSON");
   }
+}
+
+/** A diff's `?limit=`: entities and cells per sheet, DIFF_LIMIT by default. */
+function diffLimit(q: string | undefined): number {
+  if (q === undefined) return DIFF_LIMIT;
+  if (!/^\d+$/.test(q)) throw new RepoError("bad-request", "limit must be a whole number");
+  return Math.min(Number(q), 100_000);
 }
 
 function str(v: unknown, name: string): string {

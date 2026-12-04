@@ -5,10 +5,10 @@
 // it can be checked and undone like any other. What's only in tasks isn't history yet.
 
 import { useEffect, useState } from "react";
-import { ApiError as CoreApiError, Sapwood, type Op, type Project } from "@thek42/sapwood-core";
+import type { Patch } from "@thek42/sapwood-core";
 import type { Api, CellChange, EntityChange } from "./api.ts";
-import { SheetGrid } from "./grid.ts";
-import type { LocalSource } from "./head.ts";
+import { refusal } from "./form.ts";
+import type { Source } from "./head.ts";
 import { entityDiff, restoreFields } from "./historyView.ts";
 import { ago } from "./hooks.ts";
 
@@ -18,9 +18,10 @@ interface Props {
   api: Api;
   branch: string;
   of: HistoryOf;
-  source: LocalSource;
+  source: Source;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   openCommit(id: string): void;
   close(): void;
 }
@@ -37,45 +38,31 @@ export function HistoryPanel(p: Props) {
     get.then(setList, (e: unknown) => setError((e as Error).message));
   }, [p.branch, key]);
 
-  const restoreEntity = (c: EntityChange) =>
-    p.edit((proj) => {
-      try {
-        const s = new Sapwood(proj);
-        const was = c.after!;
-        const { fields, skipped } = restoreFields(proj.schema, was);
-        const id = p.of.kind === "entity" ? p.of.id : was.$id;
-        let ops: Op[];
-        try {
-          s.get(id);
-          ops = s.set(id, fields, { force: true }).ops;
-        } catch (e) {
-          if (!(e instanceof CoreApiError) || e.code !== "not-found") throw e;
-          // Gone now: made again, in the pack it was in.
-          ops = s.create(was.$type, { ...fields, $id: id }, { pack: was.$pack }).ops;
-        }
-        setSaid(`Put back as it was after “${c.commit.message}”, in your task.${skipped.length ? ` Left as they are (they didn't read then): ${skipped.join(", ")}.` : ""}`);
-        return { ops };
-      } catch (e) {
-        if (!(e instanceof CoreApiError)) throw e;
-        setSaid(e.message);
-        return { ops: [] };
-      }
-    });
+  /** Write it, saying so: what was done, or why not. */
+  const run = (patches: Patch[], done: string) =>
+    void p.apply(patches).then(
+      (why) => setSaid(why ?? done),
+      (x: unknown) => setSaid(refusal(x) ?? (x as Error).message),
+    );
+
+  const restoreEntity = async (c: EntityChange) => {
+    const was = c.after!;
+    const { fields, skipped } = restoreFields(p.source.outline.project.schema, was);
+    const id = p.of.kind === "entity" ? p.of.id : was.$id;
+    const done = `Put back as it was after “${c.commit.message}”, in your task.${skipped.length ? ` Left as they are (they didn't read then): ${skipped.join(", ")}.` : ""}`;
+    // Gone now: made again, in the pack it was in.
+    const now = await p.source.reads.formById(id).catch(() => null);
+    if (now === null) run([{ op: "create", type: was.$type, fields: { ...fields, $id: id }, pack: was.$pack }], done);
+    else run([{ op: "set", id, fields, force: true }], done);
+  };
 
   const restoreCell = (c: CellChange) => {
     if (p.of.kind !== "cell") return;
     const { sheet, row, col } = p.of;
-    p.edit((proj) => {
-      const sh = proj.wb.sheets.get(sheet);
-      const r = sh?.rows.posOf(row);
-      const k = sh?.cols.posOf(col);
-      if (!sh || r == null || k == null) {
-        setSaid("The cell isn't there now: its row or column was deleted.");
-        return { ops: [] };
-      }
-      setSaid(`Put back as it was after “${c.commit.message}”, in your task.`);
-      return new SheetGrid(proj, sheet).edit([{ row: r - 1, col: k - 1, input: c.after?.input ?? "" }]);
-    });
+    const wb = p.source.outline.project.wb;
+    const s = wb.sheets.get(sheet as never);
+    if (!s) return setSaid("The cell isn't there now: its sheet was deleted.");
+    run([{ op: "sheet", sheet: s.name, pack: wb.packName(s.pack), edit: { kind: "cell", row: row as never, col: col as never, input: c.after?.input ?? "" } }], `Put back as it was after “${c.commit.message}”, in your task.`);
   };
 
   return (
@@ -107,7 +94,7 @@ export function HistoryPanel(p: Props) {
               </div>
               {p.of.kind === "entity" ? <EntityChanges c={c as EntityChange} /> : <CellChanges c={c as CellChange} />}
               {p.canEdit && c.after && n > 0 && (
-                <button className="link small" onClick={() => (p.of.kind === "entity" ? restoreEntity(c as EntityChange) : restoreCell(c as CellChange))} title="Put it back as it was after this commit, as an edit in your task">
+                <button className="link small" onClick={() => (p.of.kind === "entity" ? void restoreEntity(c as EntityChange) : restoreCell(c as CellChange))} title="Put it back as it was after this commit, as an edit in your task">
                   Restore it as it was here
                 </button>
               )}

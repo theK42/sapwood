@@ -1,16 +1,15 @@
 // History (DESIGN §8.7, §9.2): the branch's commit log, what a commit changed, and what a
-// task changes. A diff compares two whole states (core's diffProjects): a commit against its
-// parent, a task against the commit it's based on. From a commit: revert it, or restore the
-// branch to it, each as a new task of yours.
+// task changes. A diff compares two states (core's diffProjects): a commit against its
+// parent, a task against the commit it's based on. The server works it out (DESIGN §12.4
+// step 5), reading only the sheets the commit's or task's ops touch and giving at most so
+// many changes per sheet; your own task held here is diffed here, live, as you edit. From a
+// commit: revert it, or restore the branch to it, each as a new task of yours.
 
 import { useEffect, useMemo, useState } from "react";
-import { diffProjects, docFromJson, emptyDoc, Project, type DocDiff, type EntityDiff, type SheetDiff } from "@thek42/sapwood-core";
+import { diffProjects, docFromJson, Project, type DocDiff, type EntityDiff, type SheetDiff } from "@thek42/sapwood-core";
 import type { Api, CommitInfo, TaskInfo, TaskStatus } from "./api.ts";
-import type { LocalSource } from "./head.ts";
+import type { LocalSource, Source } from "./head.ts";
 import { ago, plural, useSource } from "./hooks.ts";
-
-const project = async (api: Api, commit: string | null, like?: Project): Promise<Project> =>
-  commit === null ? Project.fromDoc(emptyDoc(like!.doc.schema)) : Project.fromDoc(docFromJson((await api.commitDoc(commit)).doc));
 
 // ------------------------------------------------------------ the log
 
@@ -73,10 +72,8 @@ export function CommitPage(p: { api: Api; branch: string; id: string; canEdit: b
     setState(null);
     (async () => {
       try {
-        const info = await p.api.commit(p.id);
-        const after = await project(p.api, info.id);
-        const before = await project(p.api, info.parents[0] ?? null, after);
-        if (!gone) setState({ info, diff: diffProjects(before, after) });
+        const [info, diff] = await Promise.all([p.api.commit(p.id), p.api.commitDiff(p.id)]);
+        if (!gone) setState({ info, diff });
       } catch (e) {
         if (!gone) setState({ error: (e as Error).message });
       }
@@ -138,36 +135,51 @@ export function CommitPage(p: { api: Api; branch: string; id: string; canEdit: b
 // ------------------------------------------------------------ a task
 
 /**
- * What a task changes, against the commit it's based on. Your own task's is live (`source`);
- * another person's is read once. On your own, an entity or cell goes there when clicked.
+ * What a task changes, against the commit it's based on. Your own task held here (`live`) is
+ * diffed here as you edit; any other is the server's diff, read again as `source` changes.
+ * On your own, an entity or cell goes there when clicked.
  */
-export function ChangesPage(p: { api: Api; task: number; source: LocalSource | null; mine: boolean; back(): void; goTo?(sheet: string, row: number, col: number | null): void }) {
-  const [other, setOther] = useState<{ info: TaskInfo; after: Project } | { error: string } | null>(null);
+export function ChangesPage(p: {
+  api: Api;
+  task: number;
+  live: (LocalSource & { task: TaskInfo }) | null;
+  source: Source | null;
+  mine: boolean;
+  back(): void;
+  goTo?(sheet: string, row: number, col: number | null): void;
+}) {
+  const live = p.live && p.live.task.id === p.task ? p.live : null;
+  const tick = useSource(live ?? p.source);
+  // The task's info, and (not live) its diff from the server.
+  const [read, setRead] = useState<{ info: TaskInfo; diff: DocDiff | null } | { error: string } | null>(null);
+  useEffect(() => {
+    let gone = false;
+    (async () => {
+      try {
+        const info = (await p.api.taskStatus(p.task)).task;
+        const diff = live ? null : await p.api.taskDiff(p.task);
+        if (!gone) setRead({ info, diff });
+      } catch (e) {
+        if (!gone) setRead({ error: (e as Error).message });
+      }
+    })();
+    return () => void (gone = true);
+  }, [p.api, p.task, !!live, live ? 0 : tick]);
+
+  // Live: the commit it's based on, read once, diffed here against the project as it is.
   const [base, setBase] = useState<{ id: string; project: Project } | null>(null);
-  const tick = useSource(p.source ?? NO_SOURCE);
-  const live = p.mine && p.source && "task" in p.source ? (p.source as LocalSource & { task: TaskInfo }) : null;
-
+  const baseId = live?.task.base ?? null;
   useEffect(() => {
-    if (live) return;
+    if (baseId === null || base?.id === baseId) return;
     let gone = false;
-    p.api.taskDoc(p.task).then(
-      (x) => !gone && setOther({ info: x.task, after: Project.fromDoc(docFromJson(x.doc)) }),
-      (e: unknown) => !gone && setOther({ error: (e as Error).message }),
-    );
+    p.api.commitDoc(baseId).then((x) => !gone && setBase({ id: baseId, project: Project.fromDoc(docFromJson(x.doc)) }), () => {});
     return () => void (gone = true);
-  }, [p.api, p.task, !!live]);
+  }, [p.api, baseId]);
+  const liveDiff = useMemo(() => (live && base && base.id === live.task.base ? diffProjects(base.project, live.project) : null), [live, base, tick]);
 
-  const info = live ? live.task : other && "info" in other ? other.info : null;
-  const after = live ? live.project : other && "after" in other ? other.after : null;
-  useEffect(() => {
-    if (!info || base?.id === info.base) return;
-    let gone = false;
-    void project(p.api, info.base).then((x) => !gone && setBase({ id: info.base, project: x }), () => {});
-    return () => void (gone = true);
-  }, [p.api, info?.base]);
-
-  const diff = useMemo(() => (after && base && info && base.id === info.base ? diffProjects(base.project, after) : null), [after, base, info?.base, tick]);
-  const error = other && "error" in other ? other.error : null;
+  const info = live ? live.task : read && "info" in read ? read.info : null;
+  const diff = live ? liveDiff : read && "diff" in read ? read.diff : null;
+  const error = read && "error" in read ? read.error : null;
   return (
     <main className="body history">
       <div className="page-head">
@@ -189,11 +201,10 @@ export function ChangesPage(p: { api: Api; task: number; source: LocalSource | n
   );
 }
 
-const NO_SOURCE = null;
 
 // ------------------------------------------------------------ a diff
 
-const MAX = 200; // entries shown per sheet before "N more"
+const MAX = 200; // entries shown per sheet before "N more" (the server gives at most 200 per sheet anyway)
 
 export function DiffView(p: { diff: DocDiff; goTo?(sheet: string, row: number, col: number | null): void }) {
   const { schema, sheets } = p.diff;
@@ -290,6 +301,7 @@ function SheetSection({ s, goTo }: { s: SheetDiff; goTo?(sheet: string, row: num
           {plural(items.length - MAX, "more change")}
         </button>
       )}
+      {(all || items.length <= MAX) && s.more ? <p className="muted small">And {plural(s.more, "more change")} on this sheet, not shown: too many to list.</p> : null}
     </section>
   );
 }

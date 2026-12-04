@@ -47,3 +47,23 @@ describe("history of one entity or cell (§8.7)", () => {
     expect(f.at(-1)!.after).toMatchObject({ input: "=C1*2", shown: "20" });
   });
 });
+
+describe("diffs (§8.7), worked out on the server", () => {
+  it("a commit's against its parent, and a task's against its base", () => {
+    const repo = project();
+    const log = repo.log("main", 10);
+    const named = repo.commitDiff(log[0]!.id);
+    expect(named.sheets.map((x) => [x.name, x.entities.map((e) => [e.id, e.renamedFrom])])).toEqual([["Weapons", [["blaster", "w1"]]]]);
+    // The first commit: everything, against nothing.
+    const first = repo.commitDiff(log.at(-1)!.id);
+    expect(first.sheets.map((x) => x.status)).toEqual(["added", "added"]);
+    expect(repo.commitDiff(log.at(-1)!.id, 1).sheets[0]).toMatchObject({ entities: { length: 1 }, more: expect.any(Number) });
+
+    const t = repo.createTask("main", "ada");
+    repo.write(t.id, "ada", (s) => s.set("a2", { speed: 600 }));
+    const d = repo.taskDiff(t.id);
+    expect(d.sheets.map((x) => [x.name, x.entities.map((e) => [e.id, e.fields.map((f) => [f.before, f.after])])])).toEqual([["Ammo", [["a2", [["500", "600"]]]]]]);
+    repo.land(t.id, "ada", { message: "Faster ammo" });
+    expect(repo.taskDiff(t.id)).toEqual(d); // landed: its commit's
+  });
+});

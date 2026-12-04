@@ -43,6 +43,8 @@ export interface Rect {
 export type SheetEdit =
   /** Type these inputs (pasting, clearing): the rows and columns they need first, then the cells. */
   | { kind: "cells"; cells: CellEdit[] }
+  /** Type into one cell by its row's and column's IDs, wherever it is now (history's restore); refused if either is gone. */
+  | { kind: "cell"; row: RowId; col: ColId; input: string }
   /** Insert rows or columns before `at` (at the end is fine). */
   | { kind: "insert"; axis: Axis; at: number; count: number }
   | { kind: "remove"; axis: Axis; from: number; count: number }
@@ -87,6 +89,13 @@ export class SheetEditor {
     switch (e.kind) {
       case "cells":
         return this.edit(e.cells);
+      case "cell": {
+        const s = this.project.wb.sheet(this.sheet);
+        const r = s.rows.posOf(e.row);
+        const c = s.cols.posOf(e.col);
+        if (r === null || c === null) throw new OpError("The cell isn't there now: its row or column was deleted");
+        return this.edit([{ row: r - 1, col: c - 1, input: e.input }]);
+      }
       case "insert":
         return this.insert(e.axis, e.at, e.count);
       case "remove":

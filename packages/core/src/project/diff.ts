@@ -6,9 +6,15 @@
 //
 // Rows, columns and cells are matched by their stable IDs, so a moved row is a move, not a
 // delete and an add, and an entity whose ID changed is that entity, renamed.
+//
+// For a large project (DESIGN §12.4 step 5), a diff can be told which sheets may have changed
+// (those a commit's or task's ops touch: sheetsTouched), so the others aren't read, and can
+// give at most so many entities and cells per sheet, saying how many more there are. Neither
+// state needs its formulas computed: Project.shapeOf gives one without the engine's cells.
 
 import { contentKey, stableJson } from "../formula/content.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
+import type { Op } from "../ops/ops.ts";
 import { cellKey, liveIds, splitCellKey, type AxisDoc, type SheetDoc } from "../ops/doc.ts";
 import { schemaNodes } from "../ops/schema.ts";
 import { formatType, type FieldType } from "../schema/model.ts";
@@ -36,6 +42,8 @@ export interface SheetDiff {
   cols: AxisDiff;
   /** Cells whose format changed. */
   formats: number;
+  /** Entities and cells changed past those given (a diff with a limit). */
+  more?: number;
 }
 
 export interface AxisDiff {
@@ -70,14 +78,42 @@ export interface CellDiff {
 
 const NO_AXIS: AxisDiff = { added: 0, removed: 0, moved: 0 };
 
-export function diffProjects(before: Project, after: Project): DocDiff {
+export interface DiffOptions {
+  /** Only these sheets may have changed (sheetsTouched); the others aren't read. Absent: any may have. */
+  sheets?: Iterable<SheetId> | undefined;
+  /** At most this many entities and cells per sheet (entities first); `more` says how many more. */
+  limit?: number;
+}
+
+export function diffProjects(before: Project, after: Project, opts: DiffOptions = {}): DocDiff {
   const sheets: SheetDiff[] = [];
-  const ids = [...new Set([...after.doc.sheets.keys(), ...before.doc.sheets.keys()])];
+  const only = opts.sheets ? new Set(opts.sheets) : null;
+  const ids = [...new Set([...after.doc.sheets.keys(), ...before.doc.sheets.keys()])].filter((id) => !only || only.has(id));
   for (const id of ids) {
     const d = diffSheet(before, after, id);
-    if (d) sheets.push(d);
+    if (!d) continue;
+    if (opts.limit !== undefined && d.entities.length + d.cells.length > opts.limit) {
+      const n = d.entities.length + d.cells.length;
+      d.entities = d.entities.slice(0, opts.limit);
+      d.cells = d.cells.slice(0, Math.max(0, opts.limit - d.entities.length));
+      d.more = n - d.entities.length - d.cells.length;
+    }
+    sheets.push(d);
   }
   return { schema: diffSchema(before, after), sheets };
+}
+
+/** Ops that may rewrite cells on any sheet: a rename of an ID, a type, a field or an enum member. */
+const ANYWHERE = new Set<Op["kind"]>(["renameId", "renameType", "renameField", "renameEnumMember"]);
+
+/** The sheets these ops may change: every sheet one names; undefined (any sheet) if one renames something cells may name. */
+export function sheetsTouched(ops: readonly Op[]): Set<SheetId> | undefined {
+  const out = new Set<SheetId>();
+  for (const op of ops) {
+    if (ANYWHERE.has(op.kind)) return undefined;
+    if ("sheet" in op) out.add(op.sheet);
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ sheets
