@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import { formatType, Sapwood, type FieldDef, type FieldType, type JsonValue, type Op, type PackId, type Patch, type Project, type RowId, type SheetId } from "@thek42/sapwood-core";
 import { SheetGrid } from "./grid.ts";
 import { aOrAn, entityAt, formOf, placing, refusal, type FormField } from "./form.ts";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { useSource } from "./hooks.ts";
 import { issuesByPath, summary } from "./panel.ts";
 import { Fields, Issues, RefScope, Value } from "./ValuePanel.tsx";
@@ -25,7 +25,7 @@ export interface FormRow {
 }
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   at: FormRow;
   canEdit: boolean;
   edit(fn: (p: Project) => { ops: Op[] }): void;
@@ -267,7 +267,7 @@ function FieldRow(p: { project: Project; f: FormField; readOnly: boolean; write(
 // ------------------------------------------------------------ a new entity
 
 interface NewProps {
-  source: Source;
+  source: LocalSource;
   /** What the form starts with: the type and pack it was opened for. */
   type: string | null;
   pack: PackId | null;

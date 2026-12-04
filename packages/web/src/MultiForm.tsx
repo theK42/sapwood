@@ -8,14 +8,14 @@ import { useMemo, useState } from "react";
 import { formatType, Sapwood, type Entity, type Op, type PackId, type Patch, type Project } from "@thek42/sapwood-core";
 import { entityAt, refusal } from "./form.ts";
 import type { FormRow } from "./FormPanel.tsx";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { differing, markAll, multiFormOf, setAll, type MultiField } from "./multi.ts";
 import { summary } from "./panel.ts";
 import { RefScope, Value } from "./ValuePanel.tsx";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   rows: FormRow[];
   canEdit: boolean;
   edit(fn: (p: Project) => { ops: Op[] }): void;

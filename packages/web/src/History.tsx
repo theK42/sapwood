@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { diffProjects, docFromJson, emptyDoc, Project, type DocDiff, type EntityDiff, type SheetDiff } from "@thek42/sapwood-core";
 import type { Api, CommitInfo, TaskInfo, TaskStatus } from "./api.ts";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { ago, plural, useSource } from "./hooks.ts";
 
 const project = async (api: Api, commit: string | null, like?: Project): Promise<Project> =>
@@ -141,11 +141,11 @@ export function CommitPage(p: { api: Api; branch: string; id: string; canEdit: b
  * What a task changes, against the commit it's based on. Your own task's is live (`source`);
  * another person's is read once. On your own, an entity or cell goes there when clicked.
  */
-export function ChangesPage(p: { api: Api; task: number; source: Source | null; mine: boolean; back(): void; goTo?(sheet: string, row: number, col: number | null): void }) {
+export function ChangesPage(p: { api: Api; task: number; source: LocalSource | null; mine: boolean; back(): void; goTo?(sheet: string, row: number, col: number | null): void }) {
   const [other, setOther] = useState<{ info: TaskInfo; after: Project } | { error: string } | null>(null);
   const [base, setBase] = useState<{ id: string; project: Project } | null>(null);
   const tick = useSource(p.source ?? NO_SOURCE);
-  const live = p.mine && p.source && "task" in p.source ? (p.source as Source & { task: TaskInfo }) : null;
+  const live = p.mine && p.source && "task" in p.source ? (p.source as LocalSource & { task: TaskInfo }) : null;
 
   useEffect(() => {
     if (live) return;
@@ -189,7 +189,7 @@ export function ChangesPage(p: { api: Api; task: number; source: Source | null; 
   );
 }
 
-const NO_SOURCE: Source = { project: null as unknown as Project, subscribe: () => () => {} };
+const NO_SOURCE = null;
 
 // ------------------------------------------------------------ a diff
 

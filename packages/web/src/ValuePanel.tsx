@@ -13,7 +13,7 @@ import {
   type ColId, type PackId, type FieldDef, type FieldType, type Issue, type Op, type Project, type ResolvedSchema, type RowId, type SheetId,
 } from "@thek42/sapwood-core";
 import { SheetGrid } from "./grid.ts";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { useSource } from "./hooks.ts";
 import { blank, cellText, issuesByPath, pathIn, summary, switchVariant } from "./panel.ts";
 import { useSuggest } from "./Suggest.tsx";
@@ -30,7 +30,7 @@ export interface PanelCell {
 }
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   at: PanelCell;
   canEdit: boolean;
   edit(fn: (p: Project) => { ops: Op[] }): void;

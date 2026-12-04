@@ -2,10 +2,10 @@
 // recent commits and other people's open tasks.
 
 import { useMemo, useState } from "react";
-import { ApiError, Sapwood, validate, type Change, type Op, type Project } from "@thek42/sapwood-core";
+import { ApiError, Sapwood, type Change, type Op, type Project } from "@thek42/sapwood-core";
 import type { CommitInfo, TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
-import { packTree, type Counts, type PackNode } from "./home.ts";
+import { outlineTree, type Counts, type PackNode } from "./home.ts";
 import { ago, plural, useSource } from "./hooks.ts";
 import type { Route } from "./routes.ts";
 import { Badges, PackTree } from "./PackTree.tsx";
@@ -64,12 +64,12 @@ export function Home({ source, atHead, commits, others, open, href, showIssues, 
   );
   const tick = useSource(source);
   // Entity types, with how many of each there are (commented-out ones too).
-  const types = useMemo(() => {
-    const n = new Map<string, number>();
-    for (const e of source.project.project().entities) n.set(e.type, (n.get(e.type) ?? 0) + 1);
-    return [...source.project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => ({ name: t.def.name, count: n.get(t.def.name) ?? 0 }));
-  }, [source, tick]);
-  const tree = useMemo(() => packTree(source.project.doc, validate(source.project).issues), [source, tick]);
+  const outline = source.outline;
+  const types = useMemo(
+    () => [...outline.project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => ({ name: t.def.name, count: outline.types[t.def.name] ?? 0 })),
+    [outline, tick],
+  );
+  const tree = useMemo(() => outlineTree(outline), [outline, tick]);
   return (
     <div className="home">
       <section className="panel tree" aria-label="Packs and sheets">
@@ -89,6 +89,11 @@ export function Home({ source, atHead, commits, others, open, href, showIssues, 
             </button>
           </p>
         )}
+        {outline.validating && (
+          <p className="muted small" role="status">
+            Validating{outline.validating.total > 0 ? ` (${Math.floor((100 * outline.validating.done) / outline.validating.total)}%)` : ""}…
+          </p>
+        )}
         {refused && (
           <p className="vf-bad small" role="alert">
             {refused}{" "}
@@ -102,7 +107,7 @@ export function Home({ source, atHead, commits, others, open, href, showIssues, 
       <aside className="side">
         <section className="panel" aria-label="Schema">
           <h2>
-            Schema <span className="muted small">{plural(source.project.schema.types.size, "type")}, {plural(source.project.schema.schema.rules.length, "rule")}</span>{" "}
+            Schema <span className="muted small">{plural(outline.project.schema.types.size, "type")}, {plural(outline.project.schema.schema.rules.length, "rule")}</span>{" "}
             <span className="small">{nav({ kind: "schema" }, "Open the schema")}</span>
           </h2>
         </section>

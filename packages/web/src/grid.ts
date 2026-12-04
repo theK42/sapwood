@@ -8,9 +8,10 @@
 import {
   ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, display, fieldColumns, isErr, numberToCol, OpError, Sapwood, sheetLayout, validate,
   type FieldColumns,
-  moveFormula, showDate, showDuration, type ColId, type Edit, type FieldDef, type FieldType, type Format, type Issue, type Op, type Project, type RowClass, type RowId, type SheetId,
+  moveFormula, showDate, showDuration, type ColId, type Edit, type FieldDef, type FieldType, type Format, type Issue, type Op, type Project, type RowClass, type RowId, type RowIssue, type SheetId,
 } from "@thek42/sapwood-core";
 import { inPanel, summary, type CellField } from "./panel.ts";
+import { LocalRows, type SheetRows } from "./view.ts";
 import { refTarget, type RefTarget } from "./suggest.ts";
 
 /** Empty rows and columns shown past the sheet's end. */
@@ -59,92 +60,104 @@ export type Axis = "row" | "col";
 
 const EMPTY: CellView = { text: "", input: "", formula: false, number: false, error: false, format: null, issue: null };
 
+/** Where a grid reads its rows from, when not from the whole project (DESIGN §12.4 step 5). */
+export interface GridFrom {
+  rows: SheetRows;
+  /** The sheet's [errors, warnings]; null while a full validation is under way. */
+  counts: readonly [number, number] | null;
+  /** The whole project, when it's held here: edits, and what reads across rows. */
+  whole: Project | null;
+}
+
+/** A shown issue, as a row read gives it. */
+const issueOf = (i: RowIssue): Issue => ({ level: i.level, code: i.code, message: i.message });
+
 export class SheetGrid {
+  /** The whole project, or (a server source) the project without its rows: schema, packs, sheets, layouts. */
   readonly project: Project;
   readonly sheet: SheetId;
-  private rowIds: readonly RowId[];
+  /** The whole project, when it's held here; null when rows are read through the server. */
+  readonly whole: Project | null;
+  private readonly data: SheetRows;
+  private readonly given: readonly [number, number] | null | undefined;
   private colIds: readonly ColId[];
-  private issues = new Map<string, Issue>();
-  /** Issues not on one cell, by row. */
-  private rowIssues = new Map<RowId, Issue>();
   private specs = new Map<string, Map<ColId, string>>();
-  private classes = new Map<RowId, RowClass>();
-  private counts: { errors: number; warnings: number } | null = null;
+  private classes = new Map<number, RowClass>();
 
-  constructor(project: Project, sheet: SheetId) {
+  constructor(project: Project, sheet: SheetId, from?: GridFrom) {
     this.project = project;
     this.sheet = sheet;
-    const s = project.wb.sheet(sheet);
-    this.rowIds = s.rows.liveIds();
-    this.colIds = s.cols.liveIds();
+    this.whole = from ? from.whole : project;
+    this.data = from?.rows ?? new LocalRows(project, sheet);
+    this.given = from?.counts;
+    this.colIds = project.wb.sheet(sheet).cols.liveIds();
   }
 
-  /** How many issues on this sheet. */
+  /** The rows, from the whole project: for edits, which need it. */
+  private get rowIds(): readonly RowId[] {
+    return this.editable().wb.sheet(this.sheet).rows.liveIds();
+  }
+
+  /** The whole project, to edit; refused when rows are read through the server. */
+  private editable(): Project {
+    if (!this.whole) throw new OpError("This project is read through the server: it can't be edited here yet");
+    return this.whole;
+  }
+
+  /** How many issues on this sheet; null while a full validation is under way. */
+  get counts(): readonly [number, number] | null {
+    if (this.given !== undefined) return this.given;
+    const v = validate(this.project);
+    let e = 0;
+    let w = 0;
+    for (const i of v.issues) if (i.at?.sheet === this.sheet) i.level === "error" ? e++ : w++;
+    return [e, w];
+  }
   get errors(): number {
-    return this.check().errors;
+    return this.counts?.[0] ?? 0;
   }
   get warnings(): number {
-    return this.check().warnings;
+    return this.counts?.[1] ?? 0;
   }
 
-  /** Validation, run when first asked for: an edit builds a grid only to write through it. */
-  private check(): { errors: number; warnings: number } {
-    if (this.counts) return this.counts;
-    const counts = { errors: 0, warnings: 0 };
-    for (const i of validate(this.project).issues) {
-      const at = i.at;
-      if (at?.sheet !== this.sheet) continue;
-      if (i.level === "error") counts.errors++;
-      else counts.warnings++;
-      const key = at.col === undefined ? null : `${at.row}|${at.col}`;
-      const map = key === null ? this.rowIssues : this.issues;
-      const k = key ?? at.row;
-      const had = map.get(k);
-      if (!had || (had.level === "warning" && i.level === "error")) map.set(k, i);
+  /** A row's issues, the worst per cell; a row's own issue shows on column A. */
+  private rowIssues(row: number): Map<number, Issue> {
+    const out = new Map<number, Issue>();
+    for (const i of this.data.row(row)?.issues ?? []) {
+      const col = i.col ?? 0;
+      const had = out.get(col);
+      if (!had || (had.level === "warning" && i.level === "error")) out.set(col, issueOf(i));
     }
-    return (this.counts = counts);
+    return out;
   }
 
   /**
-   * Each cell that shows an issue, the worst one, where the grid has it now; a row's own
+   * Each cell that shows an issue, the worst one, among the rows read so far; a row's own
    * issue shows on column A. The key names the cell by ID, so it holds as rows move.
    */
   issueCells(): { row: number; col: number; key: string; issue: Issue }[] {
-    this.check();
-    const rows = new Map(this.rowIds.map((id, i) => [id, i]));
-    const cols = new Map(this.colIds.map((id, i) => [id, i]));
-    const out = new Map<string, { row: number; col: number; key: string; issue: Issue }>();
-    for (const [k, issue] of this.issues) {
-      const [r, c] = k.split("|") as [RowId, ColId];
-      const row = rows.get(r);
-      const col = cols.get(c);
-      if (row !== undefined && col !== undefined) out.set(k, { row, col, key: k, issue });
+    const out: { row: number; col: number; key: string; issue: Issue }[] = [];
+    for (const [row, r] of this.data.loaded()) {
+      if (!r.issues?.length) continue;
+      for (const [col, issue] of this.rowIssues(row)) out.push({ row, col, key: `${r.id}|${this.colIds[col] ?? col}`, issue });
     }
-    const a = this.colIds[0];
-    for (const [r, issue] of this.rowIssues) {
-      const row = rows.get(r);
-      if (row === undefined || a === undefined) continue;
-      const k = `${r}|${a}`;
-      const had = out.get(k);
-      if (!had || (had.issue.level === "warning" && issue.level === "error")) out.set(k, { row, col: 0, key: k, issue });
-    }
-    return [...out.values()];
+    return out;
+  }
+
+  /** The rows read so far, by ID: to tell an error that's new from one scrolled into view. */
+  loadedRows(): Set<RowId> {
+    const out = new Set<RowId>();
+    for (const [, r] of this.data.loaded()) out.add(r.id);
+    return out;
   }
 
   /** The worst issue anywhere on a row, for its row number. */
   rowLevel(row: number): "error" | "warning" | null {
-    const r = this.rowIds[row];
-    if (r === undefined) return null;
-    this.check();
-    if (!this.levels) {
-      this.levels = new Map();
-      const worse = (id: RowId, l: "error" | "warning") => this.levels!.get(id) !== "error" && this.levels!.set(id, l);
-      for (const [k, i] of this.issues) worse(k.split("|")[0] as RowId, i.level);
-      for (const [id, i] of this.rowIssues) worse(id, i.level);
-    }
-    return this.levels.get(r) ?? null;
+    let worst: "error" | "warning" | null = null;
+    for (const i of this.data.row(row)?.issues ?? []) if (i.level === "error") return "error";
+    else worst = "warning";
+    return worst;
   }
-  private levels: Map<RowId, "error" | "warning"> | null = null;
 
   get name(): string {
     return this.project.wb.sheet(this.sheet).name;
@@ -156,7 +169,7 @@ export class SheetGrid {
 
   /** Rows and columns the sheet has. */
   get liveRows(): number {
-    return this.rowIds.length;
+    return this.data.total;
   }
   get liveCols(): number {
     return this.colIds.length;
@@ -164,7 +177,7 @@ export class SheetGrid {
 
   /** Rows and columns to show: the sheet's, then empty ones; at least as many columns as the widest type needs. */
   get rows(): number {
-    return this.rowIds.length + SPARE_ROWS;
+    return this.data.total + SPARE_ROWS;
   }
   get cols(): number {
     let widest = 0;
@@ -172,29 +185,27 @@ export class SheetGrid {
     return Math.max(this.colIds.length + SPARE_COLS, widest + 1, 8);
   }
 
+  /** Whether a row is still on its way from the server. */
+  pending(row: number): boolean {
+    return row < this.data.total && this.data.row(row) === null;
+  }
+
   cell(row: number, col: number): CellView {
-    const r = this.rowIds[row];
-    const c = this.colIds[col];
-    if (r === undefined || c === undefined) return EMPTY;
-    const input = this.project.inputAt(this.sheet, r, c);
-    this.check();
-    const issue = this.issues.get(`${r}|${c}`) ?? (col === 0 ? (this.rowIssues.get(r) ?? null) : null);
-    const format = this.project.format(this.sheet, r, c);
-    const { value, formula, spilled } = this.project.engine.cellById(this.sheet, r, c);
-    if (input === "" && !issue && !format && !spilled) return EMPTY;
-    // A formula's date or duration shows as one (2026-11-14, 1h 5m 30s), not as its serial number.
-    const time = (formula || spilled) && typeof value === "number" ? this.project.engine.timeKind(this.sheet, r, c) : null;
-    const text = time === "date" ? showDate(value as number) : time === "duration" ? showDuration(value as number) : shown(value);
-    const view: CellView = { text, input, formula: formula || spilled, number: typeof value === "number", error: isErr(value), format, issue };
-    if (spilled) view.spilled = true;
-    if (isErr(value) && value.detail) view.why = `${value.code} ${value.detail}`;
+    const r = this.data.row(row);
+    if (!r || col >= this.colIds.length) return EMPTY;
+    const c = r.cells[col];
+    const issue = r.issues?.length ? (this.rowIssues(row).get(col) ?? null) : null;
+    if (!c) return issue ? { ...EMPTY, issue } : EMPTY;
+    const view: CellView = { text: c.text, input: c.input, formula: !!c.formula, number: !!c.number, error: !!c.error, format: c.format ?? null, issue };
+    if (c.spilled) view.spilled = true;
+    if (c.why) view.why = c.why;
     const f = this.fieldAt(row, col);
     if (f && inPanel(f.type)) {
       view.panel = true;
       // JSON that reads shows as its summary; anything else as it is, so the problem shows.
-      if (typeof value === "string" && !formula) {
+      if (!c.formula) {
         try {
-          view.text = summary(this.project.schema, f.type, JSON.parse(value));
+          view.text = summary(this.project.schema, f.type, JSON.parse(c.input));
         } catch {
           // not JSON: shown as typed
         }
@@ -205,15 +216,8 @@ export class SheetGrid {
 
   /** The spill a cell is part of (its formula's or a spilled cell), as grid indexes; null if none. */
   spillAt(row: number, col: number): { x: number; y: number; width: number; height: number } | null {
-    const r = this.rowIds[row];
-    const c = this.colIds[col];
-    if (r === undefined || c === undefined) return null;
-    const a = this.project.engine.spillArea(this.sheet, r, c);
-    if (!a) return null;
-    const s = this.project.wb.sheet(this.sheet);
-    const y = s.rows.posOf(a.row);
-    const x = s.cols.posOf(a.col);
-    return x === null || y === null ? null : { x: x - 1, y: y - 1, width: a.cols, height: a.rows };
+    const c = this.data.row(row)?.cells[col];
+    return c ? (c.spill ?? null) : null;
   }
 
   /**
@@ -225,7 +229,7 @@ export class SheetGrid {
    * sheet's columns and what it may become (DESIGN §6.3, §6.4); null for anything else.
    */
   fieldColumnsAt(type: string | null, col: number): { type: string; field: string; form: FieldColumns; split: boolean; spread: boolean; longest: number } | null {
-    if (this.kind !== "data" || type === null || col < 2) return null;
+    if (this.kind !== "data" || type === null || col < 2 || !this.whole) return null;
     const t = this.project.schema.types.get(type);
     if (!t || t.def.singleton) return null;
     const name = /^[A-Za-z_]\w*/.exec(this.columnName(type, col))?.[0];
@@ -243,6 +247,7 @@ export class SheetGrid {
 
   /** Change how a field sits in the columns, moving every row's value (Sapwood.setColumns). */
   setColumns(type: string, field: string, to: FieldColumns): { ops: Op[] } {
+    this.editable();
     const s = this.project.wb.sheet(this.sheet);
     try {
       return new Sapwood(this.project).setColumns(s.name, type, field, to, { pack: this.project.wb.packName(s.pack) });
@@ -254,12 +259,12 @@ export class SheetGrid {
 
   /** The row is marked "don't suggest moving" (DESIGN §7.4). */
   keptHere(row: number): boolean {
-    const id = this.rowIds[row];
-    return id !== undefined && (this.project.doc.sheets.get(this.sheet)?.rowFlags.get(id)?.has("keepHere") ?? false);
+    return this.data.row(row)?.keepHere === true;
   }
 
   /** Mark entities "don't suggest moving", or clear the mark. */
   keepHere(ids: readonly string[], on: boolean): { ops: Op[] } {
+    this.editable();
     const s = new Sapwood(this.project);
     try {
       return { ops: ids.flatMap((id) => s.set(id, { $keepHere: on }).ops) };
@@ -274,8 +279,9 @@ export class SheetGrid {
     return this.colIds[col];
   }
 
-  rowId(row: number): RowId {
-    return this.rowIds[row]!;
+  /** A row's stable ID; undefined past the sheet's end, or while it's on its way. */
+  rowId(row: number): RowId | undefined {
+    return this.data.row(row)?.id;
   }
 
   fieldAt(row: number, col: number): CellField | null {
@@ -329,13 +335,14 @@ export class SheetGrid {
 
   /** What column A makes the row (§6.2). */
   rowClass(row: number): RowClass {
-    const r = this.rowIds[row];
-    if (r === undefined || this.kind !== "data") return { kind: "scratch" };
-    let k = this.classes.get(r);
+    const r = this.data.row(row);
+    if (!r || this.kind !== "data") return { kind: "scratch" };
+    let k = this.classes.get(row);
     if (!k) {
-      const a = this.colIds[0] === undefined ? "" : this.project.inputAt(this.sheet, r, this.colIds[0]);
+      const c = r.cells[0];
+      const a = c ? c.input : "";
       k = a.startsWith("=") ? { kind: "error", message: "Column A can't be a formula" } : classify(this.project.schema, a);
-      this.classes.set(r, k);
+      this.classes.set(row, k);
     }
     return k;
   }
@@ -429,21 +436,21 @@ export class SheetGrid {
 
   /** Whether rows or columns at [from, from+count) may be deleted or moved. */
   canChange(axis: Axis, from: number, count: number): boolean {
-    const len = axis === "row" ? this.rowIds.length : this.colIds.length;
+    const len = axis === "row" ? this.data.total : this.colIds.length;
     if (count < 1 || from < 0 || from >= len) return false;
     return axis === "row" || from >= this.fixedCols();
   }
 
   /** Insert `count` rows or columns before `at` (0-based; at the end is fine). Not before A or B on a data sheet. */
   insert(axis: Axis, at: number, count: number): { ops: Op[] } {
-    const len = axis === "row" ? this.rowIds.length : this.colIds.length;
+    const len = axis === "row" ? this.data.total : this.colIds.length;
     if (count < 1 || at > len || (axis === "col" && at < this.fixedCols())) return { ops: [] };
     return this.all(() => [...this.pins(axis, at < len), this.project.insert(this.sheet, axis, at + 1, count)]);
   }
 
   /** Delete rows or columns. Formulas that pointed into them show #REF!. */
   remove(axis: Axis, from: number, count: number): { ops: Op[] } {
-    const len = axis === "row" ? this.rowIds.length : this.colIds.length;
+    const len = axis === "row" ? this.data.total : this.colIds.length;
     if (!this.canChange(axis, from, count)) return { ops: [] };
     const n = Math.min(count, len - from);
     return this.all(() => [...this.pins(axis, true), this.project.remove(this.sheet, axis, from + 1, n)]);
@@ -451,7 +458,7 @@ export class SheetGrid {
 
   /** Move `count` rows or columns at `from` so the first ends up at `to` (0-based), as Glide reports a drag. */
   move(axis: Axis, from: number, count: number, to: number): { ops: Op[] } {
-    const len = axis === "row" ? this.rowIds.length : this.colIds.length;
+    const len = axis === "row" ? this.data.total : this.colIds.length;
     if (!this.canChange(axis, from, count) || to < 0 || to >= len || (axis === "col" && to < this.fixedCols()) || to === from) return { ops: [] };
     const n = Math.min(count, len - from);
     // Where they end up is where they go once taken out: Project.move counts the same way, 1-based.
@@ -463,7 +470,7 @@ export class SheetGrid {
    * data sheet, in order. Empty if nothing can go.
    */
   movable(axis: Axis, indices: Iterable<number>): number[] {
-    const len = axis === "row" ? this.rowIds.length : this.colIds.length;
+    const len = axis === "row" ? this.data.total : this.colIds.length;
     const from = axis === "col" ? this.fixedCols() : 0;
     return [...new Set(indices)].filter((i) => i >= from && i < len).sort((a, b) => a - b);
   }
@@ -490,7 +497,7 @@ export class SheetGrid {
     // The fields are pinned to their columns first; if nothing then moves, that's undone.
     const res = this.all(() => {
       const pins = this.pins(axis, true);
-      const len = axis === "row" ? this.rowIds.length : this.colIds.length;
+      const len = axis === "row" ? this.data.total : this.colIds.length;
       const room = before > len ? [this.project.insert(this.sheet, axis, len + 1, before - len)] : [];
       const e = this.project.moveSet(this.sheet, axis, set.map((i) => i + 1), before + 1);
       if (e.ops.length) return [...pins, ...room, e];
@@ -545,6 +552,7 @@ export class SheetGrid {
 
   /** Edits made one after another, as one: if one fails, those before it are taken back. */
   private all(first: () => Edit[], rest: (edits: Edit[]) => void = () => {}): { ops: Op[] } {
+    this.editable();
     const edits: Edit[] = [];
     try {
       edits.push(...first());

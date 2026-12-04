@@ -6,11 +6,11 @@
 
 import { useMemo, useState } from "react";
 import { ApiError, Sapwood, type MoveReport, type Op, type Project } from "@thek42/sapwood-core";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   /** The entities asked for, by ID. */
   ids: string[];
   /** The pack to start on (from a suggestion), by name. */

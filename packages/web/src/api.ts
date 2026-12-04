@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { Conflict, DocJson, EntityJson, Op, Patch } from "@thek42/sapwood-core";
+import type { Conflict, DocJson, EntityJson, Op, OutlineJson, Patch, RowsJson } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -156,6 +156,10 @@ export class ApiError extends Error {
   }
 }
 
+/** A branch's head, or a task. */
+export type Place = { branch: string } | { task: number };
+const placePath = (at: Place): string => ("task" in at ? `/api/tasks/${at.task}` : `/api/branches/${encodeURIComponent(at.branch)}`);
+
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 const seg = encodeURIComponent;
@@ -223,6 +227,10 @@ export class Api {
   /** A new task, your current one, taking the branch back to the commit's state. */
   restore = (b: string, commit: string) => this.call<TaskStatus>("POST", `/api/branches/${seg(b)}/restore`, { commit });
   headDoc = (b: string) => this.call<{ doc: DocJson }>("GET", `/api/branches/${seg(b)}/doc`);
+  /** A head's or a task's outline: the project without its rows, with counts (DESIGN §12.4 step 5). */
+  outline = (at: Place) => this.call<OutlineJson>("GET", `${placePath(at)}/outline`);
+  /** Rows of a sheet, a window at a time, as the grid shows them. */
+  rows = (at: Place, sheet: string, from: number, count: number) => this.call<RowsJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows?from=${from}&count=${count}`);
 
   tasks = (b: string, state: TaskState = "open") => this.call<TaskInfo[]>("GET", `/api/branches/${seg(b)}/tasks?state=${state}`);
   currentTask = (b: string) => this.call<TaskInfo | null>("GET", `/api/branches/${seg(b)}/tasks/current`);

@@ -15,7 +15,7 @@ import { Hono, type Context } from "hono";
 import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  ApiError, checkOps, docToJson, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, Sapwood, whereFilter,
+  ApiError, checkOps, docToJson, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter,
   type ApiErrorCode, type ExportFile, type JsonValue, type Patch, type QueryOptions,
 } from "@thek42/sapwood-core";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
@@ -608,6 +608,25 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   app.get(`${prefix}/doc`, (c) => {
     const p = place(c);
     return c.json({ doc: docToJson(p.s.doc), ...(p.task ? { task: p.task } : {}) });
+  });
+  /**
+   * What the web app reads of a large project, rather than the whole document (DESIGN §12.4
+   * step 5): the project without its rows, with counts; and a sheet's rows a window at a time,
+   * `?from=&count=` (0-based, at most ROWS_PAGE), as the grid shows them. While a full
+   * validation is due, both say how far it has got rather than give issues, and it's run in
+   * the background.
+   */
+  app.get(`${prefix}/outline`, (c) => {
+    const s = place(c).s;
+    const o = s.outline();
+    if ("validating" in o.validation) background.want(s);
+    return c.json(o);
+  });
+  app.get(`${prefix}/sheets/:sheet/rows`, (c) => {
+    const s = place(c).s;
+    const r = s.rows(c.req.param("sheet")!, Number(c.req.query("from") ?? 0), Number(c.req.query("count") ?? ROWS_PAGE));
+    if (r.validating) background.want(s);
+    return c.json(r);
   });
   app.get(`${prefix}/entities/:id`, (c) => c.json(place(c).s.get(c.req.param("id")!)));
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));

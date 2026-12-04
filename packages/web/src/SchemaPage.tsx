@@ -6,14 +6,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { formatSchema, parseSchema, Sapwood, type CellAddress, type Schema } from "@thek42/sapwood-core";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { previewSchema } from "./schema.ts";
 import { SchemaForms, type Selected } from "./SchemaForms.tsx";
 import type { Section } from "./schemaEdit.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   /** A Developer, in a task that can be edited (or one to be made). */
   canEdit: boolean;
   /** Send the YAML; the reason if it's refused. */

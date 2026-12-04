@@ -95,6 +95,26 @@ describe("a server with a full validation under way", () => {
     expect((await get(`/api/tasks/${t.id}/validate?limit=0`)).json).toMatchObject({ errors: 1 });
   });
 
+  it("has the outline and rows say how far it has got, then give the counts and issues", async () => {
+    const { repo, get } = setup();
+    const o = await get("/api/branches/main/outline");
+    expect(o.status).toBe(200);
+    expect(o.json.validation).toMatchObject({ validating: expect.any(Object) });
+    expect(repo.background.size).toBe(1);
+    const sheet = Object.keys(o.json.rows as object)[0]!;
+    expect((o.json.rows as Record<string, number>)[sheet]).toBe(6000);
+    const r = await get(`/api/branches/main/sheets/${sheet}/rows?from=10&count=5`);
+    expect(r.json).toMatchObject({ from: 10, total: 6000, validating: expect.any(Object) });
+    expect((r.json.rows as unknown[]).length).toBe(5);
+    await repo.background.idle();
+    expect((await get("/api/branches/main/outline")).json.validation).toMatchObject({ errors: 1, warnings: 0 });
+    const last = Object.keys(o.json.rows as object).at(-1)!;
+    const end = await get(`/api/branches/main/sheets/${last}/rows?from=5999&count=5`);
+    expect(end.json.validating).toBeUndefined();
+    expect(end.json.rows).toEqual([expect.objectContaining({ issues: [expect.objectContaining({ col: 3, level: "error" })] })]); // the last item's next
+    expect((await get("/api/branches/main/sheets/nope/rows")).status).toBe(404);
+  });
+
   it("waits for it when asked", async () => {
     const { get } = setup();
     expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);

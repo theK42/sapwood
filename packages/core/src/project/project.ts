@@ -221,6 +221,8 @@ export class Project {
   private reads = new Map<SheetId, Map<RowId, RowRead>>();
   /** Each data sheet's types' fields and columns, shared by the entities read with them; dropped with the sheet's reads. */
   private shapes = new Map<SheetId, Map<string, FieldShape>>();
+  /** Goes up with every change applied: for caches of what's read from the project. */
+  changes = 0;
   /** What's been read again since validation last asked (takeReadChanges). */
   private readLog: ReadChanges = { all: true, sheets: new Set(), rows: new Map() };
   /** Every schema ID this project has held, so none is given out again (see freshSchemaId). */
@@ -354,6 +356,7 @@ export class Project {
 
   /** Bring the workbook and engine in line with an op just applied to the document. */
   private mirror(op: Op): void {
+    this.changes++;
     const e = this.engine;
     // Sheets and packs coming, going, moving or renamed: validation goes over everything (sheet
     // names are in its messages, and packs decide what references reach).

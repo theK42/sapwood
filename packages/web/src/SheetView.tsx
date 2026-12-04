@@ -75,8 +75,13 @@ const empty = (): GridSelection => ({ columns: CompactSelection.empty(), rows: C
 
 export function SheetView(p: SheetProps) {
   const tick = useSource(p.source);
-  const exists = p.source.project.wb.sheets.has(p.sheet);
-  const g = useMemo(() => (exists ? new SheetGrid(p.source.project, p.sheet) : null), [p.source, p.sheet, tick, exists]);
+  const outline = p.source.outline;
+  const exists = outline.project.wb.sheets.has(p.sheet);
+  // The rows come through the source: worked out here from the whole project, or read from the server.
+  const g = useMemo(
+    () => (exists ? new SheetGrid(outline.project, p.sheet, { rows: p.source.sheetRows(p.sheet), counts: outline.counts ? (outline.counts.sheets[p.sheet] ?? [0, 0]) : null, whole: p.source.project }) : null),
+    [p.source, outline, p.sheet, tick, exists],
+  );
   const ref = useRef<DataEditorRef>(null);
   const bar = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState<GridSelection>(() => ({ ...empty(), current: { cell: [1, 0], range: { x: 1, y: 0, width: 1, height: 1 }, rangeStack: [] } }));
@@ -103,14 +108,14 @@ export function SheetView(p: SheetProps) {
     };
     requestAnimationFrame(frame);
   };
-  // A new error from an edit flashes; the errors a sheet opens with don't.
-  const errorKeys = useRef<Set<string> | null>(null);
+  // A new error from an edit flashes; the errors a sheet opens with, or a row brings as it's read, don't.
+  const errorKeys = useRef<{ keys: Set<string>; rows: Set<string> } | null>(null);
   useEffect(() => {
     if (!g) return;
     const errs = g.issueCells().filter((c) => c.issue.level === "error");
     const before = errorKeys.current;
-    errorKeys.current = new Set(errs.map((c) => c.key));
-    if (before) flash(errs.filter((c) => !before.has(c.key)).map((c) => ({ ...c, color: ISSUE.error })));
+    errorKeys.current = { keys: new Set(errs.map((c) => c.key)), rows: g.loadedRows() };
+    if (before) flash(errs.filter((c) => !before.keys.has(c.key) && before.rows.has(c.key.slice(0, c.key.indexOf("|")))).map((c) => ({ ...c, color: ISSUE.error })));
   }, [g]);
 
   // Going to a cell, from the issues panel.
@@ -130,8 +135,9 @@ export function SheetView(p: SheetProps) {
   const cur = selection.current?.cell;
   /** A cell by its stable IDs, for the panel; null past the sheet's end. */
   const cellAt = (row: number, col: number): PanelCell | null => {
-    const s = p.source.project.wb.sheet(p.sheet);
-    return row < s.rows.length && col < s.cols.length ? { sheet: p.sheet, row: s.rows.idAt(row + 1), col: s.cols.idAt(col + 1) } : null;
+    const r = g?.rowId(row);
+    const c = g?.colId(col);
+    return r !== undefined && c !== undefined ? { sheet: p.sheet, row: r, col: c } : null;
   };
   const openPanel = (row: number, col: number) => {
     const at = cellAt(row, col);
@@ -158,7 +164,11 @@ export function SheetView(p: SheetProps) {
     });
   }, [g, headerType, widths]);
 
-  const getCellContent = useCallback(([col, row]: Item): GridCell => cellContent(g!.cell(row, col), p.canEdit, theme), [g, p.canEdit, theme]);
+  // A row still on its way from the server shows as loading.
+  const getCellContent = useCallback(
+    ([col, row]: Item): GridCell => (g!.pending(row) ? { kind: GridCellKind.Loading, allowOverlay: false } : cellContent(g!.cell(row, col), p.canEdit, theme)),
+    [g, p.canEdit, theme],
+  );
 
   const drawCell = useCallback<DrawCellCallback>(
     (args, drawContent) => {
@@ -322,7 +332,7 @@ export function SheetView(p: SheetProps) {
   // IDs suggested as a ref is typed: in the formula bar, and in the cell (through Glide's editor).
   const barText = draft ?? (cur && g ? g.cell(cur[1], cur[0]).input : "");
   const sug = useSuggest({
-    project: p.source.project,
+    project: p.source.project ?? outline.project,
     target: p.canEdit && cur && g ? g.refAt(cur[1], cur[0]) : null,
     text: barText,
     input: bar,
@@ -371,7 +381,7 @@ export function SheetView(p: SheetProps) {
   // A spill's outline, as in Excel and Sheets, while its formula or one of its cells is selected.
   const spillRange = cur ? g.spillAt(cur[1], cur[0]) : null;
   const spillOutline: Highlight | null = spillRange && { color: `${REF_COLORS[0]}00`, range: spillRange, style: "solid" };
-  const types = [...p.source.project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => t.def.name);
+  const types = [...outline.project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => t.def.name);
   return (
     <div className="sheet">
       <div className="sheet-bar">
@@ -663,7 +673,7 @@ function SheetMenu(p: {
   const fixed = g.kind === "data" ? 2 : 0;
   // What the cell is about: the ID it defines or names, and its row's type.
   const c = p.at.cell;
-  const ids = c && g.kind === "data" ? idsAt(g.project, g.sheet, c.row, c.col) : { defines: null, names: [] };
+  const ids = c && g.kind === "data" && g.whole ? idsAt(g.whole, g.sheet, c.row, c.col) : { defines: null, names: [] as string[] };
   const rowType = c ? g.rowType(c.row) : null;
   const type = rowType && !g.project.schema.types.get(rowType)?.def.singleton ? rowType : null;
   const quote = (id: string) => `“${id.length > 24 ? id.slice(0, 23) + "…" : id}”`;
@@ -674,18 +684,18 @@ function SheetMenu(p: {
       item(`Go to ${quote(id)}`, true, () => p.navigate((s) => s.goToDefinition(id))),
       item(`Find references to ${quote(id)}`, true, () => p.navigate((s) => s.findRefs(id))),
     ]),
-    ...(c && g.rowClass(c.row).kind === "entity" ? [item("Open in the form", true, () => p.navigate((s) => s.openForm?.({ sheet: g.sheet, row: g.rowId(c.row) })))] : []),
+    ...(c && g.whole && g.rowClass(c.row).kind === "entity" ? [item("Open in the form", true, () => p.navigate((s) => s.openForm?.({ sheet: g.sheet, row: g.rowId(c.row)! })))] : []),
     ...(type && p.canEdit ? [item(`New ${type}…`, true, () => p.navigate((s) => s.newEntity?.(type, g.project.wb.sheet(g.sheet).pack)))] : []),
-    ...(type ? [item(`Show every ${type}`, true, () => p.navigate((s) => s.openType(type)))] : []),
+    ...(type && g.whole ? [item(`Show every ${type}`, true, () => p.navigate((s) => s.openType(type)))] : []),
     // History: of the entity on this row, and of this cell.
-    ...(c && g.rowClass(c.row).kind === "entity" && g.cell(c.row, 1).input.trim() ? [item(`History of “${g.cell(c.row, 1).input.trim()}”`, true, () => p.navigate((s) => s.history?.({ kind: "entity", id: g.cell(c.row, 1).input.trim() })))] : []),
+    ...(c && g.whole && g.rowClass(c.row).kind === "entity" && g.cell(c.row, 1).input.trim() ? [item(`History of “${g.cell(c.row, 1).input.trim()}”`, true, () => p.navigate((s) => s.history?.({ kind: "entity", id: g.cell(c.row, 1).input.trim() })))] : []),
     // Wizards that go where you are: at this row.
     ...(p.canEdit && g.kind === "data" && p.at.whole !== "col"
       ? g.project.schema.schema.wizards
           .filter((w) => w.position === "cursor")
           .map((w) => item(`Run “${w.title ?? w.name}” here…`, true, () => p.navigate((s) => s.runWizard?.(w.name, { sheet: g.name, pack: g.project.wb.packName(g.project.wb.sheet(g.sheet).pack), row: r.row + 1 }))))
       : []),
-    ...(c && c.row < g.liveRows && g.colId(c.col) ? [item("History of this cell", true, () => p.navigate((s) => s.history?.({ kind: "cell", sheet: g.sheet, row: g.rowId(c.row), col: g.colId(c.col)!, label: `${g.name}!${g.address(c.row, c.col)}` })))] : []),
+    ...(c && g.whole && c.row < g.liveRows && g.colId(c.col) ? [item("History of this cell", true, () => p.navigate((s) => s.history?.({ kind: "cell", sheet: g.sheet, row: g.rowId(c.row)!, col: g.colId(c.col)!, label: `${g.name}!${g.address(c.row, c.col)}` })))] : []),
     // The entities in the rows the menu is for: moved to another pack, together.
     ...(() => {
       if (!p.canEdit || g.kind !== "data" || p.at.whole === "col") return [];

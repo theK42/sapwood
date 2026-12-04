@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { ApiError as CoreApiError, Sapwood, type Op, type Project } from "@thek42/sapwood-core";
 import type { Api, CellChange, EntityChange } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { entityDiff, restoreFields } from "./historyView.ts";
 import { ago } from "./hooks.ts";
 
@@ -18,7 +18,7 @@ interface Props {
   api: Api;
   branch: string;
   of: HistoryOf;
-  source: Source;
+  source: LocalSource;
   canEdit: boolean;
   edit(fn: (p: Project) => { ops: Op[] }): void;
   openCommit(id: string): void;

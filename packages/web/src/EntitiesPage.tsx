@@ -16,11 +16,11 @@ import { FormPanel, NewEntityPanel, type FormRow } from "./FormPanel.tsx";
 import { MultiForm } from "./MultiForm.tsx";
 import { inOrder, moveIn, saveOrder, savedOrder } from "./typeOrder.ts";
 import { armDrag, noDragFromFields } from "./reorder.tsx";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   type: string | null;
   id: string | null;
   canEdit: boolean;

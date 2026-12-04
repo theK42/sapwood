@@ -2,12 +2,12 @@
 // the home page or the sheet, kept current as the task changes. Clicking one goes there.
 
 import { useMemo } from "react";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { refList, type RefItem } from "./refs.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   id: string;
   jump(at: RefItem): void;
   close(): void;

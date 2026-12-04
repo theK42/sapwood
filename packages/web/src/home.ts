@@ -3,7 +3,8 @@
 // Issues that aren't on any sheet, such as a missing required singleton field, are the
 // project's own.
 
-import { rootPack, type Doc, type Issue } from "@thek42/sapwood-core";
+import { rootPack, type Doc, type Issue, type SheetDoc } from "@thek42/sapwood-core";
+import type { Outline } from "./view.ts";
 
 export interface Counts {
   errors: number;
@@ -43,13 +44,23 @@ export function packTree(doc: Doc, issues: readonly Issue[]): Tree {
     if (i.level === "error") c.errors++;
     else c.warnings++;
   }
+  return treeOf(doc, (id) => bySheet.get(id) ?? { errors: 0, warnings: 0 }, project, (s) => s.rows.order.length - s.rows.dead.size);
+}
+
+/** The tree from an outline (DESIGN §12.4 step 5): its counts, and rows by sheet. No counts while a full validation is under way. */
+export function outlineTree(o: Outline): Tree {
+  const c = o.counts;
+  const counts = (x: readonly [number, number] | undefined): Counts => ({ errors: x?.[0] ?? 0, warnings: x?.[1] ?? 0 });
+  return treeOf(o.project.doc, (id) => counts(c?.sheets[id]), counts(c?.project), (s) => o.rows(s.id));
+}
+
+function treeOf(doc: Doc, bySheet: (id: string) => Counts, project: Counts, rows: (s: SheetDoc) => number): Tree {
   const node = (id: string): PackNode => {
     const p = doc.packs.get(id)!;
     const sheets: SheetNode[] = [];
     for (const s of doc.sheets.values()) {
       if (s.pack !== id) continue;
-      const c = bySheet.get(s.id) ?? { errors: 0, warnings: 0 };
-      sheets.push({ id: s.id, name: s.name, kind: s.kind, rows: s.rows.order.length - s.rows.dead.size, ...c });
+      sheets.push({ id: s.id, name: s.name, kind: s.kind, rows: rows(s), ...bySheet(s.id) });
     }
     const packs = [...doc.packs.values()].filter((q) => q.parent === id).map((q) => node(q.id));
     const sum = (k: keyof Counts) => sheets.reduce((n, s) => n + s[k], 0) + packs.reduce((n, q) => n + q[k], 0);

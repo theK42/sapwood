@@ -5,11 +5,11 @@
 
 import { useMemo, useState } from "react";
 import { ApiError, Sapwood, type Op, type Project } from "@thek42/sapwood-core";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   /** A pack's name: suggestions for it and its sub-packs. Else the whole project. */
   pack: string | null;
   canEdit: boolean;

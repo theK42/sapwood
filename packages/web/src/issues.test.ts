@@ -52,9 +52,11 @@ describe("the issues panel's list", () => {
     expect(after.map((x) => x.row)).toEqual(dup.map((x) => x.row! + 2));
     // On the grid: the row's issue shows on column A, and its number is marked.
     const g = new SheetGrid(p, s);
+    expect(g.issueCells()).toEqual([]); // among the rows read so far: none yet
+    expect(g.rowLevel(0)).toBe(null); // reads the first rows
     const cells = g.issueCells();
+    expect(cells.length).toBeGreaterThan(0);
     expect(cells.every((c) => c.row >= 2)).toBe(true);
-    expect(g.rowLevel(0)).toBe(null);
     expect(g.rowLevel(cells[0]!.row)).toBe("error");
   });
 });

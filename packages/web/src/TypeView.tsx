@@ -7,7 +7,7 @@ import "@glideapps/glide-data-grid/dist/index.css";
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Item } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Issue, Op, PackId, Project } from "@thek42/sapwood-core";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { idsAt } from "./refs.ts";
 import { cellContent, drawIssue, ISSUE, useTheme } from "./SheetView.tsx";
@@ -19,7 +19,7 @@ import { RefCellEditor, RefEditorContext, useSuggest } from "./Suggest.tsx";
 import type { RefTarget } from "./suggest.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   type: string;
   canEdit: boolean;
   edit(fn: (p: Project) => { ops: Op[] }): void;

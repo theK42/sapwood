@@ -5,12 +5,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, parseType, Sapwood, type FieldDef, type FieldType, type Project, type WizardCursor, type WizardDef, type WizardReport } from "@thek42/sapwood-core";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { Fields, RefScope } from "./ValuePanel.tsx";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   name: string;
   cursor?: WizardCursor | undefined;
   canEdit: boolean;

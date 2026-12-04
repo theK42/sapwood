@@ -1,17 +1,30 @@
 // A branch head, read only: what the home page shows when you have no task on the branch.
 // Read again when the head moves.
 
-import { docFromJson, Project } from "@thek42/sapwood-core";
+import { docFromJson, Project, type SheetId } from "@thek42/sapwood-core";
 import type { Api } from "./api.ts";
+import { LocalView, type Outline, type SheetRows } from "./view.ts";
 
-/** What the home page reads from: a task's session, or a head. */
+/**
+ * What the features read from (DESIGN §12.4 step 5): a task's session or a head, held here
+ * whole (a local source), or read through the server a window at a time (a server source).
+ */
 export interface Source {
-  readonly project: Project;
+  /** The whole project, when it's held here; null when it's read through the server. */
+  readonly project: Project | null;
+  readonly outline: Outline;
+  sheetRows(sheet: SheetId): SheetRows;
   subscribe(fn: () => void): () => void;
 }
 
-export class HeadView implements Source {
+/** A source holding the whole project: what the features not yet read through the outline and rows need. */
+export type LocalSource = Source & { readonly project: Project };
+
+export const isLocal = (s: Source | null): s is LocalSource => s !== null && s.project !== null;
+
+export class HeadView implements LocalSource {
   project: Project;
+  private readonly view = new LocalView(() => this.project);
   readonly branch: string;
   private readonly api: Pick<Api, "headDoc">;
   private readonly listeners = new Set<() => void>();
@@ -26,6 +39,14 @@ export class HeadView implements Source {
 
   static async open(api: Pick<Api, "headDoc">, branch: string): Promise<HeadView> {
     return new HeadView(api, branch, Project.fromDoc(docFromJson((await api.headDoc(branch)).doc)));
+  }
+
+  get outline(): Outline {
+    return this.view.outline;
+  }
+
+  sheetRows(sheet: SheetId): SheetRows {
+    return this.view.sheetRows(sheet);
   }
 
   subscribe(fn: () => void): () => void {

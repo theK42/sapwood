@@ -2,12 +2,12 @@
 // home page or the sheet, ISSUE_PAGE at a time. Clicking one opens its sheet at its cell.
 
 import { useMemo, useState } from "react";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { ISSUE_PAGE, issueGroups, issueList, type IssueItem } from "./issues.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   /** The open sheet, if any: the panel can keep to it. */
   sheet: string | null;
   jump(item: IssueItem): void;

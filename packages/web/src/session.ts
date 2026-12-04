@@ -9,8 +9,10 @@
 // applies there is dropped, and said so. Undo and redo are the server's (they survive a
 // reload, and take back edits made elsewhere too), so they wait for what's being sent.
 
-import { docFromJson, OpError, Project, type Op, type Patch } from "@thek42/sapwood-core";
+import { docFromJson, OpError, Project, type Op, type Patch, type SheetId } from "@thek42/sapwood-core";
 import { ApiError, type Api, type TaskInfo } from "./api.ts";
+import type { LocalSource } from "./head.ts";
+import { LocalView, type Outline, type SheetRows } from "./view.ts";
 
 /** What an edit gives back: the ops it applied (every Project edit returns these). */
 export interface Edited {
@@ -27,8 +29,9 @@ export interface SessionState {
 
 type ApiFor = Pick<Api, "taskDoc" | "writeOps" | "undo" | "redo" | "applySchema" | "patches">;
 
-export class TaskSession {
+export class TaskSession implements LocalSource {
   project: Project;
+  private readonly view = new LocalView(() => this.project);
   task: TaskInfo;
   notice: string | null = null;
   private readonly api: ApiFor;
@@ -50,6 +53,14 @@ export class TaskSession {
 
   get state(): SessionState {
     return { task: this.task, unsent: this.unsent.length, notice: this.notice };
+  }
+
+  get outline(): Outline {
+    return this.view.outline;
+  }
+
+  sheetRows(sheet: SheetId): SheetRows {
+    return this.view.sheetRows(sheet);
   }
 
   get editable(): boolean {

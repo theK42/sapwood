@@ -7,12 +7,12 @@
 // grid, a cell's entity in its form). Ctrl+K (⌘K) or / from anywhere goes to the box.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Source } from "./head.ts";
+import type { LocalSource } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { cellIndex, search, searchCells, type CellHit, type CellIndex, type Hit } from "./search.ts";
 
 interface Props {
-  source: Source;
+  source: LocalSource;
   /** Open a hit; `other`: the other way (an entity on its sheet, a type as a grid, a cell's entity in its form). */
   open(hit: Hit | CellHit, other: boolean): void;
 }

@@ -2,10 +2,12 @@
 // The branch is in the address (/branches/<name>), so a link or a reload keeps it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { colToNumber, type Op, type PackId, type Project, type WizardCursor } from "@thek42/sapwood-core";
+import { colToNumber, type Op, type OutlineJson, type PackId, type Project, type WizardCursor } from "@thek42/sapwood-core";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";
-import { HeadView } from "./head.ts";
+import { HeadView, isLocal, type Source } from "./head.ts";
+import { ServerSource, totalRows } from "./serverSource.ts";
+import { LOCAL_MAX_ROWS } from "./view.ts";
 import { ChangesPage, CommitPage, HistoryPage } from "./History.tsx";
 import { routeFromPath, routePath, TABS, tabOf, tabTarget, type Route, type Tab } from "./routes.ts";
 import { SearchBox } from "./SearchBox.tsx";
@@ -127,6 +129,20 @@ type Side =
   | { kind: "wizard"; name: string; cursor?: WizardCursor; n: number }
   | null;
 
+/** Whether the address asks for the server source whatever the project's size (`?source=server`): to try it on a small project. */
+const serverWanted = (): boolean => {
+  const asked = new URLSearchParams(location.search).get("source");
+  if (asked) sessionStorage.setItem("sapwood.source", asked); // kept as the address changes
+  return sessionStorage.getItem("sapwood.source") === "server";
+};
+
+/** Rows in a source's outline, for saying how large it is. */
+const totalLabel = (s: Source): string => {
+  let n = 0;
+  for (const id of s.outline.project.wb.sheets.keys()) n += s.outline.rows(id);
+  return n.toLocaleString();
+};
+
 function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   const [branches, setBranches] = useState<BranchInfo[]>([]);
   const [branch, setBranch] = useState<string>(branchFromPath() ?? "main");
@@ -194,8 +210,41 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     }
     return p;
   };
+  // A large project is read through the server (DESIGN §12.4 step 5): its head's outline says
+  // how large, before anything else is read. `?source=server` reads any project that way.
+  const [size, setSize] = useState<{ branch: string; large: boolean; outline: OutlineJson | null } | null>(null);
   useEffect(() => {
-    if (!current) return setSession(null);
+    let gone = false;
+    setSize(null);
+    api.outline({ branch }).then(
+      (o) => !gone && setSize({ branch, large: serverWanted() || totalRows(o) > LOCAL_MAX_ROWS, outline: o }),
+      () => !gone && setSize({ branch, large: false, outline: null }),
+    );
+    return () => void (gone = true);
+  }, [branch]);
+  const large = size?.branch === branch ? size.large : undefined;
+  const [remote, setRemote] = useState<ServerSource | null>(null);
+  useEffect(() => {
+    if (!large || current === undefined) return setRemote(null);
+    let gone = false;
+    let made: ServerSource | null = null;
+    const first = !current && size?.outline ? size.outline : undefined;
+    ServerSource.open(api, current ? { task: current.id } : { branch }, first).then(
+      (x) => {
+        made = x;
+        if (gone) x.close();
+        else setRemote(x);
+      },
+      () => {},
+    );
+    return () => {
+      gone = true;
+      made?.close();
+    };
+  }, [large, current?.id, branch]);
+
+  useEffect(() => {
+    if (!current || large !== false) return setSession(null);
     const id = current.id;
     let gone = false;
     openSession(id).then((x) => !gone && setSession(x), () => {});
@@ -205,16 +254,16 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
       opening.current.delete(id);
       void p?.then((x) => x.close(), () => {});
     };
-  }, [current?.id]);
+  }, [current?.id, large]);
   // The head, while you have no task, and until your task's session is ready (so a sheet
   // stays open while the first edit starts a task).
   useEffect(() => {
-    if (session) return setHead(null);
+    if (session || large !== false) return setHead(null);
     if (current !== null) return;
     let gone = false;
     void HeadView.open(api, branch).then((h) => !gone && setHead(h), () => {});
     return () => void (gone = true);
-  }, [session === null, current === null, branch]);
+  }, [session === null, current === null, branch, large]);
 
   // Events: tasks moving on, heads moving, branches made and discarded.
   useEffect(
@@ -223,14 +272,18 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
         message: (m) => {
           if (m.type === "task" && m.task.branch === branch) {
             session?.heard(m.task);
+            if (remote && "task" in remote.at && remote.at.task === m.task.id) void remote.reload();
             loadTasks();
             if (m.task.owner === me.login && ["switched", "created", "landed", "abandoned", "reopened"].includes(m.change)) loadCurrent();
           }
           if (m.type === "head" && m.branch === branch) {
             loadCommits();
             void head?.reload();
+            if (remote && "branch" in remote.at) void remote.reload();
             setHeadTick((n) => n + 1);
           }
+          // A full validation done: the counts and issues it gives.
+          if (m.type === "validation" && "errors" in m && remote && m.branch === branch && ("task" in remote.at ? m.task === remote.at.task : m.task === undefined)) void remote.reload();
           if (m.type === "branch") loadBranches();
         },
         reconnected: () => {
@@ -240,10 +293,11 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           loadCommits();
           void session?.reload();
           void head?.reload();
+          void remote?.reload();
         },
         signedOut,
       }),
-    [branch, session, head, me.login, loadBranches, loadCurrent, loadTasks, loadCommits, signedOut],
+    [branch, session, head, remote, me.login, loadBranches, loadCurrent, loadTasks, loadCommits, signedOut],
   );
 
   /** Your task's session, starting a task if you have none: your first edit starts one (§8.3). */
@@ -262,6 +316,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     return starting.current;
   };
   const edit = (fn: (p: Project) => { ops: Op[] }) => {
+    if (remote) return setNotice("This project is read through the server: it can't be edited here yet.");
     if (session) return void session.edit(fn);
     void ensureSession().then((s) => s.edit(fn), (e: unknown) => alert((e as Error).message));
   };
@@ -272,7 +327,10 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   };
   const mine = tasks.filter((t) => t.owner === me.login);
   const others = tasks.filter((t) => t.owner !== me.login);
-  const source = session ?? head;
+  const source: Source | null = remote ?? session ?? head;
+  /** The source holding the whole project: what the features not yet read through the server need. */
+  const local = isLocal(source) ? source : null;
+  const editHere = canEdit && !remote && (session ? session.editable : true);
   // For Admins: how many are asking for access, on the Admin tab; looked at every minute.
   const [asking, setAsking] = useState(0);
   const countAsking = () => {
@@ -299,7 +357,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     }
     if (h.kind === "sheet") return go(branch, { kind: "sheet", id: h.id });
     if (h.kind === "type") return go(branch, other ? { kind: "type", name: h.name } : { kind: "entities", type: h.name, id: null });
-    const pos = source?.project.wb.sheet(h.at.sheet).rows.posOf(h.at.row);
+    const pos = local?.project.wb.sheet(h.at.sheet).rows.posOf(h.at.row);
     if (other && pos) return goTo(h.at.sheet, pos - 1, null);
     go(branch, { kind: "entities", type: h.type, id: h.id });
   };
@@ -310,7 +368,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   /** Show a cell by its sheet's name and A1 address. */
   const goToCell = (sheetName: string, cell: string) => {
     if (!source) return;
-    const s = [...source.project.wb.sheets.values()].find((x) => x.name === sheetName);
+    const s = [...source.outline.project.wb.sheets.values()].find((x) => x.name === sheetName);
     const m = /^([A-Z]+)(\d+)$/.exec(cell);
     if (s && m) goTo(s.id, Number(m[2]) - 1, colToNumber(m[1]!) - 1);
   };
@@ -330,12 +388,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     setSide((x) => {
       if (!at) return x;
       if (x?.kind === "value" && panel && (x.at.sheet !== at.sheet || x.at.row !== at.row || x.at.col !== at.col)) return { kind: "value", at };
-      if (x?.kind === "form" && (x.at.sheet !== at.sheet || x.at.row !== at.row) && source && entityAt(source.project, at.sheet, at.row)) return { kind: "form", at: { sheet: at.sheet, row: at.row } };
+      if (x?.kind === "form" && (x.at.sheet !== at.sheet || x.at.row !== at.row) && local && entityAt(local.project, at.sheet, at.row)) return { kind: "form", at: { sheet: at.sheet, row: at.row } };
       return x;
     });
   const goToDefinition = (id: string) => {
-    if (!source) return;
-    const defs = refList(source.project, id).filter((x) => x.kind === "definition");
+    if (!local) return;
+    const defs = refList(local.project, id).filter((x) => x.kind === "definition");
     if (defs.length === 1) goTo(defs[0]!.sheet, defs[0]!.row, defs[0]!.col);
     else {
       findRefs(id); // none, or a duplicate: the panel says which
@@ -399,7 +457,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
             );
           })}
         </nav>
-        {source && <SearchBox source={source} open={openHit} />}
+        {local && <SearchBox source={local} open={openHit} />}
         <span className="spacer" />
         <a
           className={route.kind === "account" ? "me on" : "me"}
@@ -432,12 +490,17 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
         toggleIssues={() => setSide((x) => (x?.kind === "issues" ? null : { kind: "issues" }))}
         showChanges={(t) => go(branch, { kind: "changes", task: t })}
       />
+      {remote && (
+        <p className="large-note small muted" role="note">
+          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. Editing, search, forms and the other views come later.
+        </p>
+      )}
       {notice && (
         <p className="toast" role="status">
           {notice}
         </p>
       )}
-      <div className={side && source ? "work with-issues" : "work"}>
+      <div className={side && local ? "work with-issues" : "work"}>
       {!source ? (
         <main className="body">
           <p className="muted">Loading…</p>
@@ -447,7 +510,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           key={sheet}
           source={source}
           sheet={sheet}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           edit={edit}
           undo={() => void session?.undo()}
           redo={() => void session?.redo()}
@@ -465,12 +528,16 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           history={showHistory}
           runWizard={runWizard}
         />
-      ) : route.kind === "type" ? (
+      ) : !local && (route.kind === "type" || route.kind === "entities" || route.kind === "schema") ? (
+        <main className="body">
+          <p className="muted">Not yet for a project this large: open its sheets from the home page.</p>
+        </main>
+      ) : route.kind === "type" && local ? (
         <TypeView
           key={route.name}
-          source={source}
+          source={local}
           type={route.name}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           edit={edit}
           undo={() => void session?.undo()}
           redo={() => void session?.redo()}
@@ -486,12 +553,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           moveEntities={moveEntities}
           history={showHistory}
         />
-      ) : route.kind === "entities" ? (
+      ) : route.kind === "entities" && local ? (
         <EntitiesPage
-          source={source}
+          source={local}
           type={route.type}
           id={route.id}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           edit={edit}
           openType={(t) => go(branch, { kind: "entities", type: t, id: null })}
           showId={(t, id) => (t === route.type ? show : (r: Route) => go(branch, r))({ kind: "entities", type: t, id })}
@@ -501,10 +568,10 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           history={(id) => showHistory({ kind: "entity", id })}
           runWizard={(name) => runWizard(name)}
         />
-      ) : route.kind === "schema" ? (
+      ) : route.kind === "schema" && local ? (
         <SchemaPage
-          source={source}
-          canEdit={canEdit && (me.role === "developer" || me.role === "admin") && (session ? session.editable : true)}
+          source={local}
+          canEdit={editHere && (me.role === "developer" || me.role === "admin")}
           apply={async (yaml, force) => {
             try {
               return await (session ?? (await ensureSession())).applySchema(yaml, force);
@@ -515,7 +582,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           back={() => go(branch)}
           openEntity={(type, id) => go(branch, { kind: "entities", type, id })}
           goTo={(sheetName, cell) => {
-            const s = [...source.project.wb.sheets.values()].find((x) => x.name === sheetName);
+            const s = [...local.project.wb.sheets.values()].find((x) => x.name === sheetName);
             const m = /^([A-Z]+)(\d+)$/.exec(cell);
             if (s && m) goTo(s.id, Number(m[2]) - 1, colToNumber(m[1]!) - 1);
           }}
@@ -552,12 +619,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
         />
       ) : (
         <main className="body">
-          <Home suggestMoves={(pack) => setSide({ kind: "suggest", pack })} source={source} atHead={source === head} commits={commits} others={others} canSheets={canEdit && (session ? session.editable : true)} canPacks={canEdit && (me.role === "developer" || me.role === "admin") && (session ? session.editable : true)} edit={edit} open={(id) => go(branch, { kind: "sheet", id })} href={(id) => routePath(branch, { kind: "sheet", id })} showIssues={() => setSide({ kind: "issues" })} openType={(t) => go(branch, { kind: "type", name: t })} typeHref={(t) => routePath(branch, { kind: "type", name: t })} go={(r) => go(branch, r)} routeHref={(r) => routePath(branch, r)} />
+          <Home suggestMoves={(pack) => setSide({ kind: "suggest", pack })} source={source} atHead={remote ? "branch" in remote.at : source === head} commits={commits} others={others} canSheets={editHere} canPacks={editHere && (me.role === "developer" || me.role === "admin")} edit={edit} open={(id) => go(branch, { kind: "sheet", id })} href={(id) => routePath(branch, { kind: "sheet", id })} showIssues={() => setSide({ kind: "issues" })} openType={(t) => go(branch, { kind: "type", name: t })} typeHref={(t) => routePath(branch, { kind: "type", name: t })} go={(r) => go(branch, r)} routeHref={(r) => routePath(branch, r)} />
         </main>
       )}
-      {side?.kind === "issues" && source && (
+      {side?.kind === "issues" && local && (
         <IssuePanel
-          source={source}
+          source={local}
           sheet={sheet}
           close={() => setSide(null)}
           jump={(x) => {
@@ -565,21 +632,21 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           }}
         />
       )}
-      {side?.kind === "value" && source && (
+      {side?.kind === "value" && local && (
         <ValuePanel
-          source={source}
+          source={local}
           at={side.at}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           edit={edit}
           goTo={goTo}
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "form" && source && (
+      {side?.kind === "form" && local && (
         <FormPanel
-          source={source}
+          source={local}
           at={side.at}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           edit={edit}
           goTo={goTo}
           newEntity={newEntity}
@@ -588,13 +655,13 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "wizard" && source && (
+      {side?.kind === "wizard" && local && (
         <WizardPanel
           key={side.n}
-          source={source}
+          source={local}
           name={side.name}
           cursor={side.cursor}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           run={async (wizard, params, cursor) => {
             try {
               return await (session ?? (await ensureSession())).patch([{ op: "runWizard", wizard, params: params as never, ...(cursor ? { cursor } : {}) }]);
@@ -606,40 +673,40 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "history" && source && (
+      {side?.kind === "history" && local && (
         <HistoryPanel
           key={JSON.stringify(side.of)}
           api={api}
           branch={branch}
           of={side.of}
-          source={source}
-          canEdit={canEdit && (session ? session.editable : true)}
+          source={local}
+          canEdit={editHere}
           edit={edit}
           openCommit={(id) => go(branch, { kind: "commit", id })}
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "move" && source && (
-        <MovePanel key={side.n} source={source} ids={side.ids} pack={side.pack} canEdit={canEdit && (session ? session.editable : true)} edit={edit} close={() => setSide(null)} />
+      {side?.kind === "move" && local && (
+        <MovePanel key={side.n} source={local} ids={side.ids} pack={side.pack} canEdit={editHere} edit={edit} close={() => setSide(null)} />
       )}
-      {side?.kind === "suggest" && source && (
+      {side?.kind === "suggest" && local && (
         <SuggestPanel
           key={side.pack ?? ""}
-          source={source}
+          source={local}
           pack={side.pack}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           edit={edit}
           review={(ids, pack) => setSide((x) => ({ kind: "move", ids, pack, n: (x?.kind === "move" ? x.n : 0) + 1 }))}
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "new" && source && (
+      {side?.kind === "new" && local && (
         <NewEntityPanel
           key={side.n}
-          source={source}
+          source={local}
           type={side.type}
           pack={side.pack}
-          canEdit={canEdit && (session ? session.editable : true)}
+          canEdit={editHere}
           edit={edit}
           made={(at, row) => {
             setSide({ kind: "form", at });
@@ -648,7 +715,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "refs" && source && <RefsPanel key={side.id} source={source} id={side.id} close={() => setSide(null)} jump={(x) => goTo(x.sheet, x.row, x.col)} />}
+      {side?.kind === "refs" && local && <RefsPanel key={side.id} source={local} id={side.id} close={() => setSide(null)} jump={(x) => goTo(x.sheet, x.row, x.col)} />}
       </div>
     </div>
   );

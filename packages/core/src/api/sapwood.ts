@@ -32,6 +32,7 @@ import { Project, type Entity, type Issue, type SingletonEntry } from "../projec
 import { classify } from "../project/rows.ts";
 import { fullValidationDue, validate, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
+import { outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
 
 export type JsonValue = JsonOut;
 
@@ -279,6 +280,9 @@ function checkSchemaText(yaml: string, existing?: Schema): { schema: Schema; bad
 const badSchema = (bad: SchemaIssue[]): ApiError =>
   new ApiError("bad-schema", `The schema has problems:\n${bad.map((i) => `- ${i.path ? `${i.path}: ` : ""}${i.message}`).join("\n")}`);
 
+/** The most rows one read of a sheet gives (Sapwood.rows). */
+export const ROWS_PAGE = 1000;
+
 export class Sapwood {
   readonly project: Project;
   private done: Change[] = [];
@@ -430,6 +434,22 @@ export class Sapwood {
   /** Run a full validation that's due for about `ms`: how far it has got, or null once it's done (or none was due). */
   validateSlice(ms: number): ValidationProgress | null {
     return validationSlice(this.project, ms);
+  }
+
+  /**
+   * What the web app reads (DESIGN §12.4 step 5): the project without its rows, with counts.
+   * Validation's counts only if it's up to date: while a full one is due, how far it has got.
+   */
+  outline(): OutlineJson {
+    return outlineJson(this.project);
+  }
+
+  /** Rows `from` to `from + count` (0-based, at most ROWS_PAGE) of a sheet, by its ID, as the grid shows them. */
+  rows(sheet: SheetId, from: number, count: number): RowsJson {
+    if (!this.project.wb.sheets.has(sheet)) throw new ApiError("not-found", `No sheet ${sheet}`);
+    const at = Math.max(0, Math.floor(from) || 0);
+    const n = Math.max(0, Math.min(ROWS_PAGE, Math.floor(count) || 0));
+    return sheetRows(this.project, sheet, at, n);
   }
 
   /** Every issue, described: to tell what a change added (newIssues). */
