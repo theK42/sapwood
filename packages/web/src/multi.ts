@@ -3,8 +3,7 @@
 // every one of them as one change, except where a formula computes it (left as it is). Apart
 // from React, so it's tested in Node.
 
-import type { Entity, FieldDef, JsonValue, Patch, Project } from "@thek42/sapwood-core";
-import { formOf } from "./form.ts";
+import { formAt, validate, type Entity, type FieldDef, type FormJson, type JsonValue, type Patch, type Project } from "@thek42/sapwood-core";
 
 export interface MultiField {
   def: FieldDef;
@@ -43,10 +42,14 @@ export function canon(v: unknown): string {
 export function multiFormOf(project: Project, entities: Entity[]): MultiForm {
   const types = new Set(entities.map((e) => e.type));
   const type = types.size === 1 ? [...types][0]! : null;
-  const forms = entities.map((e) => formOf(project, e));
+  validate(project); // a project held here is validated in full at once: it's small
+  const forms = entities.map((e) => formAt(project, e.at.sheet, e.at.row)).filter((f): f is FormJson => f !== null);
+  const defs = new Map((type === null ? [] : (project.schema.types.get(type)?.fields ?? [])).map((f) => [f.def.name, f.def]));
   const fields: MultiField[] = [];
   if (type !== null)
     forms[0]?.fields.forEach((f0, i) => {
+      const def = defs.get(f0.name);
+      if (!def) return;
       const seen = new Map<string, unknown>();
       const computed: string[] = [];
       let withIssues = 0;
@@ -54,11 +57,11 @@ export function multiFormOf(project: Project, entities: Entity[]): MultiForm {
         const f = form.fields[i]!;
         const k = canon(f.value);
         if (!seen.has(k)) seen.set(k, f.value);
-        if (f.formula !== null && form.entity.id !== null) computed.push(form.entity.id);
+        if (f.formula !== null && form.id !== null) computed.push(form.id);
         if (f.issues.length) withIssues++;
       });
       const values = [...seen.values()];
-      fields.push({ def: f0.def, value: values.length === 1 ? values[0] : undefined, same: values.length === 1, values, computed, withIssues });
+      fields.push({ def, value: values.length === 1 ? values[0] : undefined, same: values.length === 1, values, computed, withIssues });
     });
   let errors = 0;
   let warnings = 0;

@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject } from "@thek42/sapwood-core";
+import { idSuggestions, loadProject, validate, type IdTarget, type Project } from "@thek42/sapwood-core";
 import { SheetGrid } from "./grid.ts";
-import { candidates, complete, suggest, tokenAt, type Candidate } from "./suggest.ts";
+import { complete, tokenAt } from "./suggest.ts";
+
+/** Every ID a ref may be, as a picker lists them to browse. */
+const candidates = (p: Project, t: IdTarget) => (validate(p), idSuggestions(p, t, "", 500)!).items;
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
@@ -61,13 +64,14 @@ describe("the IDs a ref may point at", () => {
 });
 
 describe("typing an ID", () => {
-  const c = (id: string): Candidate => ({ id, type: "T", where: "S" });
-  const all = ["BlasterBolt", "HeavyBolt", "bolt_small", "Laser", "aboltz"].map(c);
-
   it("offers those it starts first, then at a word break, then anywhere", () => {
-    expect(suggest(all, "bol").map((x) => x.id)).toEqual(["bolt_small", "BlasterBolt", "HeavyBolt", "aboltz"]);
-    expect(suggest(all, "").length).toBe(5);
-    expect(suggest(all, "Laser")).toEqual([]); // already typed
+    const p = loadProject("types:\n  T: { fields: {} }\n", { sheets: [{ name: "S", rows: ["BlasterBolt", "HeavyBolt", "bolt_small", "Laser", "aboltz"].map((id) => ["T", id]) }] }).project;
+    validate(p);
+    const t: IdTarget = { targets: ["T"], from: p.wb.root };
+    expect(idSuggestions(p, t, "bol")!.items.map((x) => x.id)).toEqual(["bolt_small", "BlasterBolt", "HeavyBolt", "aboltz"]);
+    expect(idSuggestions(p, t, "")!.items.length).toBe(5);
+    expect(idSuggestions(p, t, "Laser")).toEqual({ items: [], exact: true }); // already typed
+    expect(idSuggestions(p, t, "o", 2)!.items.length).toBe(2);
   });
 
   it("finds the ID being typed: the whole cell, a plain list's item, a JSON list's string", () => {

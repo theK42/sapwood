@@ -10,7 +10,7 @@
 // (typeOrder.ts); "Schema order" goes back to the schema's, which everyone shares.
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { validate, type Op, type PackId, type Project, type SheetId } from "@thek42/sapwood-core";
+import { validate, type Op, type PackId, type Patch, type Project, type SheetId } from "@thek42/sapwood-core";
 import { aOrAn, entityAt, entityList, type ListedEntity } from "./form.ts";
 import { FormPanel, NewEntityPanel, type FormRow } from "./FormPanel.tsx";
 import { MultiForm } from "./MultiForm.tsx";
@@ -25,6 +25,8 @@ interface Props {
   id: string | null;
   canEdit: boolean;
   edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   /** Another type: a new page in the history. */
   openType(type: string): void;
   /** Another entity of the type: the address follows, without a new page in the history. */
@@ -331,7 +333,7 @@ export function EntitiesPage(p: Props) {
             close={() => setMaking(null)}
           />
         ) : chosen ? (
-          <FormPanel embedded source={p.source} at={chosen} canEdit={p.canEdit} edit={p.edit} goTo={p.goTo} {...(p.moveEntities ? { move: (id: string) => p.moveEntities!([id]) } : {})} {...(p.history ? { history: p.history } : {})} newEntity={(_, pack) => setMaking((m) => ({ pack, n: (m?.n ?? 0) + 1 }))} />
+          <FormPanel embedded source={p.source} at={chosen} canEdit={p.canEdit} apply={p.apply} goTo={p.goTo} {...(p.moveEntities ? { move: (id: string) => p.moveEntities!([id]) } : {})} {...(p.history ? { history: p.history } : {})} newEntity={(_, pack) => setMaking((m) => ({ pack, n: (m?.n ?? 0) + 1 }))} />
         ) : (
           type && <p className="muted pad">Pick {aOrAn(type)} from the list{p.canEdit ? `, or add a new one` : ""}.</p>
         )}

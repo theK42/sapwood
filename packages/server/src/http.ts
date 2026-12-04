@@ -700,6 +700,33 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
       from = performance.now();
     }
   });
+  /** The form of the entity on a row, by the row's ID: null when the row isn't an entity's. */
+  app.get(`${prefix}/sheets/:sheet/rows/:row/form`, (c) => c.json(place(c).s.formAt(c.req.param("sheet")!, c.req.param("row")!)));
+  /** The form of the entity with an ID. */
+  app.get(`${prefix}/forms/:id`, (c) => {
+    const p = place(c), s = p.s;
+    const r = s.form(c.req.param("id")!);
+    if ("validating" in r) want(p);
+    return c.json(r);
+  });
+  /**
+   * The IDs a ref may be, for pickers: `?targets=Weapon,Item` (or `any`), `&from=<pack ID>`,
+   * `&reach=descendants`, `&q=` (what's typed), `&limit=`.
+   */
+  app.get(`${prefix}/id-suggestions`, (c) => {
+    const p = place(c), s = p.s;
+    const targets = c.req.query("targets") ?? "any";
+    const from = c.req.query("from") ?? s.project.wb.root;
+    const reach = c.req.query("reach");
+    if (reach !== undefined && reach !== "descendants") throw new ApiError("bad-value", "reach must be descendants");
+    if (!s.project.wb.packs.has(from)) throw new ApiError("not-found", `No pack ${from}`);
+    const limit = c.req.query("limit");
+    const n = limit === undefined ? undefined : Number(limit);
+    if (n !== undefined && (!Number.isInteger(n) || n < 0)) throw new ApiError("bad-value", "limit must be a whole number");
+    const r = s.idSuggestions({ targets: targets === "any" ? "any" : targets.split(",").filter(Boolean), from, ...(reach ? { reach } : {}) }, c.req.query("q") ?? "", n);
+    if ("validating" in r) want(p);
+    return c.json(r);
+  });
   app.get(`${prefix}/entities/:id`, (c) => c.json(place(c).s.get(c.req.param("id")!)));
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
   /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`. */

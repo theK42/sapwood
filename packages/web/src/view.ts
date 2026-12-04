@@ -3,7 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type IdsAtJson, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type FormJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server (to be measured). */
 export const LOCAL_MAX_ROWS = 200_000;
@@ -52,6 +52,12 @@ export interface Reads {
   search(query: string): Promise<SearchJson | Validating>;
   /** The cells whose text or formula holds what's typed. */
   searchCells(query: string): Promise<CellSearchJson>;
+  /** The form of the entity on a row; null when the row isn't an entity's. */
+  form(sheet: SheetId, row: RowId): Promise<FormJson | null>;
+  /** The form of the entity with an ID. */
+  formById(id: string): Promise<FormJson | Validating>;
+  /** The IDs a ref may be that hold what's typed, best first: for pickers. */
+  idSuggestions(target: IdTarget, prefix: string, limit?: number): Promise<IdSuggestionsJson | Validating>;
 }
 
 /** Reads answered from a project held here (validated in full at once: it's small). */
@@ -83,6 +89,15 @@ export class LocalReads implements Reads {
     const p = this.project();
     if (this.cells?.of !== p || this.cells.at !== p.changes) this.cells = { of: p, at: p.changes, index: cellIndex(p) };
     return Promise.resolve(searchCellIndex(p, this.cells.index, query));
+  }
+  form(sheet: SheetId, row: RowId): Promise<FormJson | null> {
+    return Promise.resolve(this.api().formAt(sheet, row));
+  }
+  formById(id: string): Promise<FormJson | Validating> {
+    return Promise.resolve(this.api().form(id));
+  }
+  idSuggestions(target: IdTarget, prefix: string, limit?: number): Promise<IdSuggestionsJson | Validating> {
+    return Promise.resolve(this.api().idSuggestions(target, prefix, limit));
   }
 }
 

@@ -167,6 +167,24 @@ describe("a server with a full validation under way", () => {
     expect(order).toEqual(["outline", "cells"]);
   });
 
+  it("has forms by ID and ID suggestions say how far validation has got, then answer; a form by row at once", async () => {
+    const { repo, get } = setup();
+    expect((await get("/api/branches/main/forms/i5")).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await get("/api/branches/main/id-suggestions?targets=Item&q=i5")).json).toMatchObject({ validating: expect.any(Object) });
+    const sheet = ((await get("/api/branches/main/outline")).json as { doc: { sheets: { id: string }[] } }).doc.sheets[0]!.id;
+    const rows = (await get(`/api/branches/main/sheets/${sheet}/rows?from=5&count=1`)).json as { rows: { id: string }[] };
+    const byRow = await get(`/api/branches/main/sheets/${sheet}/rows/${rows.rows[0]!.id}/form`);
+    expect(byRow.json).toMatchObject({ type: "Item", id: "i5", rowPos: 5, fields: [{ name: "value", value: 5 }, { name: "next", value: "i6" }], validating: expect.any(Object) });
+    await repo.background.idle();
+    expect((await get("/api/branches/main/forms/I5")).json).toMatchObject({ id: "i5", rowPos: 5, rowIssues: [] });
+    expect((await get("/api/branches/main/forms/nothing")).status).toBe(404);
+    expect((await get("/api/branches/main/id-suggestions?targets=Item&q=i2999&limit=3")).json).toEqual({ items: [{ id: "i29990", type: "Item", where: "Items5" }, { id: "i29991", type: "Item", where: "Items5" }, { id: "i29992", type: "Item", where: "Items5" }], exact: true }); // i2999 itself, typed in full, isn't offered
+    expect((await get("/api/branches/main/id-suggestions?targets=any&q=i5")).json).toMatchObject({ exact: true });
+    expect((await get("/api/branches/main/id-suggestions?from=nope")).status).toBe(404);
+    expect((await get("/api/branches/main/id-suggestions?reach=up")).status).toBe(400);
+    expect((await get(`/api/branches/main/sheets/${sheet}/rows/nope/form`)).json).toBeNull();
+  });
+
   it("waits for it when asked", async () => {
     const { get } = setup();
     expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);

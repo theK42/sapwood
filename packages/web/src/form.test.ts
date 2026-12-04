@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadProject, Sapwood } from "@thek42/sapwood-core";
-import { aOrAn, entityAt, entityList, formOf, placing } from "./form.ts";
+import { aOrAn, entityAt, entityList, placing } from "./form.ts";
 
 const schema = `structs:
   Cost: { fields: { currency: { type: "ref<Coin>" }, amount: { type: int } } }
@@ -24,32 +24,15 @@ const project = () =>
     ],
   }).project;
 
-describe("an entity as a form", () => {
-  it("each field's value, with formulas and cells", () => {
+describe("the entity on a row", () => {
+  it("active or commented out; none on another row", () => {
     const p = project();
     const s = p.sheetId("Items");
     const sheet = p.wb.sheet(s);
-    const e = entityAt(p, s, sheet.rows.idAt(2))!;
-    expect(e.id).toBe("sword");
-    const f = formOf(p, e);
-    const by = Object.fromEntries(f.fields.map((x) => [x.def.name, x]));
-    expect(by.price!.value).toEqual({ currency: "gold", amount: 3 });
-    expect(by.weight!.formula).toBeNull();
-    expect(by.double!.formula).toBe("=E2*2");
-    expect(by.double!.value).toBe(5);
-    expect(by.tags!.value).toEqual(["gold"]);
     expect(entityAt(p, s, sheet.rows.idAt(1))!.type).toBe("Coin");
+    expect(entityAt(p, s, sheet.rows.idAt(2))!.id).toBe("sword");
     expect(entityAt(p, s, sheet.rows.idAt(3))!.active).toBe(false);
-  });
-
-  it("issues go to their field", () => {
-    const p = project();
-    const s = p.sheetId("Items");
-    new Sapwood(p).set("sword", { price: { currency: "silver", amount: 3 } });
-    const f = formOf(p, entityAt(p, s, p.wb.sheet(s).rows.idAt(2))!);
-    const price = f.fields.find((x) => x.def.name === "price")!;
-    expect(price.issues.length).toBe(1);
-    expect(f.fields.find((x) => x.def.name === "weight")!.issues).toEqual([]);
+    expect(entityAt(p, s, sheet.rows.idAt(9))).toBeNull();
   });
 });
 

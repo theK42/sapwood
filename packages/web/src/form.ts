@@ -1,6 +1,6 @@
-// The form view (DESIGN §9.3): one entity's fields in one form, each with its value as JSON,
-// whether a formula computes it, the cell it's in, and its issues; and where a new entity
-// goes (the placement rules of §9.3). Apart from React, so it's tested in Node.
+// For forms (DESIGN §9.3), what a project held here gives: the entity on a row, where a new
+// entity goes (the placement rules of §9.3), and the entity page's list. The form itself core
+// works out (api/form.ts), through the source. Apart from React, so it's tested in Node.
 
 import {
   ApiError, numberToCol, validate, valueJson,
@@ -9,66 +9,7 @@ import {
 
 /** The entity whose row this is, active or commented out; null for any other row. */
 export function entityAt(project: Project, sheet: SheetId, row: RowId): Entity | null {
-  return project.project().entities.find((e) => e.at.sheet === sheet && e.at.row === row) ?? null;
-}
-
-export interface FormField {
-  def: FieldDef;
-  /** As JSON, as the API shows it; undefined when blank. */
-  value: unknown;
-  /** The formula computing it (the first, for split columns), or null. */
-  formula: string | null;
-  /** The cell to show for it: where the formula is, or its first cell. Null: no column. */
-  cell: Location | null;
-  /** A cell doesn't read as the field's type; this is what's in it. */
-  invalid?: unknown;
-  issues: Issue[];
-}
-
-export interface Form {
-  entity: Entity;
-  fields: FormField[];
-  /** Issues on the row that no field's cell has: the ID, a missing required field. */
-  rowIssues: Issue[];
-}
-
-/** One entity's fields, in the schema's order. */
-export function formOf(project: Project, e: Entity): Form {
-  const schema = project.schema;
-  const t = schema.types.get(e.type);
-  const issues = validate(project).issues.filter((i) => i.at?.sheet === e.at.sheet && i.at.row === e.at.row);
-  const used = new Set<Issue>();
-  const fields: FormField[] = [];
-  for (const f of t?.fields ?? []) {
-    const entry = e.fields.get(f.def.name);
-    const cols = new Set(entry?.cells.map((c) => c.col));
-    const mine = issues.filter((i) => (i.at?.col !== undefined && cols.has(i.at.col)) || (i.at?.col === undefined && i.message.startsWith(`${f.def.name} `)));
-    for (const i of mine) used.add(i);
-    const value = entry?.value === undefined ? undefined : valueJson(schema, f.def.type, entry.value, { ref: (id) => id, defaults: false }) ?? undefined;
-    let formula: string | null = null;
-    let cell: Location | null = entry?.cells[0] ?? null;
-    if (entry?.formula)
-      for (const c of entry.cells) {
-        const text = c.col === undefined ? null : project.engine.formula(c.sheet, a1(project, c));
-        if (text) {
-          formula = text;
-          cell = c;
-          break;
-        }
-      }
-    const out: FormField = { def: f.def, value: value === null ? undefined : value, formula, cell, issues: mine };
-    if (entry?.invalid && out.value === undefined) {
-      const raw = entry.cells.map((c) => project.engine.cellById(c.sheet, c.row, c.col!).value).find((x) => x !== null);
-      out.invalid = raw;
-    }
-    fields.push(out);
-  }
-  return { entity: e, fields, rowIssues: issues.filter((i) => !used.has(i)) };
-}
-
-function a1(project: Project, c: Location): string {
-  const s = project.wb.sheet(c.sheet);
-  return `${numberToCol(s.cols.posOf(c.col!) ?? 0)}${s.rows.posOf(c.row) ?? 0}`;
+  return project.rowView(sheet, row)?.entity ?? null;
 }
 
 /** Where a new entity of a type may go in a pack (§9.3): the sheet to use, or the ones to pick from. */

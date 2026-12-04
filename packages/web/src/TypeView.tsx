@@ -12,6 +12,7 @@ import { plural, useSource } from "./hooks.ts";
 import { idsAt } from "./refs.ts";
 import { cellContent, drawIssue, ISSUE, useTheme } from "./SheetView.tsx";
 import { TypeGrid, type Home } from "./typeview.ts";
+import type { Reads } from "./view.ts";
 import type { PanelCell } from "./ValuePanel.tsx";
 import type { FormRow } from "./FormPanel.tsx";
 import type { HistoryOf } from "./HistoryPanel.tsx";
@@ -34,7 +35,7 @@ interface Props {
   /** Edit a struct, union, list or json cell in the panel (its home cell). */
   openPanel(at: PanelCell): void;
   /** The selected cell's home, for the panel to follow while it's open. */
-  selected?(at: PanelCell | null, panel: boolean): void;
+  selected?(at: PanelCell | null, panel: boolean, entity: boolean): void;
   /** Open an entity's row in the form; make a new entity from one. */
   openForm?(at: FormRow): void;
   newEntity?(type: string, pack: PackId): void;
@@ -78,8 +79,8 @@ export function TypeView(p: Props) {
   };
   const sel = selection.current?.cell;
   useEffect(() => {
-    if (!t || !sel) return p.selected?.(null, false);
-    p.selected?.(homeAt(sel[1], sel[0]), !!t.cell(sel[1], sel[0]).panel);
+    if (!t || !sel) return p.selected?.(null, false, false);
+    p.selected?.(homeAt(sel[1], sel[0]), !!t.cell(sel[1], sel[0]).panel, true);
   }, [t, sel?.[0], sel?.[1]]);
 
   const columns = useMemo<GridColumn[]>(() => (t ? Array.from({ length: t.cols }, (_, i) => ({ id: String(i), title: t.columnName(i), width: widths[i] ?? (i < 2 ? 140 : 120) })) : []), [t, widths]);
@@ -131,20 +132,20 @@ export function TypeView(p: Props) {
 
   // IDs suggested as a ref is typed: in the formula bar, and in the cell (through Glide's editor).
   const sug = useSuggest({
-    project: p.source.project,
+    reads: p.source.reads,
     target: p.canEdit && cur && t ? t.refAt(cur[1], cur[0]) : null,
     text: draft ?? (cur && t ? t.cell(cur[1], cur[0]).input : ""),
     input: bar,
     set: (x) => setDraft(x),
   });
-  const editing = useRef<{ project: Project; target: RefTarget } | null>(null);
+  const editing = useRef<{ reads: Reads; target: RefTarget } | null>(null);
   const provideEditor = useCallback<ProvideEditorCallback<GridCell>>(
     (cell) => {
       const at = cell.location;
       // Glide counts the row numbers as column 0 here.
       const r = at && t ? t.refAt(at[1], at[0] - 1) : null;
       if (!r || !t) return undefined;
-      editing.current = { project: t.project, target: r };
+      editing.current = { reads: p.source.reads, target: r };
       return RefCellEditor as unknown as ProvideEditorCallbackResult<GridCell>;
     },
     [t],

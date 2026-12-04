@@ -106,7 +106,7 @@ export function MultiForm(p: Props) {
           </>
         )}
       </div>
-      <RefScope.Provider value={{ project, from }}>
+      <RefScope.Provider value={{ reads: p.source.reads, from }}>
         <div className="issues-list vf">
           {error && <p className="vf-bad small" role="alert">{error}</p>}
           <p className="small multi-ids">

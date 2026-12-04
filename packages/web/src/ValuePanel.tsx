@@ -18,9 +18,10 @@ import { useSource } from "./hooks.ts";
 import { blank, cellText, issuesByPath, pathIn, summary, switchVariant } from "./panel.ts";
 import { useSuggest } from "./Suggest.tsx";
 import type { RefTarget } from "./suggest.ts";
+import type { Reads } from "./view.ts";
 
-/** The project and the pack the cell is in, for ref suggestions. */
-export const RefScope = createContext<{ project: Project; from: PackId } | null>(null);
+/** Where ref suggestions come from (the source's reads), and the pack the value is in. */
+export const RefScope = createContext<{ reads: Reads; from: PackId } | null>(null);
 
 /** The cell the panel edits, by stable IDs, so it stays on it as rows and columns move. */
 export interface PanelCell {
@@ -130,7 +131,7 @@ export function ValuePanel(p: Props) {
           </button>
         </span>
       </div>
-      <RefScope.Provider value={{ project, from: project.wb.sheet(p.at.sheet).pack }}>
+      <RefScope.Provider value={{ reads: p.source.reads, from: project.wb.sheet(p.at.sheet).pack }}>
       <div className="issues-list vf">
         {cell.formula && <p className="muted small">This cell is a formula, so it's shown here but not edited. Its value: {cell.text}</p>}
         {/* The form shows each issue at its place; the JSON, all of them here, in full. */}
@@ -400,7 +401,7 @@ function Text(p: { value: unknown; readOnly: boolean; set(v: unknown): void; num
   const scope = useContext(RefScope);
   // A ref suggests the IDs it may point at; picking one writes it.
   const s = useSuggest({
-    project: scope!.project,
+    reads: scope!.reads,
     target: p.readOnly ? null : (p.refTo ?? null),
     text: draft ?? shown,
     input,

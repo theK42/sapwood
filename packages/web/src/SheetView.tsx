@@ -55,8 +55,8 @@ export interface SheetProps {
   openType(type: string): void;
   /** Edit a struct, union, list or json cell in the panel. */
   openPanel(at: PanelCell): void;
-  /** The selected cell, for the panel to follow while it's open. */
-  selected?(at: PanelCell | null, panel: boolean): void;
+  /** The selected cell, for the panel or the form to follow while it's open; `entity`: its row is an entity's. */
+  selected?(at: PanelCell | null, panel: boolean, entity: boolean): void;
   /** Open an entity's row in the form; make a new entity from one. */
   openForm?(at: FormRow): void;
   newEntity?(type: string, pack: PackId): void;
@@ -157,8 +157,8 @@ export function SheetView(p: SheetProps) {
     if (at && g?.cell(row, col).panel) p.openPanel(at);
   };
   useEffect(() => {
-    if (!g || !cur) return p.selected?.(null, false);
-    p.selected?.(cellAt(cur[1], cur[0]), !!g.cell(cur[1], cur[0]).panel);
+    if (!g || !cur) return p.selected?.(null, false, false);
+    p.selected?.(cellAt(cur[1], cur[0]), !!g.cell(cur[1], cur[0]).panel, g.rowClass(cur[1]).kind === "entity");
   }, [g, cur?.[0], cur?.[1]]);
 
   const headerType = useMemo(() => {
@@ -354,7 +354,7 @@ export function SheetView(p: SheetProps) {
   // IDs suggested as a ref is typed: in the formula bar, and in the cell (through Glide's editor).
   const barText = draft ?? (cur && g ? g.cell(cur[1], cur[0]).input : "");
   const sug = useSuggest({
-    project: p.source.project ?? outline.project,
+    reads: p.source.reads,
     target: p.canEdit && cur && g ? g.refAt(cur[1], cur[0]) : null,
     text: barText,
     input: bar,
@@ -364,7 +364,7 @@ export function SheetView(p: SheetProps) {
   const pt = usePointing({ grid: ref, box });
   const [barFocused, setBarFocused] = useState(false);
   const barTyped = usePointTarget({ input: bar, active: barFocused, text: barText, set: (t) => setDraft(t), pointing: pt.pointing });
-  const editing = useRef<{ project: Project; target: RefTarget | null; right?: number } | null>(null);
+  const editing = useRef<{ reads: Reads; target: RefTarget | null; right?: number } | null>(null);
   const provideEditor = useCallback<ProvideEditorCallback<GridCell>>(
     (cell) => {
       const at = cell.location;
@@ -372,7 +372,7 @@ export function SheetView(p: SheetProps) {
       // Glide counts the row numbers as column 0 here.
       // The editor grows to fit long text, up to the grid's right edge (less its scrollbar).
       const right = box ? box.getBoundingClientRect().right - 24 : undefined;
-      editing.current = { project: g.project, target: at ? g.refAt(at[1], at[0] - 1) : null, ...(right !== undefined ? { right } : {}) };
+      editing.current = { reads: p.source.reads, target: at ? g.refAt(at[1], at[0] - 1) : null, ...(right !== undefined ? { right } : {}) };
       return { editor: RefCellEditor, styleOverride: { maxWidth: "none" } } as unknown as ProvideEditorCallbackResult<GridCell>;
     },
     [g, box],
@@ -717,7 +717,7 @@ function SheetMenu(p: {
       item(`Go to ${quote(id)}`, true, () => p.navigate((s) => s.goToDefinition(id))),
       item(`Find references to ${quote(id)}`, true, () => p.navigate((s) => s.findRefs(id))),
     ]),
-    ...(c && g.whole && g.rowClass(c.row).kind === "entity" ? [item("Open in the form", true, () => p.navigate((s) => s.openForm?.({ sheet: g.sheet, row: g.rowId(c.row)! })))] : []),
+    ...(c && g.rowClass(c.row).kind === "entity" ? [item("Open in the form", true, () => p.navigate((s) => s.openForm?.({ sheet: g.sheet, row: g.rowId(c.row)! })))] : []),
     ...(type && p.canEdit && g.whole ? [item(`New ${type}…`, true, () => p.navigate((s) => s.newEntity?.(type, g.project.wb.sheet(g.sheet).pack)))] : []),
     ...(type && g.whole ? [item(`Show every ${type}`, true, () => p.navigate((s) => s.openType(type)))] : []),
     // History: of the entity on this row, and of this cell.

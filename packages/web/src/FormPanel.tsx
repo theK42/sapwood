@@ -1,19 +1,19 @@
 // The form view (DESIGN §9.3): every field of one entity in one form, beside the sheet or
 // type view, built from the schema as the value panel's forms are. A field a formula
 // computes is shown but not edited, with "Show in the sheet" and "Replace the formula with
-// its value". Each change is one change of the task, written through the API (`set`), so a
-// split struct or a list spread over columns is written to its columns, and a new ID renames
-// the entity and the refs to it.
+// its value". Each change is one change of the task, written as a patch (`set`), so a split
+// struct or a list spread over columns is written to its columns, and a new ID renames the
+// entity and the refs to it. The form is read through the source (DESIGN §12.4 step 5): core
+// works it out (api/form.ts), here or on the server.
 //
 // NewEntityPanel makes a new entity from a form: its type, pack and ID, and any fields,
 // placed by the rules of §9.3 (the only sheet with the type, the user's pick of several, or
 // the sheet named after the type, made if it isn't there).
 
 import { useEffect, useMemo, useState } from "react";
-import { formatType, Sapwood, type FieldDef, type FieldType, type JsonValue, type Op, type PackId, type Patch, type Project, type RowId, type SheetId } from "@thek42/sapwood-core";
-import { SheetGrid } from "./grid.ts";
-import { aOrAn, entityAt, formOf, placing, refusal, type FormField } from "./form.ts";
-import type { LocalSource } from "./head.ts";
+import { formatType, Sapwood, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type JsonValue, type Op, type PackId, type Patch, type Project, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
+import { aOrAn, placing, refusal } from "./form.ts";
+import type { LocalSource, Source } from "./head.ts";
 import { useSource } from "./hooks.ts";
 import { issuesByPath, summary } from "./panel.ts";
 import { Fields, Issues, RefScope, Value } from "./ValuePanel.tsx";
@@ -25,10 +25,11 @@ export interface FormRow {
 }
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   at: FormRow;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   /** Show a cell on its sheet (0-based; col null: the row). */
   goTo(sheet: SheetId, row: number, col: number | null): void;
   /** A new entity of this type, from a form. */
@@ -63,65 +64,61 @@ const frame = (embedded: boolean | undefined) => (embedded ? "entity-form" : "is
 
 export function FormPanel(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
-  const form = useMemo(() => {
-    const e = entityAt(project, p.at.sheet, p.at.row);
-    return e ? formOf(project, e) : null;
-  }, [project, p.at.sheet, p.at.row, tick]);
+  const wb = p.source.outline.project.wb;
+  const schema = p.source.outline.project.schema;
+  // Read again as the project changes; the last one stays meanwhile, unless the row changed.
+  const [read, setRead] = useState<{ at: FormRow; form: FormJson | null } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    const at = p.at;
+    p.source.reads.form(at.sheet, at.row).then(
+      (form) => !gone && (setRead({ at, form }), setFailed(null)),
+      (e: unknown) => !gone && setFailed((e as Error).message),
+    );
+    return () => void (gone = true);
+  }, [p.source, p.at.sheet, p.at.row, tick]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => setError(null), [p.at.sheet, p.at.row]);
+  const form = read && read.at.sheet === p.at.sheet && read.at.row === p.at.row ? read.form : undefined;
 
   if (!form)
     return (
       <aside className={frame(p.embedded)} aria-label="Form">
         <Head title="Form" close={p.close} />
-        <p className="muted small pad">This row isn't an entity's: put a type in column A and an ID in column B.</p>
+        <p className="muted small pad">{failed ?? (form === undefined ? "Reading…" : "This row isn't an entity's: put a type in column A and an ID in column B.")}</p>
       </aside>
     );
 
-  const e = form.entity;
-  const sheet = project.wb.sheet(e.at.sheet);
-  const rowPos = (sheet.rows.posOf(e.at.row) ?? 1) - 1;
-  const colPos = (c: FormField["cell"]) => (c?.col === undefined ? null : (sheet.cols.posOf(c.col) ?? 1) - 1);
+  const e = form;
+  const sheet = wb.sheet(e.sheet);
+  const rowPos = e.rowPos;
   const readOnly = !p.canEdit;
-  const kept = project.doc.sheets.get(e.at.sheet)?.rowFlags.get(e.at.row)?.has("keepHere") ?? false;
+  const defs = new Map((schema.types.get(e.type)?.fields ?? []).map((f) => [f.def.name, f.def]));
 
-  /** A write through the API, by the entity's ID as it is when the write is made. */
-  const write = (fields: Record<string, JsonValue>, force = false) =>
-    p.edit((proj) => {
-      try {
-        const now = entityAt(proj, p.at.sheet, p.at.row);
-        if (!now) return { ops: [] };
-        if (now.id === null) throw new Error("This row has no ID yet: give it one first");
-        const ops = new Sapwood(proj).set(now.id, fields, { force }).ops;
-        setError(null);
-        return { ops };
-      } catch (x) {
-        const m = refusal(x) ?? (x instanceof Error ? x.message : null);
-        if (m === null) throw x;
-        setError(m);
-        return { ops: [] };
-      }
-    });
+  const run = (patches: Patch[]) =>
+    void p.apply(patches).then((why) => setError(why), (x: unknown) => setError(refusal(x) ?? (x as Error).message));
+  /** A write by the entity's ID. */
+  const write = (fields: Record<string, JsonValue>, force = false) => {
+    if (e.id === null) return setError("This row has no ID yet: give it one first");
+    run([{ op: "set", id: e.id, fields, ...(force ? { force } : {}) }]);
+  };
   // With no ID there's no entity to write by: the ID goes in its cell, as typed there.
   const setId = (v: unknown) => {
     const id = typeof v === "string" ? v.trim() : "";
     if (id === (e.id ?? "")) return;
     if (e.id !== null && id !== "") return write({ $id: id });
-    p.edit((proj) => {
-      const r = proj.wb.sheet(p.at.sheet).rows.posOf(p.at.row);
-      return r === null ? { ops: [] } : new SheetGrid(proj, p.at.sheet).edit([{ row: r - 1, col: 1, input: id }]);
-    });
+    run([{ op: "sheet", sheet: sheet.name, pack: wb.packName(sheet.pack), edit: { kind: "cells", cells: [{ row: rowPos, col: 1, input: id }] } }]);
   };
 
   return (
     <aside className={frame(p.embedded)} aria-label={`${e.id ?? "No ID"}, as a form`}>
       <Head title={`${e.id ?? "(no ID)"} · ${e.type}`} close={p.close} />
       <div className="issues-filter small">
-        <button className="link" onClick={() => p.goTo(e.at.sheet, rowPos, null)} title="Show the row">
+        <button className="link" onClick={() => p.goTo(e.sheet, rowPos, null)} title="Show the row">
           {sheet.name} row {rowPos + 1}
         </button>
-        {e.pack !== project.wb.root && <span className="muted"> · {project.wb.packName(e.pack)}</span>}
+        {e.pack !== wb.root && <span className="muted"> · {wb.packName(e.pack)}</span>}
         <span className="spacer" />
         {p.history && e.id !== null && (
           <button className="button quiet small" onClick={() => p.history!(e.id!)} title="Each commit that changed it">
@@ -139,7 +136,7 @@ export function FormPanel(p: Props) {
           </button>
         )}
       </div>
-      <RefScope.Provider value={{ project, from: e.pack }}>
+      <RefScope.Provider value={{ reads: p.source.reads, from: e.pack }}>
         <div className="issues-list vf">
           {!e.active && (
             <p className="vf-note small">
@@ -152,7 +149,8 @@ export function FormPanel(p: Props) {
             </p>
           )}
           {error && <p className="vf-bad small" role="alert">{error}</p>}
-          <Issues list={form.rowIssues} />
+          {e.validating && <p className="muted small">Validating: issues show once it's done.</p>}
+          <Issues list={e.rowIssues} />
           <div className="vf-fields">
             <div className="vf-field">
               <label className="vf-row">
@@ -163,13 +161,14 @@ export function FormPanel(p: Props) {
             </div>
             {e.id !== null && (
               <label className="vf-row vf-keep small">
-                <input type="checkbox" checked={kept} disabled={readOnly} onChange={(x) => write({ $keepHere: x.target.checked })} />
+                <input type="checkbox" checked={e.keepHere} disabled={readOnly} onChange={(x) => write({ $keepHere: x.target.checked })} />
                 <span>📌 Don't suggest moving it to another pack</span>
               </label>
             )}
-            {form.fields.map((f) => (
-              <FieldRow key={f.def.id} project={project} f={f} readOnly={readOnly || e.id === null} write={write} show={() => p.goTo(e.at.sheet, rowPos, colPos(f.cell))} />
-            ))}
+            {e.fields.map((f) => {
+              const def = defs.get(f.name);
+              return def && <FieldRow key={def.id} schema={schema} def={def} f={f} readOnly={readOnly || e.id === null} write={write} show={() => p.goTo(e.sheet, rowPos, f.cell?.colPos ?? null)} />;
+            })}
           </div>
         </div>
       </RefScope.Provider>
@@ -201,10 +200,8 @@ function IdBox(p: { value: string; readOnly: boolean; set(v: string): void }) {
   );
 }
 
-function FieldRow(p: { project: Project; f: FormField; readOnly: boolean; write(fields: Record<string, JsonValue>, force?: boolean): void; show(): void }) {
-  const { f } = p;
-  const def = f.def;
-  const schema = p.project.schema;
+function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; readOnly: boolean; write(fields: Record<string, JsonValue>, force?: boolean): void; show(): void }) {
+  const { f, def, schema } = p;
   const computed = f.formula !== null;
   const byPath = issuesByPath(f.issues, def.name);
   const set = (v: unknown) => p.write({ [def.name]: v === undefined ? null : (v as JsonValue) });
@@ -336,7 +333,7 @@ export function NewEntityPanel(p: NewProps) {
       {!p.canEdit ? (
         <p className="muted small pad">You can't edit here, so you can't add one.</p>
       ) : (
-        <RefScope.Provider value={{ project, from: pack }}>
+        <RefScope.Provider value={{ reads: p.source.reads, from: pack }}>
           <div className="issues-list vf">
             <div className="vf-fields">
               <label className="vf-row">

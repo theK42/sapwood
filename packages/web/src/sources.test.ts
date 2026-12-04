@@ -3,7 +3,7 @@
 // The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { docToJson, loadProject, Sapwood, type Patch, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { docToJson, loadProject, Sapwood, type IdTarget, type Patch, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
 import { ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
@@ -35,6 +35,9 @@ function server(p: Project) {
     idsAt: async (_at: Place, sheet: string, row: number, col: number) => s.idsAt(sheet, row, col),
     search: async (_at: Place, q: string) => s.search(q),
     searchCells: async (_at: Place, q: string) => s.searchCells(q),
+    form: async (_at: Place, sheet: string, row: string) => s.formAt(sheet, row),
+    formById: async (_at: Place, id: string) => s.form(id),
+    idSuggestions: async (_at: Place, t: IdTarget, q: string, limit?: number) => s.idSuggestions(t, q, limit),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
@@ -299,5 +302,32 @@ describe("search, from either source", () => {
       cells += c.hits.length;
     }
     expect([names > 0, cells > 0]).toEqual([true, true]);
+  });
+});
+
+describe("forms, from either source", () => {
+  it("are the same: each row's form, each ID's, and the IDs each ref may be", async () => {
+    const p = krbsg();
+    const here = new LocalReads(() => p);
+    const src = await ServerSource.open(server(p).api, { branch: "main" });
+    let forms = 0;
+    const ids = new Set<string>();
+    for (const sheet of p.wb.sheets.values())
+      for (const row of sheet.rows.liveIds()) {
+        const a = await here.form(sheet.id, row as never);
+        expect(await src.reads.form(sheet.id, row as never)).toEqual(a);
+        if (a) (forms++, a.id && ids.add(a.id));
+      }
+    expect(forms).toBeGreaterThan(20);
+    for (const id of ids) expect(await src.reads.formById(id)).toEqual(await here.formById(id));
+    let offered = 0;
+    for (const t of p.schema.types.keys())
+      for (const prefix of ["", "s", "bolt"]) {
+        const target = { targets: [t], from: p.wb.root };
+        const a = await here.idSuggestions(target, prefix, 20);
+        expect(await src.reads.idSuggestions(target, prefix, 20)).toEqual(a);
+        if ("items" in a) offered += a.items.length;
+      }
+    expect(offered).toBeGreaterThan(0);
   });
 });

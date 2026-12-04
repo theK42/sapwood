@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { CellSearchJson, Conflict, DocJson, EntityJson, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, Conflict, DocJson, EntityJson, FormJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -239,6 +239,14 @@ export class Api {
   refs = (at: Place, id: string) => this.call<RefItemJson[] | { validating: ValidationProgress }>("GET", `${placePath(at)}/refs/${seg(id)}`);
   search = (at: Place, q: string) => this.call<SearchJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/search?q=${encodeURIComponent(q)}`);
   searchCells = (at: Place, q: string) => this.call<CellSearchJson>("GET", `${placePath(at)}/search-cells?q=${encodeURIComponent(q)}`);
+  form = (at: Place, sheet: string, row: string) => this.call<FormJson | null>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows/${seg(row)}/form`);
+  formById = (at: Place, id: string) => this.call<FormJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/forms/${seg(id)}`);
+  idSuggestions = (at: Place, t: IdTarget, q: string, limit?: number) => {
+    const s = new URLSearchParams({ targets: t.targets === "any" ? "any" : t.targets.join(","), from: t.from, q });
+    if (t.reach) s.set("reach", t.reach);
+    if (limit !== undefined) s.set("limit", String(limit));
+    return this.call<IdSuggestionsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/id-suggestions?${s}`);
+  };
   idsAt = (at: Place, sheet: string, row: number, col: number) => this.call<IdsAtJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/ids-at?row=${row}&col=${col}`);
   rows = (at: Place, sheet: string, from: number, count: number) => this.call<RowsJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows?from=${from}&count=${count}`);
 

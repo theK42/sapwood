@@ -3,15 +3,17 @@
 // puts one in, Escape closes the list, and ↓ opens it on an empty box. Used by the panel,
 // the formula bar, and the cell editor for ref cells (RefCellEditor, through Glide).
 
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { ProvideEditorComponent, TextCell } from "@glideapps/glide-data-grid";
-import type { Project } from "@thek42/sapwood-core";
-import { candidates, complete, suggest, tokenAt, type RefTarget } from "./suggest.ts";
+import type { IdSuggestionsJson } from "@thek42/sapwood-core";
+import { complete, tokenAt, type RefTarget } from "./suggest.ts";
+import type { Reads } from "./view.ts";
 import { FormulaMirror, textWidth, usePointTarget } from "./Pointing.tsx";
 
 interface Options {
-  project: Project;
+  /** Where the IDs come from: the source's reads (core, here or on the server). */
+  reads: Reads;
   target: RefTarget | null;
   text: string;
   input: RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
@@ -39,14 +41,26 @@ export function useSuggest(o: Options): Suggesting {
   const [hi, setHi] = useState(0);
   // Opened to browse: every candidate, until something is typed.
   const [browsing, setBrowsing] = useState(false);
-  const key = o.target ? `${o.target.from}|${o.target.reach ?? ""}|${JSON.stringify(o.target.targets)}` : "";
-  const all = useMemo(() => (o.target ? candidates(o.project, o.target) : []), [o.project, key]);
   const tok = o.target && caret !== null ? tokenAt(o.text, caret, o.target.list) : null;
+  // What to ask for: every ID it may be, to browse; or those holding what's typed. The last
+  // answer stays until the next comes, so the list doesn't flicker as you type.
+  const ask = o.target && tok ? { target: o.target, prefix: browsing ? "" : tok.prefix, limit: browsing ? 500 : 8 } : null;
+  const askKey = ask ? `${ask.target.from}|${ask.target.reach ?? ""}|${JSON.stringify(ask.target.targets)}|${ask.limit}|${ask.prefix}` : null;
+  const [got, setGot] = useState<IdSuggestionsJson | null>(null);
+  useEffect(() => {
+    if (!ask) return setGot(null);
+    let gone = false;
+    o.reads.idSuggestions({ targets: ask.target.targets, from: ask.target.from, ...(ask.target.reach ? { reach: ask.target.reach } : {}) }, ask.prefix, ask.limit).then(
+      (r) => !gone && setGot("items" in r ? r : null),
+      () => !gone && setGot(null),
+    );
+    return () => void (gone = true);
+  }, [o.reads, askKey]);
   // An ID typed in full needs nothing more, so Enter writes it rather than picking another.
-  const items = !tok ? [] : browsing ? suggest(all, "", 500) : !all.some((c) => c.id === tok.prefix) ? suggest(all, tok.prefix) : [];
+  const items = !tok || !got ? [] : browsing ? got.items : got.exact ? [] : got.items;
   const open = items.length > 0;
   // Browsing starts on the current ID, if it's there.
-  useEffect(() => setHi(browsing ? Math.max(0, items.findIndex((c) => c.id === tok?.prefix)) : 0), [tok?.prefix, browsing]);
+  useEffect(() => setHi(browsing ? Math.max(0, items.findIndex((c) => c.id === tok?.prefix)) : 0), [tok?.prefix, browsing, got]);
 
   const pick = (i: number) => {
     const c = items[i];
@@ -135,7 +149,7 @@ export function useSuggest(o: Options): Suggesting {
  * What the cell being edited accepts (null: any text), set by the view as Glide asks for an
  * editor; and how far right the editor may grow to fit its text (a client x), when it may.
  */
-export const RefEditorContext = createContext<{ current: { project: Project; target: RefTarget | null; right?: number } | null }>({ current: null });
+export const RefEditorContext = createContext<{ current: { reads: Reads; target: RefTarget | null; right?: number } | null }>({ current: null });
 
 /**
  * Glide's cell editor: a text box, with ID suggestions in a ref cell. In a formula, a click on
@@ -152,7 +166,7 @@ export const RefCellEditor: ProvideEditorComponent<TextCell> = (p) => {
     p.onChange({ ...p.value, data: t });
   };
   const s = useSuggest({
-    project: ctx!.project,
+    reads: ctx!.reads,
     target: ctx?.target ?? null,
     text,
     input,

@@ -236,7 +236,7 @@ function shown(v: ReturnType<Project["engine"]["cellById"]>["value"]): string {
 
 /** A validation's issues on a sheet, by row: made once per validation and sheet. */
 const indexes = new WeakMap<Validation, Map<SheetId, Map<RowId, Issue[]>>>();
-function issuesByRow(v: Validation, sheet: SheetId): Map<RowId, Issue[]> {
+export function issuesByRow(v: Validation, sheet: SheetId): Map<RowId, Issue[]> {
   let bySheet = indexes.get(v);
   if (!bySheet) {
     bySheet = new Map();

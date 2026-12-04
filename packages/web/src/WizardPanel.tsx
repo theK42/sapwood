@@ -90,7 +90,7 @@ export function WizardPanel(p: Props) {
   return (
     <aside className="issues value-panel wizard-panel" aria-label={w.title ?? w.name}>
       <Head title={w.title ?? w.name} close={p.close} />
-      <RefScope.Provider value={{ project, from: project.wb.root }}>
+      <RefScope.Provider value={{ reads: p.source.reads, from: project.wb.root }}>
         <div className="issues-list vf">
           {w.description && <p className="small">{w.description}</p>}
           {done ? (

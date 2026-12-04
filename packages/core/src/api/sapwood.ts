@@ -33,6 +33,7 @@ import { classify } from "../project/rows.ts";
 import { fullValidationDue, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
+import { formAt, formById, idSuggestions, type FormJson, type IdSuggestionsJson, type IdTarget } from "./form.ts";
 import { cellSearch, searchCells, searchNames, SEARCH_LIMITS, type CellSearchJson, type SearchJson, type SearchLimits } from "./search.ts";
 import { idsAt, refItems, type IdsAtJson, type RefItemJson, issueRows, type IssueRowsJson, type IssueRowsQuery, outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
 
@@ -497,6 +498,28 @@ export class Sapwood {
   /** `searchCells` a slice at a time: it yields where it can pause (`cellSearch`). */
   cellSearch(query: string, limit?: number): Generator<void, CellSearchJson> {
     return cellSearch(this.project, query, limit);
+  }
+
+  /** The form of the entity on a row, by the row's ID (`formAt`); null when the row isn't an entity's. */
+  formAt(sheet: SheetId, row: RowId): FormJson | null {
+    if (!this.project.wb.sheets.has(sheet)) throw new ApiError("not-found", `No sheet ${sheet}`);
+    return formAt(this.project, sheet, row);
+  }
+
+  /**
+   * The form of the entity with an ID (`formById`). While a full validation is due, how far it
+   * has got instead: where the ID is comes from it.
+   */
+  form(id: string): FormJson | { validating: ValidationProgress } {
+    const f = formById(this.project, id);
+    if (f === undefined) return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
+    if (f === null) throw new ApiError("not-found", `No entity ${id}`);
+    return f;
+  }
+
+  /** The IDs a ref may point at holding `prefix`, best first (`idSuggestions`); while a full validation is due, how far it has got. */
+  idSuggestions(target: IdTarget, prefix: string, limit?: number): IdSuggestionsJson | { validating: ValidationProgress } {
+    return idSuggestions(this.project, target, prefix, limit) ?? { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
   }
 
   /** Every issue, described: to tell what a change added (newIssues). */

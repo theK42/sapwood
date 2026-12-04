@@ -23,7 +23,6 @@ import { SuggestPanel } from "./SuggestPanel.tsx";
 import { SchemaPage } from "./SchemaPage.tsx";
 import { HistoryPanel, type HistoryOf } from "./HistoryPanel.tsx";
 import { WizardPanel } from "./WizardPanel.tsx";
-import { entityAt } from "./form.ts";
 import { TypeView } from "./TypeView.tsx";
 import { Home } from "./Home.tsx";
 import { TaskSession } from "./session.ts";
@@ -448,11 +447,11 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   const moveEntities = (ids: string[]) => setSide((x) => ({ kind: "move", ids, n: (x?.kind === "move" ? x.n : 0) + 1 }));
   const newEntity = (type: string | null, pack: PackId | null) => setSide((x) => ({ kind: "new", type, pack, n: (x?.kind === "new" ? x.n : 0) + 1 }));
   /** While the panel or the form is open, it follows the selection to another cell or entity. */
-  const selected = (at: PanelCell | null, panel: boolean) =>
+  const selected = (at: PanelCell | null, panel: boolean, entity: boolean) =>
     setSide((x) => {
       if (!at) return x;
       if (x?.kind === "value" && panel && (x.at.sheet !== at.sheet || x.at.row !== at.row || x.at.col !== at.col)) return { kind: "value", at };
-      if (x?.kind === "form" && (x.at.sheet !== at.sheet || x.at.row !== at.row) && local && entityAt(local.project, at.sheet, at.row)) return { kind: "form", at: { sheet: at.sheet, row: at.row } };
+      if (x?.kind === "form" && (x.at.sheet !== at.sheet || x.at.row !== at.row) && entity) return { kind: "form", at: { sheet: at.sheet, row: at.row } };
       return x;
     });
   const goToDefinition = (id: string) => {
@@ -630,6 +629,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           id={route.id}
           canEdit={editHere}
           edit={edit}
+          apply={apply}
           openType={(t) => go(branch, { kind: "entities", type: t, id: null })}
           showId={(t, id) => (t === route.type ? show : (r: Route) => go(branch, r))({ kind: "entities", type: t, id })}
           openGrid={(t) => go(branch, { kind: "type", name: t })}
@@ -712,12 +712,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "form" && local && (
+      {side?.kind === "form" && source && (
         <FormPanel
-          source={local}
+          source={source}
           at={side.at}
           canEdit={editHere}
-          edit={edit}
+          apply={apply}
           goTo={goTo}
           newEntity={newEntity}
           move={(id) => moveEntities([id])}
