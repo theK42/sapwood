@@ -1070,7 +1070,12 @@ export class Engine {
       this.reindexRanges(sheet);
       const live = this.wb.sheet(sheet).cols.liveIds();
       const sys = this.systemCols.get(sheet);
-      if (!sys || sys[0] !== live[0] || sys[1] !== live[1]) this.entitiesDirty = true;
+      // Only this sheet's entities can change: its rows are read again, not every sheet's (a
+      // project of thousands of sheets, built one by one, would re-read them all for each).
+      if (!sys || sys[0] !== live[0] || sys[1] !== live[1]) {
+        this.systemCols.set(sheet, [live[0], live[1]]);
+        for (const row of this.wb.sheet(sheet).rows.liveIds()) this.dirtyEntityRows.set(row, sheet);
+      }
     } else if (ids.order) this.rowsReordered(ids.ids);
     else for (const row of ids.ids) this.dirtyEntityRows.set(row, sheet);
     if (this.batchDepth === 0) this.flush();

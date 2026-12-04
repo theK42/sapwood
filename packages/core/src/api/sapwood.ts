@@ -243,9 +243,14 @@ export class Sapwood {
 
   /** A new project from the rows form (docFromRowLines), refusing a schema with problems as `loadChecked` does. */
   static loadRowsChecked(schemaYaml: string, lines: Iterable<string>): Sapwood {
+    return Sapwood.fromDoc(Sapwood.rowsDocChecked(schemaYaml, lines));
+  }
+
+  /** The document of the rows form (docFromRowLines), refusing a schema with problems, without building its project. */
+  static rowsDocChecked(schemaYaml: string, lines: Iterable<string>): Doc {
     const { bad } = checkSchemaText(schemaYaml);
     if (bad.length) throw badSchema(bad);
-    return Sapwood.fromDoc(docFromRowLines(schemaYaml, lines).doc);
+    return docFromRowLines(schemaYaml, lines).doc;
   }
 
   /** A project from a document; `saved` as Project.fromDoc takes it. */

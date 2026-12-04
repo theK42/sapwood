@@ -6,13 +6,13 @@
 // --tasks: open tasks on the server (DESIGN §12.4 step 3, task overlays): the head's first read,
 // tasks' first reads and edits, switching between them, landing, and the memory each keeps.
 //
-//   node --expose-gc --max-old-space-size=26000 packages/server/bench/large.bench.ts [rows] [formula share] [--export] [--tasks]
+//   node --expose-gc --max-old-space-size=26000 packages/server/bench/large.bench.ts [rows] [formula share] [item sheets] [--export] [--tasks]
 
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyOps, cloneDoc, type Doc, docFromAnyLines, docFromRowLines, docLines, docsEqual, Project, exportJson } from "@thek42/sapwood-core";
-import { readLinesSync, writeLinesSync, writeTextSync } from "@thek42/sapwood-core/node";
+import { applyOps, cloneDoc, type Doc, docFromAnyLines, docLines, docsEqual, Project, exportJson } from "@thek42/sapwood-core";
+import { definitionFileDoc, readLinesSync, writeLinesSync, writeTextSync } from "@thek42/sapwood-core/node";
 import { LARGE_SCHEMA, largeRowLines } from "../../core/src/testing/large.ts";
 import { Db } from "../src/db.ts";
 import { Repo } from "../src/repo.ts";
@@ -21,6 +21,7 @@ import { snapshotStats, writeSnapshot, writeValues } from "../src/snapshots.ts";
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const rows = Number(args[0] ?? 100_000);
 const formulas = Number(args[1] ?? 0);
+const itemSheets = args[2] === undefined ? undefined : Number(args[2]);
 const gc = (globalThis as { gc?: () => void }).gc;
 const heap = () => (gc?.(), process.memoryUsage().heapUsed);
 const mb = (n: number) => `${(n / 2 ** 20).toFixed(0)} MB`;
@@ -33,13 +34,13 @@ function time<T>(label: string, fn: () => T): T {
 
 const dir = mkdtempSync(join(tmpdir(), "sapwood-large-"));
 try {
-  console.log(`${rows} rows, ${(formulas * 100).toFixed(0)}% formulas`);
+  console.log(`${rows} rows, ${(formulas * 100).toFixed(0)}% formulas${itemSheets === undefined ? "" : `, ${itemSheets} item sheets`}`);
   const rowsFile = join(dir, "project.rows.jsonl");
-  time("write the import file (rows form)", () => writeLinesSync(rowsFile, largeRowLines({ rows, formulas })));
+  time("write the import file (rows form)", () => writeLinesSync(rowsFile, largeRowLines({ rows, formulas, ...(itemSheets === undefined ? {} : { itemSheets }) })));
   console.log(`  ${mb(statSync(rowsFile).size)}`);
 
   const h0 = heap();
-  const doc = time("read it: the document, a line at a time", () => docFromRowLines(LARGE_SCHEMA, readLinesSync(rowsFile)).doc);
+  const doc = time("read it: the document, a line at a time (as init does)", () => definitionFileDoc(LARGE_SCHEMA, rowsFile));
   console.log(`  heap, the document: ${mb(heap() - h0)}`);
 
   const db = new Db(join(dir, "sapwood.sqlite"));

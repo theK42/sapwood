@@ -4,6 +4,7 @@
 
 import { closeSync, openSync, readFileSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { Sapwood } from "./api/sapwood.ts";
+import type { Doc } from "./ops/doc.ts";
 import { isRowsHeaderLine } from "./project/load.ts";
 
 const CHUNK = 1 << 20;
@@ -120,9 +121,22 @@ export function writeTextSync(file: string, parts: Iterable<string>): void {
  * problems is refused (Sapwood.loadChecked).
  */
 export function loadDefinitionFile(schemaYaml: string, file: string): Sapwood {
+  if (isRowsFile(file)) return Sapwood.loadRowsChecked(schemaYaml, readLinesSync(file));
+  return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8"));
+}
+
+/**
+ * The document of a project definition file, as loadDefinitionFile reads it, for when only the
+ * document is wanted (the server's `init` stores it): the rows form's project isn't built.
+ */
+export function definitionFileDoc(schemaYaml: string, file: string): Doc {
+  if (isRowsFile(file)) return Sapwood.rowsDocChecked(schemaYaml, readLinesSync(file));
+  return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8")).doc;
+}
+
+function isRowsFile(file: string): boolean {
   const lines = readLinesSync(file);
   const first = lines.next();
   lines.return(undefined); // closes the file
-  if (!first.done && isRowsHeaderLine(first.value)) return Sapwood.loadRowsChecked(schemaYaml, readLinesSync(file));
-  return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8"));
+  return !first.done && isRowsHeaderLine(first.value);
 }

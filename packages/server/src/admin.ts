@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { docFromAnyLines, docsEqual, Sapwood, SAPWOOD_VERSION } from "@thek42/sapwood-core";
-import { loadDefinitionFile, readLinesSync } from "@thek42/sapwood-core/node";
+import { definitionFileDoc, readLinesSync } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -163,21 +163,23 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       if (p.values.admin === undefined) throw new Usage("Expected --admin <github login>");
       const sources = [p.values.doc !== undefined, p.values.schema !== undefined || p.values.from !== undefined, p.values.sample === true].filter(Boolean).length;
       if (sources > 1) throw new Usage("Pass one of --doc, --sample, or --schema and --from");
-      const s =
+      // Only the document is stored: a rows file's project isn't built (at millions of rows it
+      // would cost gigabytes for nothing).
+      const doc =
         p.values.sample
-          ? Sapwood.load(...sample(io.files))
+          ? Sapwood.load(...sample(io.files)).doc
           : p.values.doc !== undefined
-          ? Sapwood.fromDoc(docFromAnyLines(readLinesSync(resolve(io.cwd, p.values.doc as string))))
+          ? Sapwood.fromDoc(docFromAnyLines(readLinesSync(resolve(io.cwd, p.values.doc as string)))).doc
           : p.values.from === undefined
-          ? Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), { sheets: [] })
-          : loadDefinitionFile(p.values.schema === undefined ? "" : read(p.values.schema), resolve(io.cwd, p.values.from as string));
+          ? Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), { sheets: [] }).doc
+          : definitionFileDoc(p.values.schema === undefined ? "" : read(p.values.schema), resolve(io.cwd, p.values.from as string));
       const db = open(p.values);
       try {
         const repo = new Repo(db);
         if (repo.initialized) throw new RepoError("exists", "This database already has a project");
         const auth = new Auth(db);
         const u = auth.addUser(p.values.admin as string, "admin", "sapwood-server");
-        const c = repo.init(s.doc, u.login);
+        const c = repo.init(doc, u.login);
         io.out(`Started the project on main (commit ${c.id}), with ${u.login} as Admin. Next: sapwood-server token ${u.login} --name <name>`);
       } finally {
         db.close();
