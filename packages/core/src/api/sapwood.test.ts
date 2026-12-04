@@ -447,11 +447,32 @@ describe("validation", () => {
     expect(s.validate()).toEqual({
       errors: 1,
       warnings: 0,
+      total: 1,
+      offset: 0,
       issues: [{
         level: "error", code: "ref.missing", message: 'projectiles[1]: no entity "PlasmaBolt"',
         sheet: "Weapons", row: 2, cell: "C2", entity: { type: "Weapon", id: "Blaster" },
       }],
     });
+  });
+
+  it("lists issues a page at a time, of a level or a sheet if asked", () => {
+    const s = krbsg();
+    s.set("Blaster", { projectiles: ["Nope1", "Nope2", "Nope3"] });
+    const all = s.validate();
+    expect(all.errors).toBe(3);
+    expect(all.issues.map((i) => i.message)).toEqual(['projectiles[0]: no entity "Nope1"', 'projectiles[1]: no entity "Nope2"', 'projectiles[2]: no entity "Nope3"']);
+    expect(all.next).toBeUndefined();
+    const first = s.validate({ limit: 2 });
+    expect([first.total, first.offset, first.next, first.issues]).toEqual([3, 0, 2, all.issues.slice(0, 2)]);
+    const second = s.validate({ offset: first.next!, limit: 2 });
+    expect([second.total, second.offset, second.next, second.issues]).toEqual([3, 2, undefined, all.issues.slice(2)]);
+    // The counts are the whole validation's, whatever the page.
+    expect(s.validate({ limit: 0 })).toEqual({ errors: 3, warnings: 0, total: 3, offset: 0, issues: [] });
+    expect(s.validate({ level: "warning" }).total).toBe(0);
+    expect(s.validate({ level: "error", sheet: "Weapons" }).total).toBe(3);
+    expect(s.validate({ sheet: "Projectiles" }).total).toBe(0);
+    expect(() => s.validate({ sheet: "Nowhere" })).toThrow(/No sheet called Nowhere/);
   });
 
   it("export refuses an invalid project unless asked", () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadProject } from "@thek42/sapwood-core";
 import { SheetGrid } from "./grid.ts";
-import { issueList } from "./issues.ts";
+import { issueGroups, issueList } from "./issues.ts";
 
 const SCHEMA = `
 types:
@@ -26,6 +26,20 @@ describe("the issues panel's list", () => {
     ]);
     expect(list[1]).toMatchObject({ row: 0, col: 2, entity: "Weapon w2" });
     expect(list[3]!.entity).toBe(null); // not an entity's row
+  });
+
+  it("are grouped by sheet, as many as shown", () => {
+    const { project: p } = loadProject(SCHEMA, {
+      sheets: [
+        { name: "B", rows: [["Weapon", "w2", "lots"], ["Weapon", "w3", 1, "nowhere"]] },
+        { name: "A", rows: [["Weapon", "w1", 1], ["Nonsense", "x"]] },
+      ],
+    });
+    const list = issueList(p);
+    const names = (n: number) => issueGroups(list, n).map((g) => [g.name, g.items.length]);
+    expect(names(99)).toEqual([["Not on a sheet", 1], ["B", 2], ["A", 1]]);
+    expect(names(2)).toEqual([["Not on a sheet", 1], ["B", 1]]);
+    expect(names(0)).toEqual([]);
   });
 
   it("follows rows as they move, and a row's own issue is the row", () => {

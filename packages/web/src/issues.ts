@@ -18,6 +18,28 @@ export interface IssueItem {
   entity: string | null;
 }
 
+/** Issues the panel shows at first, and more each time it's asked (an import can have hundreds of thousands). */
+export const ISSUE_PAGE = 200;
+
+export interface IssueGroup {
+  /** The sheet's ID, or "" for issues on no sheet. */
+  key: string;
+  name: string;
+  items: IssueItem[];
+}
+
+/** The first `shown` items, grouped by sheet in the list's order. */
+export function issueGroups(items: readonly IssueItem[], shown: number): IssueGroup[] {
+  const groups: IssueGroup[] = [];
+  for (const x of items.slice(0, shown)) {
+    const key = x.sheet?.id ?? "";
+    let g = groups.at(-1);
+    if (g?.key !== key) groups.push((g = { key, name: x.sheet?.name ?? "Not on a sheet", items: [] }));
+    g.items.push(x);
+  }
+  return groups;
+}
+
 export function issueList(project: Project, issues: readonly Issue[] = validate(project).issues): IssueItem[] {
   const order = new Map<string, number>();
   const walk = (p: PackNode) => {

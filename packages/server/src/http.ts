@@ -15,7 +15,7 @@ import { Hono, type Context } from "hono";
 import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  ApiError, checkOps, docToJson, ExportRefused, needsDeveloper, OpError, PACK_OP_KINDS, Sapwood, whereFilter,
+  ApiError, checkOps, docToJson, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, Sapwood, whereFilter,
   type ApiErrorCode, type ExportFile, type JsonValue, type Patch, type QueryOptions,
 } from "@thek42/sapwood-core";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
@@ -621,7 +621,8 @@ function reads(app: Hono<Env>, prefix: string, place: (c: C) => Place): void {
     return c.json(place(c).s.query(c.req.param("type")!, opts));
   });
   app.get(`${prefix}/schema`, (c) => c.body(place(c).s.schemaYaml(), 200, { "Content-Type": "application/yaml; charset=utf-8" }));
-  app.get(`${prefix}/validate`, (c) => c.json(place(c).s.validate()));
+  /** Validation's counts and a page of its issues: `?offset=&limit=&level=error|warning&sheet=` (DESIGN §12.4 step 4). */
+  app.get(`${prefix}/validate`, (c) => c.json(place(c).s.validate(issuesQuery(c.req.query()))));
   /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). */
   app.get(`${prefix}/wizard-preview`, (c) => {
     let params: unknown;

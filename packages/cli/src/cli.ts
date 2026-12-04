@@ -7,7 +7,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { ApiError, Sapwood, SAPWOOD_VERSION, type CellAddress, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
+import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
 import { loadDefinitionFile, writeTextSync } from "@thek42/sapwood-core/node";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
 import { Client, configPath, enc, readConfig, RemoteBackend, ServerError, serverUrl, writeConfig, type Config, type Fetch, type ReadAt, type TaskJson } from "./remote.ts";
@@ -98,7 +98,8 @@ Schema
   schema get                      The schema as YAML
   schema apply <file> [--force]   Apply an edited schema file
 Validation and export
-  validate [--json]               Exit status 1 when there are errors
+  validate [--json] [--errors | --warnings] [--sheet <name>] [--offset <n>] [--limit <n> | --all]
+                                  Issues 500 at a time, from --offset. Exit status 1 when there are errors
   export --out <dir> [--allow-invalid]   (on a server: the branch head, unless --task or --commit)
 
 Options for every command
@@ -254,7 +255,7 @@ async function command(argv: string[], io: Io): Promise<number> {
         : loadDefinitionFile(p.values.schema === undefined ? "" : read(p.values.schema), resolve(io.cwd, p.values.from as string));
       mkdirSync(dirname(file), { recursive: true });
       saveProjectFile(file, s);
-      const v = s.validate();
+      const v = s.validate({ limit: 0 });
       io.out(`Started a project in ${file}: ${s.project.project().entities.length} entities, ${v.errors} errors, ${v.warnings} warnings.`);
       return 0;
     }
@@ -463,11 +464,36 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "validate": {
-      const p = parse(args, { ...READ, json: { type: "boolean" } });
+      const p = parse(args, {
+        ...READ, json: { type: "boolean" }, errors: { type: "boolean" }, warnings: { type: "boolean" }, sheet: { type: "string" },
+        offset: { type: "string" }, limit: { type: "string" }, all: { type: "boolean" },
+      });
       positionals(p, []);
-      const v = await backend(p, io).b.validate();
+      if (p.values.errors && p.values.warnings) throw new UsageError("Pass --errors or --warnings, not both");
+      if (p.values.all && p.values.limit !== undefined) throw new UsageError("Pass --limit or --all, not both");
+      const count = (name: "offset" | "limit"): number | undefined => {
+        const v = p.values[name] as string | undefined;
+        if (v === undefined) return undefined;
+        if (!/^\d+$/.test(v)) throw new UsageError(`--${name} takes a whole number: got ${v}`);
+        return Number(v);
+      };
+      const q: IssuesQuery = {};
+      if (p.values.errors) q.level = "error";
+      if (p.values.warnings) q.level = "warning";
+      if (p.values.sheet !== undefined) q.sheet = p.values.sheet as string;
+      const offset = count("offset");
+      if (offset !== undefined) q.offset = offset;
+      const limit = count("limit");
+      if (limit !== undefined) q.limit = limit;
+      const b = backend(p, io).b;
+      let v = await b.validate(p.values.all ? { ...q, limit: MAX_ISSUES_PAGE } : q);
+      // --all: page after page, as one list.
+      while (p.values.all && v.next !== undefined) {
+        const more = await b.validate({ ...q, offset: v.next, limit: MAX_ISSUES_PAGE });
+        v = { ...more, offset: v.offset, issues: [...v.issues, ...more.issues] };
+      }
       if (p.values.json) io.out(JSON.stringify(v, null, 2));
-      else for (const line of issueLines(v)) io.out(line);
+      else for (const line of issueLines(v, true)) io.out(line);
       return v.errors ? 1 : 0;
     }
 
@@ -895,13 +921,21 @@ function resolveArgs(asked: string[], conflicts: ConflictJson[], what: string): 
 
 // ------------------------------------------------------------ output
 
-function issueLines(v: ValidationJson): string[] {
+/** Issues as lines, then the counts, and which of them are shown when not all are (`asked`: by `validate`, which can show more). */
+function issueLines(v: ValidationJson, asked = false): string[] {
   const out = v.issues.map((i) => {
     const place = i.sheet === undefined ? "" : ` ${i.sheet}!${i.cell ?? i.row ?? ""}`;
     const who = i.entity?.id ? ` (${i.entity.id})` : "";
     return `${i.level}${place}${who} ${i.code}: ${i.message}`;
   });
   out.push(`${plural(v.errors, "error")}, ${plural(v.warnings, "warning")}.`);
+  const total = v.total ?? v.issues.length;
+  const offset = v.offset ?? 0;
+  if (v.issues.length < total) {
+    const shown = v.issues.length ? `Issues ${offset + 1}–${offset + v.issues.length} of ${total}` : `None of ${plural(total, "issue")} shown`;
+    const more = v.next === undefined ? "" : asked ? `: --offset ${v.next} for the next, or --all` : ": sapwood validate lists them all";
+    out.push(`${shown}${more}.`);
+  }
   return out;
 }
 

@@ -3,7 +3,7 @@
 
 import {
   Sapwood, whereFilter,
-  type CellAddress, type EntityJson, type ExportFile, type JsonValue, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson,
+  type CellAddress, type EntityJson, type ExportFile, type JsonValue, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import { saveProjectFile } from "./store.ts";
 
@@ -36,7 +36,8 @@ export interface Backend {
   schemaYaml(): Promise<string>;
   patch(patches: Patch[]): Promise<Written>;
   applySchema(yaml: string, force: boolean): Promise<SchemaWritten>;
-  validate(): Promise<ValidationJson>;
+  /** Validation's counts and a page of its issues. */
+  validate(q?: IssuesQuery): Promise<ValidationJson>;
   export(allowInvalid: boolean): Promise<ExportFile[]>;
   /** What moving entities to a pack would do, changing nothing. */
   previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport>;
@@ -88,8 +89,8 @@ export class LocalBackend implements Backend {
     return { changed: c.ops.length > 0, formulas: c.formulas, rules: c.rules, scratch: c.scratch, notes: c.notes };
   }
 
-  async validate(): Promise<ValidationJson> {
-    return this.s.validate();
+  async validate(q: IssuesQuery = {}): Promise<ValidationJson> {
+    return this.s.validate(q);
   }
 
   async previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport> {

@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  exportFileOf, parseSchema, resolveSchema,
-  type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidationJson,
+  exportFileOf, issuesSearch, parseSchema, resolveSchema,
+  type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import type { Backend, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
@@ -244,8 +244,8 @@ export class RemoteBackend implements Backend {
     return { changed: r.ops > 0, formulas: r.formulas, rules: r.rules, scratch: r.scratch, notes: r.notes, task: r.task.id };
   }
 
-  async validate(): Promise<ValidationJson> {
-    return this.client.json("GET", `${await this.readPlace()}/validate`);
+  async validate(q: IssuesQuery = {}): Promise<ValidationJson> {
+    return this.client.json("GET", `${await this.readPlace()}/validate${issuesSearch(q)}`);
   }
 
   async previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport> {

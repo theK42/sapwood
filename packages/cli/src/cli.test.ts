@@ -270,6 +270,35 @@ wizards:
     expect((await sw("export", "--out", "out2", "--allow-invalid")).code).toBe(0);
   });
 
+  it("validate --all gathers every page", async () => {
+    const { dir, sw } = await setup(false);
+    // More issues than a request may ask for at once: entities with no ID.
+    const rows = Array.from({ length: 5003 }, () => "      - [Weapon]").join("\n");
+    writeFileSync(join(dir, "many.yaml"), `sheets:\n  - name: Many\n    rows:\n${rows}\n`);
+    expect((await sw("init", "--schema", "schema.yaml", "--from", "many.yaml")).code).toBe(0);
+    const all = (await sw("validate", "--all")).out.split("\n");
+    expect(all.filter((l) => l.includes("id.missing"))).toHaveLength(5003);
+    expect(all.at(-1)).toBe("5003 errors, 0 warnings.");
+    expect(all.at(-2)).toBe("error Many!5003 id.missing: This Weapon has no ID");
+  });
+
+  it("validate lists issues a page at a time", async () => {
+    const { sw, json } = await setup();
+    await sw("set", "w1", "shots=nope1");
+    await sw("set", "w2", "shots=nope2");
+    const one = 'error Weapons!E1 (w1) ref.missing: shots[0]: no entity "nope1"';
+    const two = 'error Weapons!E2 (w2) ref.missing: shots[0]: no entity "nope2"';
+    expect((await sw("validate")).out).toBe(`${one}\n${two}\n2 errors, 0 warnings.`);
+    expect((await sw("validate", "--limit", "1")).out).toBe(`${one}\n2 errors, 0 warnings.\nIssues 1–1 of 2: --offset 1 for the next, or --all.`);
+    expect((await sw("validate", "--offset", "1", "--limit", "1")).out).toBe(`${two}\n2 errors, 0 warnings.\nIssues 2–2 of 2.`);
+    expect((await sw("validate", "--limit", "1", "--all")).code).toBe(2);
+    expect((await sw("validate", "--warnings")).out).toBe("2 errors, 0 warnings.");
+    expect((await sw("validate", "--errors", "--sheet", "Weapons", "--limit", "0")).out).toBe("2 errors, 0 warnings.\nNone of 2 issues shown.");
+    expect((await sw("validate", "--limit", "x")).code).toBe(2);
+    expect((await sw("validate", "--sheet", "Nowhere")).err).toContain("No sheet called Nowhere");
+    expect(await json("validate", "--json", "--limit", "1")).toMatchObject({ errors: 2, total: 2, offset: 0, next: 1 });
+  });
+
   it("finds the project above, or as given; says what was typed wrong", async () => {
     const { dir, sw } = (await setup());
     const r = (await run(["get", "w1", "--project", dir], { cwd: tmpdir(), env: { SAPWOOD_CONFIG: join(dir, "none.json") }, out: () => {}, err: () => {} }));

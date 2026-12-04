@@ -822,7 +822,7 @@ export class Repo {
       conflicts = r.blocking.map((c) => conflictJson(c, h));
     }
     // Read the task again: the head and the task may share a project (an overlay), and reading the head moved it there.
-    const v = (conflicts.length || behind ? this.view(id) : s).validate();
+    const v = (conflicts.length || behind ? this.view(id) : s).validate({ limit: 0 });
     return { task: t, behind, conflicts, validation: { errors: v.errors, warnings: v.warnings } };
   }
 

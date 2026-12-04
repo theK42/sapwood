@@ -199,6 +199,9 @@ describe("the sapwood command, on a server", () => {
     expect(r.err).toContain('error Weapons!D1 (w1) ref.missing: shots[0]: no entity "nope"');
     expect((await bob.sw("validate")).code).toBe(1); // your task
     expect((await bob.sw("validate", "--head")).code).toBe(0);
+    await bob.sw("set", "w2", "shots=nope2");
+    expect((await bob.sw("validate", "--limit", "1")).out).toContain("Issues 1–1 of 2: --offset 1 for the next, or --all.");
+    expect((await bob.sw("validate", "--all")).out).toContain('no entity "nope2"');
     // A token that can't land.
     const llm = user("bob");
     await llm.sw("login", "--server", URL, "--token", token("bob", { noLand: true }));

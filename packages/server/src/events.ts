@@ -104,12 +104,12 @@ export class Events {
         if ("branch" in d) {
           const b = this.repo.branch(d.branch);
           if (b.archived) continue;
-          const v = this.repo.head(b.name).validate();
+          const v = this.repo.head(b.name).validate({ limit: 0 });
           this.send(b.name, { type: "validation", branch: b.name, commit: b.head, errors: v.errors, warnings: v.warnings, at: at() });
         } else {
           const t = this.repo.task(d.task);
           if (t.state !== "open") continue;
-          const v = this.repo.view(t.id).validate(); // may rebase it first, which says so
+          const v = this.repo.view(t.id).validate({ limit: 0 }); // may rebase it first, which says so
           const now = this.repo.task(t.id);
           this.send(now.branch, { type: "validation", branch: now.branch, commit: now.base, task: now.id, errors: v.errors, warnings: v.warnings, at: at() });
         }

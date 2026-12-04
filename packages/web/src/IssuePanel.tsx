@@ -1,10 +1,10 @@
 // The validation panel (DESIGN §9.2): every issue in your task (or at the head), beside the
-// home page or the sheet. Clicking one opens its sheet at its cell.
+// home page or the sheet, ISSUE_PAGE at a time. Clicking one opens its sheet at its cell.
 
 import { useMemo, useState } from "react";
 import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
-import { issueList, type IssueItem } from "./issues.ts";
+import { ISSUE_PAGE, issueGroups, issueList, type IssueItem } from "./issues.ts";
 
 interface Props {
   source: Source;
@@ -21,18 +21,13 @@ export function IssuePanel(p: Props) {
   const all = useMemo(() => issueList(p.source.project), [p.source, tick]);
   const [show, setShow] = useState<Show>("all");
   const [here, setHere] = useState(false);
+  const [shown, setShown] = useState(ISSUE_PAGE);
   const errors = all.filter((x) => x.issue.level === "error").length;
   const warnings = all.length - errors;
   const items = all.filter((x) => (show === "all" || x.issue.level === show) && (!here || !p.sheet || x.sheet?.id === p.sheet));
 
-  // Grouped by sheet, in the list's order.
-  const groups: { key: string; name: string; items: IssueItem[] }[] = [];
-  for (const x of items) {
-    const key = x.sheet?.id ?? "";
-    let g = groups.at(-1);
-    if (g?.key !== key) groups.push((g = { key, name: x.sheet?.name ?? "Not on a sheet", items: [] }));
-    g.items.push(x);
-  }
+  const groups = issueGroups(items, shown);
+  const more = Math.min(ISSUE_PAGE, items.length - shown);
 
   return (
     <aside className="issues" aria-label="Validation issues">
@@ -55,13 +50,13 @@ export function IssuePanel(p: Props) {
                 ["warning", plural(warnings, "warning")],
               ] as const
             ).map(([k, label]) => (
-              <button key={k} className={show === k ? "chip on" : "chip"} aria-pressed={show === k} onClick={() => setShow(k)}>
+              <button key={k} className={show === k ? "chip on" : "chip"} aria-pressed={show === k} onClick={() => (setShow(k), setShown(ISSUE_PAGE))}>
                 {label}
               </button>
             ))}
             {p.sheet && (
               <label className="small">
-                <input type="checkbox" checked={here} onChange={(e) => setHere(e.target.checked)} /> This sheet only
+                <input type="checkbox" checked={here} onChange={(e) => (setHere(e.target.checked), setShown(ISSUE_PAGE))} /> This sheet only
               </label>
             )}
           </div>
@@ -86,6 +81,16 @@ export function IssuePanel(p: Props) {
                 </ul>
               </section>
             ))}
+            {more > 0 && (
+              <p className="issues-more small">
+                <span className="muted">
+                  Showing {shown} of {items.length}.
+                </span>{" "}
+                <button className="button quiet" onClick={() => setShown((n) => n + ISSUE_PAGE)}>
+                  Show {more} more
+                </button>
+              </p>
+            )}
           </div>
         </>
       )}

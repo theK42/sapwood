@@ -188,10 +188,70 @@ export interface IssueJson {
   entity?: { type: string; id: string | null };
 }
 
+/**
+ * A page of validation's issues (DESIGN §12.4 step 4: an import with errors can have hundreds
+ * of thousands): from `offset` (0), at most `limit` (ISSUES_PAGE), of one level or on sheets of
+ * one name if asked.
+ */
+export interface IssuesQuery {
+  offset?: number;
+  limit?: number;
+  level?: "error" | "warning";
+  /** A sheet's name: issues on any sheet of that name. */
+  sheet?: string;
+}
+
+/** Issues listed at once unless more or fewer are asked for. */
+export const ISSUES_PAGE = 500;
+/** The most issues a request over the wire may ask for at once (issuesQuery). */
+export const MAX_ISSUES_PAGE = 5000;
+
+/**
+ * An IssuesQuery from a URL's query parameters (`offset`, `limit`, `level`, `sheet`), as the
+ * server reads them: refused with a bad value, and `limit` at most MAX_ISSUES_PAGE.
+ */
+export function issuesQuery(params: Record<string, string | undefined>): IssuesQuery {
+  const q: IssuesQuery = {};
+  const count = (name: "offset" | "limit", max: number): void => {
+    const v = params[name];
+    if (v === undefined || v === "") return;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0) throw new ApiError("bad-value", `${name} must be a whole number of 0 or more: got ${JSON.stringify(v)}`);
+    q[name] = Math.min(n, max);
+  };
+  count("offset", Number.MAX_SAFE_INTEGER);
+  count("limit", MAX_ISSUES_PAGE);
+  const level = params.level;
+  if (level !== undefined && level !== "") {
+    if (level !== "error" && level !== "warning") throw new ApiError("bad-value", `level must be error or warning: got ${JSON.stringify(level)}`);
+    q.level = level;
+  }
+  if (params.sheet !== undefined && params.sheet !== "") q.sheet = params.sheet;
+  return q;
+}
+
+/** The query parameters issuesQuery reads, for a URL: "" or "?…". */
+export function issuesSearch(q: IssuesQuery): string {
+  const p = new URLSearchParams();
+  if (q.offset !== undefined) p.set("offset", String(q.offset));
+  if (q.limit !== undefined) p.set("limit", String(q.limit));
+  if (q.level !== undefined) p.set("level", q.level);
+  if (q.sheet !== undefined) p.set("sheet", q.sheet);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
 export interface ValidationJson {
+  /** Errors and warnings in all, whatever the page. */
   errors: number;
   warnings: number;
+  /** Issues the query matches, in all. */
+  total: number;
+  /** Where this page starts among them. */
+  offset: number;
   issues: IssueJson[];
+  /** Where the next page starts, if there's more. */
+  next?: number;
 }
 
 export interface QueryOptions {
@@ -324,9 +384,27 @@ export class Sapwood {
     return out;
   }
 
-  validate(): ValidationJson {
+  /** Validation's counts, and a page of its issues (IssuesQuery): only the page is described. */
+  validate(q: IssuesQuery = {}): ValidationJson {
     const v = validate(this.project);
-    return { errors: v.errors, warnings: v.warnings, issues: v.issues.map((i) => this.issueJson(i)) };
+    let list: readonly Issue[] = v.issues;
+    if (q.level) list = list.filter((i) => i.level === q.level);
+    if (q.sheet !== undefined) {
+      const ids = new Set([...this.project.wb.sheets.values()].filter((x) => x.name === q.sheet).map((x) => x.id));
+      if (!ids.size) throw new ApiError("not-found", `No sheet called ${q.sheet}`);
+      list = list.filter((i) => i.at !== undefined && ids.has(i.at.sheet));
+    }
+    const offset = Math.max(0, Math.floor(q.offset ?? 0));
+    const limit = Math.max(0, Math.floor(q.limit ?? ISSUES_PAGE));
+    const issues = list.slice(offset, offset + limit).map((i) => this.issueJson(i));
+    const out: ValidationJson = { errors: v.errors, warnings: v.warnings, total: list.length, offset, issues };
+    if (offset + issues.length < list.length && limit > 0) out.next = offset + issues.length;
+    return out;
+  }
+
+  /** Every issue, described: to tell what a change added (newIssues). */
+  private everyIssue(): IssueJson[] {
+    return validate(this.project).issues.map((i) => this.issueJson(i));
   }
 
   /** JSON export (§10). Refuses with validation errors unless `allowInvalid`. */
@@ -616,7 +694,7 @@ export class Sapwood {
    * sheet it would go to is left as it is.
    */
   moveEntities(ids: readonly string[], pack: string, opts: { sheet?: string } = {}): Change & { report: MoveReport } {
-    const before = this.validate().issues;
+    const before = this.everyIssue();
     let report!: Omit<MoveReport, "issues" | "formulas">;
     let formulas: { sheet: SheetId; row: RowId; col: ColId; why: string }[] = [];
     const change = this.write(() => {
@@ -627,7 +705,7 @@ export class Sapwood {
     });
     // Formula cells as they are now the old rows are gone.
     const where = formulas.map((f) => ({ cell: this.address(f.sheet, f.row, f.col), why: f.why }));
-    return { ...change, report: { ...report, formulas: where, issues: newIssues(before, this.validate().issues) } };
+    return { ...change, report: { ...report, formulas: where, issues: newIssues(before, this.everyIssue()) } };
   }
 
   /**
@@ -647,7 +725,7 @@ export class Sapwood {
    * a parameter doesn't do, or an ID it would make exists.
    */
   runWizard(name: string, params: Record<string, unknown>, opts: { cursor?: WizardCursor } = {}): Change & { report: WizardReport } {
-    const before = this.validate().issues;
+    const before = this.everyIssue();
     let made: { sheet: SheetId; row: RowId; id: string; type: string }[] = [];
     let sheets: string[] = [];
     let packs: string[] = [];
@@ -660,7 +738,7 @@ export class Sapwood {
       made: made.map((m) => ({ id: m.id, type: m.type, sheet: this.project.wb.sheet(m.sheet).name, cell: this.address(m.sheet, m.row, this.colAt(m.sheet, 1)).cell })),
       sheets,
       packs,
-      issues: newIssues(before, this.validate().issues),
+      issues: newIssues(before, this.everyIssue()),
     };
     return { ...change, report };
   }

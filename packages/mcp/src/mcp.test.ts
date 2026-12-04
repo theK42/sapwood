@@ -126,6 +126,10 @@ describe("the MCP server, on a local project file", () => {
     const v = await json("validate");
     expect(v.errors).toBe(1);
     expect(v.issues[0]).toMatchObject({ level: "error", sheet: "Weapons", entity: { id: "w1" } });
+    await call("patch", { patches: [{ op: "set", id: "w2", fields: { shots: ["missing2"] } }] });
+    expect(await json("validate", { limit: 1 })).toMatchObject({ errors: 2, total: 2, offset: 0, next: 1, issues: [{ entity: { id: "w1" } }] });
+    expect(await json("validate", { offset: 1 })).toMatchObject({ total: 2, offset: 1, issues: [{ entity: { id: "w2" } }] });
+    expect((await json("validate", { level: "warning" })).total).toBe(0);
     const yaml = (await call("schema")).text.replace(/( +)speed: (.*)\n/, "$1speed: $2\n$1mass: float\n");
     expect((await call("apply_schema", { yaml })).text).toMatch(/^Schema updated\./);
     expect((await call("apply_schema", { yaml })).text).toBe("The schema is unchanged.");

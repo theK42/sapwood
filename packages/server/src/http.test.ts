@@ -58,7 +58,11 @@ describe("the HTTP API", () => {
     expect(q.json.map((e: { $id: string }) => e.$id)).toEqual(["a1"]);
     expect((await vic("GET /api/branches/main/query/Ammo?where=nonsense")).status).toBe(400);
     expect((await vic("GET /api/branches/main/schema")).json).toContain("Weapon:");
-    expect((await vic("GET /api/branches/main/validate")).json).toMatchObject({ errors: 0 });
+    expect((await vic("GET /api/branches/main/validate")).json).toEqual({ errors: 0, warnings: 0, total: 0, offset: 0, issues: [] });
+    expect((await vic("GET /api/branches/main/validate?offset=3&limit=10&level=error&sheet=Weapons")).json).toEqual({ errors: 0, warnings: 0, total: 0, offset: 3, issues: [] });
+    expect((await vic("GET /api/branches/main/validate?limit=x")).status).toBe(400);
+    expect((await vic("GET /api/branches/main/validate?level=bad")).status).toBe(400);
+    expect((await vic("GET /api/branches/main/validate?sheet=Nowhere")).status).toBe(404);
     expect((await vic("GET /api/branches/main/commits")).json).toHaveLength(1);
   });
 

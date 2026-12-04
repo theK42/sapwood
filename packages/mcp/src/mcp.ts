@@ -6,7 +6,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod";
-import { ApiError, SAPWOOD_VERSION, type Patch, type ValidationJson } from "@thek42/sapwood-core";
+import { ApiError, SAPWOOD_VERSION, type IssuesQuery, type Patch, type ValidationJson } from "@thek42/sapwood-core";
 import { LocalBackend, type Backend, type Written } from "@thek42/sapwood-cli/backend";
 import { Client, configPath, enc, readConfig, RemoteBackend, serverUrl, ServerError, writeConfig, type Fetch, type TaskJson } from "@thek42/sapwood-cli/remote";
 import { findProject, loadProjectFile, PROJECT_FILE } from "@thek42/sapwood-cli/store";
@@ -90,6 +90,8 @@ export function connect(opts: ConnectOptions, io: McpIo): Connection {
 // ------------------------------------------------------------ the tools
 
 const LIMIT = 100;
+/** The most issues validate lists at once. */
+const MAX_LIMIT = 1000;
 
 const fields = z.record(z.string(), z.unknown()).describe('Field name to value. Null clears a field; {"$formula": "=…"} writes a formula.');
 const PATCH = z.discriminatedUnion("op", [
@@ -216,9 +218,10 @@ function failed(e: unknown): CallToolResult {
   return { content: [{ type: "text", text: t }], isError: true };
 }
 
+/** A refusal's validation, its issues cut to LIMIT: the validate tool lists the rest. */
 function trimmed(v: ValidationJson): ValidationJson & { shown?: string } {
   if (v.issues.length <= LIMIT) return v;
-  return { ...v, issues: v.issues.slice(0, LIMIT), shown: `the first ${LIMIT} of ${v.issues.length} issues` };
+  return { ...v, issues: v.issues.slice(0, LIMIT), shown: `the first ${LIMIT} of ${v.total ?? v.issues.length} issues: validate lists the rest` };
 }
 
 /** Run a tool, turning a refusal into a tool error rather than a protocol one. */
@@ -236,7 +239,7 @@ const guard =
 async function wrote(b: Backend, w: Written, what: string): Promise<CallToolResult> {
   const lines = [w.task === undefined ? what : `${what.replace(/\.$/, "")} (in task ${w.task}).`];
   if (w.formulas.length) lines.push(`Formulas that mention the old name, left as they are: ${w.formulas.map((a) => `${a.sheet}!${a.cell}`).join(", ")}`);
-  const v = await b.validate();
+  const v = await b.validate({ limit: 0 });
   lines.push(`Validation now: ${plural(v.errors, "error")}, ${plural(v.warnings, "warning")}.`);
   return text(lines.join("\n"));
 }
@@ -304,10 +307,22 @@ export function createServer(conn: Connection): McpServer {
     "validate",
     {
       title: "Validate",
-      description: `Validation errors and warnings, each with its sheet, cell and entity. At most ${LIMIT} issues are listed.`,
+      description: `Validation's counts of errors and warnings, and its issues, each with its sheet, cell and entity: ${LIMIT} at a time unless limit says otherwise (at most ${MAX_LIMIT}). "next", when there are more, is the offset to ask for them from.`,
+      inputSchema: {
+        level: z.enum(["error", "warning"]).optional().describe("Only errors, or only warnings"),
+        sheet: z.string().optional().describe("Only issues on the sheet of this name"),
+        offset: z.number().int().min(0).optional().describe("Skip this many issues (a previous answer's next)"),
+        limit: z.number().int().min(0).max(MAX_LIMIT).optional().describe(`At most this many issues (default ${LIMIT})`),
+      },
       annotations: READ,
     },
-    guard(async () => json(trimmed(await conn.backend().validate()))),
+    guard(async ({ level, sheet, offset, limit }) => {
+      const q: IssuesQuery = { limit: limit ?? LIMIT };
+      if (level !== undefined) q.level = level;
+      if (sheet !== undefined) q.sheet = sheet;
+      if (offset !== undefined) q.offset = offset;
+      return json(await conn.backend().validate(q));
+    }),
   );
 
   server.registerTool(
