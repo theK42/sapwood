@@ -427,3 +427,26 @@ wizards:
     expect((await ada("POST /api/branches/main/patches", [{ op: "deletePack", name: "season1" }])).status).toBe(200);
   });
 });
+
+describe("a large project's edits, by position (DESIGN §12.4 step 5)", () => {
+  it("go in as sheet patches, refused as stale when the task moved on since what was read", async () => {
+    const { bob } = setup();
+    const id = (await bob("POST /api/branches/main/patches", [{ op: "set", id: "w1", fields: { damage: 11 } }])).json.task.id as number;
+    const o = await bob(`GET /api/tasks/${id}/outline`);
+    expect(o.json.task).toMatchObject({ id, rev: expect.any(Number) });
+    const rev = o.json.task.rev as number;
+    const typed = { op: "sheet", sheet: "Weapons", edit: { kind: "cells", cells: [{ row: 0, col: 2, input: "=7*2" }] } };
+    const w = await bob(`POST /api/tasks/${id}/patches`, { patches: [typed], rev });
+    expect(w.status).toBe(200);
+    expect(w.json.task.rev).toBe(rev + 1);
+    expect((await bob(`GET /api/tasks/${id}/entities/w1`)).json.damage).toEqual({ $value: 14, $formula: "=7*2" });
+    // Made on what was read before that write: refused, and nothing changes.
+    const stale = await bob(`POST /api/tasks/${id}/patches`, { patches: [{ ...typed, edit: { kind: "insert", axis: "row", at: 0, count: 1 } }], rev });
+    expect(stale.status).toBe(409);
+    expect(stale.json.error.code).toBe("stale");
+    expect((await bob(`GET /api/tasks/${id}/sheets/${Object.keys(o.json.rows as object)[0]}/rows?from=0&count=1`)).json.rows[0].cells[1].input).toBe("w1");
+    // Undone on the server, without a revision.
+    expect((await bob(`POST /api/tasks/${id}/undo`)).json.done).toBe(true);
+    expect((await bob(`GET /api/tasks/${id}/entities/w1`)).json.damage).toBe(11);
+  });
+});

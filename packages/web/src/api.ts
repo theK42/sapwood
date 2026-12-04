@@ -228,7 +228,7 @@ export class Api {
   restore = (b: string, commit: string) => this.call<TaskStatus>("POST", `/api/branches/${seg(b)}/restore`, { commit });
   headDoc = (b: string) => this.call<{ doc: DocJson }>("GET", `/api/branches/${seg(b)}/doc`);
   /** A head's or a task's outline: the project without its rows, with counts (DESIGN §12.4 step 5). */
-  outline = (at: Place) => this.call<OutlineJson>("GET", `${placePath(at)}/outline`);
+  outline = (at: Place) => this.call<OutlineJson & { task?: TaskInfo }>("GET", `${placePath(at)}/outline`);
   /** Rows of a sheet, a window at a time, as the grid shows them. */
   rows = (at: Place, sheet: string, from: number, count: number) => this.call<RowsJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows?from=${from}&count=${count}`);
 
@@ -243,10 +243,11 @@ export class Api {
   applySchema = (id: number, yaml: string, force: boolean) =>
     this.call<{ task: TaskInfo; ops: number; scratch: { sheet: string; cell: string }[]; notes: string[] }>("POST", `/api/tasks/${id}/schema`, { yaml, force });
   /** Patches into a task, applied by the server (DESIGN §9.4): for what the server decides, such as a wizard's run. */
-  patches = (id: number, patches: Patch[]) => this.call<{ task: TaskInfo; ops: number }>("POST", `/api/tasks/${id}/patches`, patches);
+  /** With `rev`, refused as stale if the task changed since (edits by position). */
+  patches = (id: number, patches: Patch[], rev?: number) => this.call<{ task: TaskInfo; ops: number }>("POST", `/api/tasks/${id}/patches`, rev === undefined ? patches : { patches, rev });
   writeOps = (id: number, ops: Op[], rev: number) => this.call<{ task: TaskInfo; ops: number }>("POST", `/api/tasks/${id}/ops`, { ops, rev });
-  undo = (id: number, rev: number) => this.call<{ done: boolean; ops: Op[]; task: TaskInfo }>("POST", `/api/tasks/${id}/undo`, { rev });
-  redo = (id: number, rev: number) => this.call<{ done: boolean; ops: Op[]; task: TaskInfo }>("POST", `/api/tasks/${id}/redo`, { rev });
+  undo = (id: number, rev?: number) => this.call<{ done: boolean; ops: Op[]; task: TaskInfo }>("POST", `/api/tasks/${id}/undo`, { rev });
+  redo = (id: number, rev?: number) => this.call<{ done: boolean; ops: Op[]; task: TaskInfo }>("POST", `/api/tasks/${id}/redo`, { rev });
   land = (id: number, opts: { message?: string; resolutions?: Resolutions } = {}) => this.call<Landed>("POST", `/api/tasks/${id}/land`, opts);
   rebase = (id: number, resolutions: Resolutions) => this.call<{ task: TaskInfo; dropped: ConflictJson[] }>("POST", `/api/tasks/${id}/rebase`, { resolutions });
   abandon = (id: number) => this.call<TaskInfo>("POST", `/api/tasks/${id}/abandon`);

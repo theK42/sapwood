@@ -520,7 +520,11 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
 
   // ------------------------------------------------------------ writes
 
-  /** Patches (the patch-file lines of §9.4), all or nothing, as one change in the task. */
+  /**
+   * Patches (the patch-file lines of §9.4), all or nothing, as one change in the task: a list,
+   * or `{ patches, rev }`. With `rev`, refused (409 stale) if the task changed since, as the
+   * grid's edits by position are (`sheet` patches, DESIGN §12.4 step 5).
+   */
   const patches = async (c: C, id: number) => {
     const b = await body(c);
     const list = Array.isArray(b) ? b : b.patches;
@@ -534,7 +538,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
         const w = wizards.find((y) => y.name === x.wizard);
         if (w && needsDeveloper(w)) may(c, "developer", "write", repo.task(id).branch);
       }
-    const change = repo.write(id, me(c).login, (s) => s.apply(list as Patch[]));
+    const change = repo.write(id, me(c).login, (s) => s.apply(list as Patch[]), Array.isArray(b) ? undefined : revOf(b));
     return c.json({ task: repo.task(id), ops: change.ops.length, formulas: change.formulas });
   };
   const schema = async (c: C, id: number) => {
@@ -617,10 +621,11 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    * the background.
    */
   app.get(`${prefix}/outline`, (c) => {
-    const s = place(c).s;
-    const o = s.outline();
-    if ("validating" in o.validation) background.want(s);
-    return c.json(o);
+    const p = place(c);
+    const o = p.s.outline();
+    if ("validating" in o.validation) background.want(p.s);
+    // At a task, the task: its revision is what the client's edits by position were made on.
+    return c.json({ ...o, ...(p.task ? { task: p.task } : {}) });
   });
   app.get(`${prefix}/sheets/:sheet/rows`, (c) => {
     const s = place(c).s;

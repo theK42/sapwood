@@ -28,10 +28,11 @@ import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
 import { canSplit, canSpread, fieldColumns, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
-import { Project, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
+import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify } from "../project/rows.ts";
 import { fullValidationDue, validate, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
+import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { outlineJson, sheetRows, type OutlineJson, type RowsJson } from "./view.ts";
 
 export type JsonValue = JsonOut;
@@ -104,7 +105,9 @@ export type Patch =
   | { op: "orderSheet"; name: string; after: string | null; pack?: string }
   | { op: "orderPack"; name: string; after: string | null }
   | { op: "moveEntities"; ids: string[]; pack: string; sheet?: string }
-  | { op: "runWizard"; wizard: string; params: Record<string, JsonValue>; cursor?: WizardCursor };
+  | { op: "runWizard"; wizard: string; params: Record<string, JsonValue>; cursor?: WizardCursor }
+  /** One of the grid's edits, by position on the sheet (DESIGN §12.4 step 5). */
+  | { op: "sheet"; sheet: string; pack?: string; edit: SheetEdit };
 
 /** Where a wizard launched from a sheet inserts (`position: cursor`): the selected row, 1-based. */
 export interface WizardCursor {
@@ -484,6 +487,27 @@ export class Sapwood {
    */
   setColumns(sheet: string, type: string, field: string, to: FieldColumns, where: { pack?: string } = {}): Change {
     return this.write(() => this.columnsOps(sheet, type, field, to, where.pack));
+  }
+
+  /**
+   * One of the grid's edits, by 0-based position on a sheet as it is now (typing, pasting,
+   * filling, formats, inserting, deleting and moving rows and columns, how a field sits in the
+   * columns), as the web app makes it, here or on the server (DESIGN §12.4 step 5).
+   */
+  editSheet(sheet: string, edit: SheetEdit, where: { pack?: string } = {}): Change {
+    if (edit.kind === "columns") return this.setColumns(sheet, edit.type, edit.field, edit.to, where);
+    return this.write(() => {
+      const id = this.anySheet(sheet, where.pack);
+      let edits: Edit[];
+      try {
+        edits = new SheetEditor(this.project, id).apply(edit);
+      } catch (e) {
+        if (e instanceof OpError) throw new ApiError("bad-value", e.message);
+        throw e;
+      }
+      for (const x of edits) this.grown!.ops.push(...x.ops), this.grown!.inverses.push(x.inverse);
+      return { ops: [] };
+    });
   }
 
   /** Add an entity: `fields` must include `$id`. See Placement for where it goes. */
@@ -1112,6 +1136,8 @@ export class Sapwood {
         return this.orderSheet(p.name, p.after ?? null, p.pack === undefined ? {} : { pack: p.pack });
       case "orderPack":
         return this.orderPack(p.name, p.after ?? null);
+      case "sheet":
+        return this.editSheet(p.sheet, p.edit, p.pack === undefined ? {} : { pack: p.pack });
       case "createSheet": {
         const opts: { pack?: string; kind?: SheetKind } = {};
         if (p.pack !== undefined) opts.pack = p.pack;

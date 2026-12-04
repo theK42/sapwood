@@ -3,23 +3,35 @@
 // The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject, Sapwood, type Project, type SheetId } from "@thek42/sapwood-core";
-import type { Place } from "./api.ts";
+import { docToJson, loadProject, Sapwood, type Patch, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
-import { ServerSource } from "./serverSource.ts";
+import { ServerSource, STALE } from "./serverSource.ts";
 import { LocalView, ROWS_CHUNK } from "./view.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
 
-/** A server, in process: the routes' work, done by the same core calls. */
+/** A server, in process: the routes' work, done by the same core calls. Task 1 is `p`. */
 function server(p: Project) {
   const s = new Sapwood(p);
   const asked: { sheet: string; from: number }[] = [];
   let hold: Promise<void> | null = null;
+  let rev = 0;
+  const task = (): TaskInfo => ({ id: 1, rev, state: "open", changes: rev, canUndo: rev > 0, canRedo: false }) as TaskInfo;
   const api = {
-    outline: async (_at: Place) => s.outline(),
+    outline: async (at: Place) => ({ ...s.outline(), ...("task" in at ? { task: task() } : {}) }),
+    patches: async (_id: number, patches: Patch[], at?: number) => {
+      if (at !== undefined && at !== rev) throw new ApiError(409, "stale", "stale");
+      s.apply(patches);
+      rev++;
+      return { task: task(), ops: 1 };
+    },
+    undo: async () => (s.undo(), rev++, { done: true, ops: [], task: task() }),
+    redo: async () => (s.redo(), rev++, { done: true, ops: [], task: task() }),
+    /** Someone else's write. */
+    elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
       asked.push({ sheet, from });
       await hold;
@@ -142,5 +154,73 @@ describe("the home page's tree, from either source", () => {
     expect(outlineTree(src.outline)).toEqual(outlineTree(local));
     expect(src.outline.types).toEqual(local.types);
     expect(outlineTree(local).root.errors).toBeGreaterThan(0);
+  });
+});
+
+describe("edits, from either source", () => {
+  const typing = (name: string): Patch[] => [{ op: "sheet", sheet: name, edit: { kind: "cells", cells: [{ row: 1, col: 4, input: "=E3*2" }, { row: 30, col: 0, input: "# far down" }] } }];
+  const more: SheetEdit[] = [
+    { kind: "insert", axis: "row", at: 1, count: 1 },
+    { kind: "fill", from: { row: 2, col: 4, rows: 1, cols: 1 }, to: { row: 2, col: 4, rows: 3, cols: 1 } },
+    { kind: "format", range: { row: 0, col: 0, rows: 2, cols: 3 }, change: { bold: true } },
+    { kind: "moveTo", axis: "row", indices: [3, 5], before: 1 },
+    { kind: "remove", axis: "row", from: 0, count: 1 },
+  ];
+
+  it("leave the same project: run here, or sent to the server", async () => {
+    const here = krbsg();
+    const there = krbsg();
+    const name = "Weapons";
+    // Here, as the app does with a task's project it holds: core runs the patch, its ops are sent.
+    for (const ps of [typing(name), ...more.map((edit): Patch[] => [{ op: "sheet", sheet: name, edit }])]) new Sapwood(here).apply(ps);
+    // There: sent, the server runs them.
+    const src = await ServerSource.open(server(there).api, { task: 1 });
+    for (const ps of [typing(name), ...more.map((edit): Patch[] => [{ op: "sheet", sheet: name, edit }])]) await src.write(ps);
+    expect(JSON.stringify(docToJson(there.doc))).toBe(JSON.stringify(docToJson(here.doc)));
+    // And what's shown, once read again, is the edit.
+    new Sapwood(there).validate(); // as the server's background does
+    await src.reload();
+    const w = there.sheetId(name);
+    await readAll(src, w);
+    const g = new SheetGrid(src.outline.project, w, { rows: src.sheetRows(w), counts: null, whole: null });
+    expect(shown(g).out).toEqual(shown(new SheetGrid(here, here.sheetId(name))).out);
+  });
+
+  it("through the server, are refused when the task moved on since what's shown, and go once it's read again", async () => {
+    const p = krbsg();
+    const srv = server(p);
+    const src = await ServerSource.open(srv.api, { task: 1 });
+    await src.write(typing("Weapons")); // our own write: what's shown moves with it
+    expect(src.rev).toBe(1);
+    srv.api.elsewhere([{ op: "sheet", sheet: "Weapons", edit: { kind: "insert", axis: "row", at: 0, count: 1 } }]);
+    src.heard({ ...src.taskInfo!, rev: 2 }); // its event: not yet read
+    const edit: Patch[] = [{ op: "sheet", sheet: "Weapons", edit: { kind: "cells", cells: [{ row: 2, col: 1, input: "Renamed" }] } }];
+    await expect(src.write(edit)).rejects.toThrow(STALE);
+    await src.reload();
+    expect(src.rev).toBe(2);
+    expect(new Sapwood(p).get("Blaster").$type).toBe("Weapon");
+    await src.write(edit);
+    expect(new Sapwood(p).get("Renamed").$type).toBe("Weapon"); // Blaster's row, moved down one
+  });
+
+  it("through the server, are undone and redone there", async () => {
+    const p = krbsg();
+    const w = p.sheetId("Weapons");
+    const src = await ServerSource.open(server(p).api, { task: 1 });
+    await src.write(typing("Weapons"));
+    expect(src.unsent).toBe(0);
+    await src.step("undo");
+    await src.reload();
+    await readAll(src, w);
+    expect(src.sheetRows(w).row(1)!.cells[4]).not.toEqual(expect.objectContaining({ input: "=E3*2" }));
+    await src.step("redo");
+    await src.reload();
+    await readAll(src, w);
+    expect(src.sheetRows(w).row(1)!.cells[4]).toEqual(expect.objectContaining({ input: "=E3*2" }));
+  });
+
+  it("can't be sent from a head: a task is started first", async () => {
+    const src = await ServerSource.open(server(krbsg()).api, { branch: "main" });
+    await expect(src.write(typing("Weapons"))).rejects.toThrow(/Not in a task/);
   });
 });

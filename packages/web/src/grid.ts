@@ -6,9 +6,8 @@
 // rows or columns up to it first, in the same change.
 
 import {
-  ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, display, fieldColumns, isErr, numberToCol, OpError, Sapwood, sheetLayout, validate,
-  type FieldColumns,
-  moveFormula, showDate, showDuration, type ColId, type Edit, type FieldDef, type FieldType, type Format, type Issue, type Op, type Project, type RowClass, type RowId, type RowIssue, type SheetId,
+  ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, listText, numberToCol, OpError, Sapwood, SheetEditor, sheetLayout, validate,
+  type CellEdit, type ColId, type Edit, type FieldColumns, type FieldDef, type Format, type Issue, type Op, type Project, type Rect, type RowClass, type RowId, type RowIssue, type SheetId,
 } from "@thek42/sapwood-core";
 import { inPanel, summary, type CellField } from "./panel.ts";
 import { LocalRows, type SheetRows } from "./view.ts";
@@ -17,9 +16,6 @@ import { refTarget, type RefTarget } from "./suggest.ts";
 /** Empty rows and columns shown past the sheet's end. */
 export const SPARE_ROWS = 100;
 export const SPARE_COLS = 6;
-/** The most rows (columns) a typed formula's spill adds to the sheet; past that it shows #SPILL!. */
-const MAX_SPILL_ROWS = 10_000;
-const MAX_SPILL_COLS = 200;
 
 export interface CellView {
   /** As shown. */
@@ -39,22 +35,8 @@ export interface CellView {
   why?: string;
 }
 
-export interface CellEdit {
-  /** 0-based row and column, as the grid counts. */
-  row: number;
-  col: number;
-  input: string;
-  /** A format to set too (null clears it); left alone when absent. */
-  format?: Format | null;
-}
-
-/** A block of cells, 0-based, as the grid counts. */
-export interface Rect {
-  row: number;
-  col: number;
-  rows: number;
-  cols: number;
-}
+export type { CellEdit, Rect } from "@thek42/sapwood-core";
+export { listText, seriesIn } from "@thek42/sapwood-core";
 
 export type Axis = "row" | "col";
 
@@ -397,36 +379,14 @@ export class SheetGrid {
     return `${numberToCol(col + 1)}${row + 1}`;
   }
 
-  /**
-   * Type these inputs, applying them to the project: the rows and columns they need first,
-   * then the cells, all or nothing. The ops, for the task.
-   */
+  /** The grid's edits, on the whole project: core's, as the server runs them too (a `sheet` patch). */
+  private editor(): SheetEditor {
+    return new SheetEditor(this.editable(), this.sheet);
+  }
+
+  /** Type these inputs, applying them to the project: the rows and columns they need first, then the cells, all or nothing. The ops, for the task. */
   edit(cells: readonly CellEdit[]): { ops: Op[] } {
-    const p = this.project;
-    return this.all(() => {
-      const edits: Edit[] = [];
-      const maxRow = Math.max(...cells.map((c) => c.row));
-      const maxCol = Math.max(...cells.map((c) => c.col));
-      if (maxRow >= this.rowIds.length) edits.push(p.insert(this.sheet, "row", this.rowIds.length + 1, maxRow + 1 - this.rowIds.length));
-      if (maxCol >= this.colIds.length) edits.push(p.insert(this.sheet, "col", this.colIds.length + 1, maxCol + 1 - this.colIds.length));
-      return edits;
-    }, (edits) => {
-      for (const c of cells) {
-        const a1 = this.address(c.row, c.col);
-        edits.push(p.set(this.sheet, a1, this.typed(c.row, c.col, c.input)));
-        if (c.format !== undefined) edits.push(p.setFormat(this.sheet, a1, c.format));
-      }
-      // A formula typed whose array needs more rows or columns than the sheet has: add them, so it spills.
-      const s = p.wb.sheet(this.sheet);
-      let rows = 0;
-      let cols = 0;
-      for (const c of cells) {
-        const need = p.engine.spillNeeds(this.sheet, s.rows.idAt(c.row + 1), s.cols.idAt(c.col + 1));
-        if (need) (rows = Math.max(rows, need.rows)), (cols = Math.max(cols, need.cols));
-      }
-      if (rows > 0 && rows <= MAX_SPILL_ROWS) edits.push(p.insert(this.sheet, "row", s.rows.length + 1, rows));
-      if (cols > 0 && cols <= MAX_SPILL_COLS) edits.push(p.insert(this.sheet, "col", s.cols.length + 1, cols));
-    });
+    return opsOf(this.editor().edit(cells));
   }
 
   /** On a data sheet, columns A and B are the type and ID: they stay first (§6.2). */
@@ -443,26 +403,17 @@ export class SheetGrid {
 
   /** Insert `count` rows or columns before `at` (0-based; at the end is fine). Not before A or B on a data sheet. */
   insert(axis: Axis, at: number, count: number): { ops: Op[] } {
-    const len = axis === "row" ? this.data.total : this.colIds.length;
-    if (count < 1 || at > len || (axis === "col" && at < this.fixedCols())) return { ops: [] };
-    return this.all(() => [...this.pins(axis, at < len), this.project.insert(this.sheet, axis, at + 1, count)]);
+    return opsOf(this.editor().insert(axis, at, count));
   }
 
   /** Delete rows or columns. Formulas that pointed into them show #REF!. */
   remove(axis: Axis, from: number, count: number): { ops: Op[] } {
-    const len = axis === "row" ? this.data.total : this.colIds.length;
-    if (!this.canChange(axis, from, count)) return { ops: [] };
-    const n = Math.min(count, len - from);
-    return this.all(() => [...this.pins(axis, true), this.project.remove(this.sheet, axis, from + 1, n)]);
+    return opsOf(this.editor().remove(axis, from, count));
   }
 
   /** Move `count` rows or columns at `from` so the first ends up at `to` (0-based), as Glide reports a drag. */
   move(axis: Axis, from: number, count: number, to: number): { ops: Op[] } {
-    const len = axis === "row" ? this.data.total : this.colIds.length;
-    if (!this.canChange(axis, from, count) || to < 0 || to >= len || (axis === "col" && to < this.fixedCols()) || to === from) return { ops: [] };
-    const n = Math.min(count, len - from);
-    // Where they end up is where they go once taken out: Project.move counts the same way, 1-based.
-    return this.all(() => [...this.pins(axis, true), this.project.move(this.sheet, axis, from + 1, n, to + 1)]);
+    return opsOf(this.editor().move(axis, from, count, to));
   }
 
   /**
@@ -483,6 +434,14 @@ export class SheetGrid {
     return { min: axis === "col" ? this.fixedCols() : 0, max: axis === "row" ? this.rows : this.cols };
   }
 
+  /** Where the first of these ends up when moved to land just before `before`; null when they can't land there. */
+  movedTo(axis: Axis, indices: Iterable<number>, before: number): number | null {
+    const set = this.movable(axis, indices);
+    const { min, max } = this.landing(axis);
+    if (set.length === 0 || before < min || before > max) return null;
+    return before - set.filter((i) => i < before).length;
+  }
+
   /**
    * Move these rows or columns (0-based; any, not only side by side) so they land together
    * just before `before`, as the sheet is now (a drag's landing line). Landing past the
@@ -490,107 +449,25 @@ export class SheetGrid {
    * Where the first of them ends up, or null when nothing moves.
    */
   moveTo(axis: Axis, indices: Iterable<number>, before: number): { ops: Op[]; at: number | null } {
-    const set = this.movable(axis, indices);
-    const { min, max } = this.landing(axis);
-    if (set.length === 0 || before < min || before > max) return { ops: [], at: null };
-    const at = before - set.filter((i) => i < before).length;
-    // The fields are pinned to their columns first; if nothing then moves, that's undone.
-    const res = this.all(() => {
-      const pins = this.pins(axis, true);
-      const len = axis === "row" ? this.data.total : this.colIds.length;
-      const room = before > len ? [this.project.insert(this.sheet, axis, len + 1, before - len)] : [];
-      const e = this.project.moveSet(this.sheet, axis, set.map((i) => i + 1), before + 1);
-      if (e.ops.length) return [...pins, ...room, e];
-      for (const x of [...pins, ...room].reverse()) this.project.apply(x.inverse);
-      return [];
-    });
+    const list = [...indices];
+    const at = this.movedTo(axis, list, before);
+    if (at === null) return { ops: [], at: null };
+    const res = opsOf(this.editor().moveTo(axis, list, before));
     return { ...res, at: res.ops.length ? at : null };
   }
 
-  /** Before columns change on a data sheet, each type's fields are fixed to their columns. */
-  private pins(axis: Axis, shifts: boolean): Edit[] {
-    if (axis !== "col" || !shifts || this.kind !== "data") return [];
-    const e = this.project.pinColumns(this.sheet);
-    return e.ops.length ? [e] : [];
-  }
-
-  /**
-   * Fill `to` from `from` (the fill handle, Ctrl+D, Ctrl+R), as Excel and Sheets do. Along
-   * the fill, each line of the source (a column when filling down or up, a row when filling
-   * across) carries on as a series when it is two or more numbers with a steady step (1, 2
-   * gives 3, 4…), or text ending in such numbers ("Wave 1", "Wave 2" gives "Wave 3"). Anything
-   * else repeats, formulas moving with each copy. A single cell is never taken for a series.
-   * Formats repeat.
-   */
+  /** Fill `to` from `from` (the fill handle, Ctrl+D, Ctrl+R): series carry on, the rest repeats (SheetEditor.fill). */
   fill(from: Rect, to: Rect): { ops: Op[] } {
-    const down = to.col === from.col && to.cols === from.cols && (to.row < from.row || to.row + to.rows > from.row + from.rows);
-    const across = to.row === from.row && to.rows === from.rows && (to.col < from.col || to.col + to.cols > from.col + from.cols);
-    // Each line along the fill: its series, if it is one.
-    const series = new Map<number, Series | null>();
-    const seriesOf = (line: number): Series | null => {
-      if (!down && !across) return null;
-      if (!series.has(line)) {
-        const n = down ? from.rows : from.cols;
-        const inputs = Array.from({ length: n }, (_, i) => (down ? this.cell(from.row + i, line) : this.cell(line, from.col + i)).input);
-        series.set(line, seriesIn(inputs));
-      }
-      return series.get(line)!;
-    };
-    const cells: CellEdit[] = [];
-    for (let r = to.row; r < to.row + to.rows; r++)
-      for (let c = to.col; c < to.col + to.cols; c++) {
-        if (r >= from.row && r < from.row + from.rows && c >= from.col && c < from.col + from.cols) continue;
-        const sr = from.row + mod(r - from.row, from.rows);
-        const sc = from.col + mod(c - from.col, from.cols);
-        const src = this.cell(sr, sc);
-        const s = seriesOf(down ? c : r);
-        const input = s ? s.at(down ? r - from.row : c - from.col) : moveFormula(src.input, r - sr, c - sc);
-        cells.push({ row: r, col: c, input, format: src.format });
-      }
-    return cells.length ? this.edit(cells) : { ops: [] };
+    return opsOf(this.editor().fill(from, to));
   }
 
-  /** Edits made one after another, as one: if one fails, those before it are taken back. */
-  private all(first: () => Edit[], rest: (edits: Edit[]) => void = () => {}): { ops: Op[] } {
-    this.editable();
-    const edits: Edit[] = [];
-    try {
-      edits.push(...first());
-      rest(edits);
-    } catch (e) {
-      for (const x of edits.reverse()) this.project.apply(x.inverse);
-      throw e;
-    }
-    return { ops: edits.flatMap((x) => x.ops) };
-  }
-
-  /** Ops setting (or, with null, clearing) format keys over a range; only cells the sheet has. */
-  format(range: { row: number; col: number; rows: number; cols: number }, change: Format | null): { ops: Op[] } {
-    return this.all(() => {
-      const edits: Edit[] = [];
-        for (let r = range.row; r < Math.min(range.row + range.rows, this.rowIds.length); r++)
-        for (let c = range.col; c < Math.min(range.col + range.cols, this.colIds.length); c++) {
-          const a1 = this.address(r, c);
-          const had = this.project.format(this.sheet, this.rowIds[r]!, this.colIds[c]!);
-          let next: Format | null = null;
-          if (change !== null) {
-            next = { ...had };
-            for (const [k, v] of Object.entries(change)) if (v === false || v === "") delete next[k];
-            else next[k] = v;
-            if (Object.keys(next).length === 0) next = null;
-          }
-          if (JSON.stringify(next) !== JSON.stringify(had)) edits.push(this.project.setFormat(this.sheet, a1, next));
-        }
-      return edits;
-    });
+  /** Set (or, with null, clear) format keys over a range; only cells the sheet has. */
+  format(range: Rect, change: Format | null): { ops: Op[] } {
+    return opsOf(this.editor().format(range, change));
   }
 }
 
-/** A value as a cell shows it: numbers to 12 significant digits, so 50/3 doesn't run on. */
-function shown(v: ReturnType<Project["engine"]["cellById"]>["value"]): string {
-  if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(12)));
-  return display(v);
-}
+const opsOf = (edits: readonly Edit[]): { ops: Op[] } => ({ ops: edits.flatMap((x) => x.ops) });
 
 /** A steady color per type, for the type gutter and the header tint. */
 export function typeColor(type: string): string {
@@ -599,73 +476,3 @@ export function typeColor(type: string): string {
   return `hsl(${h % 360} 55% 50%)`;
 }
 
-const mod = (a: number, n: number): number => ((a % n) + n) % n;
-
-/** A series a fill carries on: the value at index `i` along it (0 is the source's first). */
-interface Series {
-  at(i: number): string;
-}
-
-const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
-/** Text around its last number: "star1.png" is "star", "1", ".png". */
-const NUMBERED = /^(.*\D|)(\d+)(\D*)$/;
-
-/**
- * The series in a line of typed inputs, or null: two or more plain numbers with a steady step,
- * or text that's the same around its last number, with a steady step in that number.
- * Formulas, blanks and anything uneven are no series.
- */
-export function seriesIn(inputs: readonly string[]): Series | null {
-  if (inputs.length < 2) return null;
-  if (inputs.every((x) => NUMBER.test(x.trim()))) {
-    const ns = inputs.map(Number);
-    const step = steady(ns);
-    if (step === null) return null;
-    return { at: (i) => tidy(ns[0]! + i * step) };
-  }
-  const parts = inputs.map((x) => NUMBERED.exec(x));
-  if (parts.every((m) => m !== null) && !inputs.some((x) => x.startsWith("=") || x.startsWith("'"))) {
-    const stem = parts[0]![1]!;
-    const tail = parts[0]![3]!;
-    if (!parts.every((m) => m![1] === stem && m![3] === tail)) return null;
-    const ns = parts.map((m) => Number(m![2]));
-    const step = steady(ns);
-    if (step === null) return null;
-    const width = parts[0]![2]!.startsWith("0") ? parts[0]![2]!.length : 0; // "Wave 01" stays two digits
-    return {
-      at: (i) => {
-        const n = ns[0]! + i * step;
-        return n < 0 ? inputs[mod(i, inputs.length)]! : stem + String(n).padStart(width, "0") + tail;
-      },
-    };
-  }
-  return null;
-}
-
-/** The step between successive numbers, if it never changes. */
-function steady(ns: readonly number[]): number | null {
-  const step = ns[1]! - ns[0]!;
-  for (let i = 2; i < ns.length; i++) if (Math.abs(ns[i]! - ns[i - 1]! - step) > 1e-9 * Math.max(1, Math.abs(step))) return null;
-  return step;
-}
-
-/** 0.1 + 0.2 shows as 0.3. */
-const tidy = (n: number): string => String(Number(n.toPrecision(15)));
-
-const PLAIN = new Set<FieldType["kind"]>(["string", "ref", "enum", "int", "float", "duration", "bool", "datetime"]);
-
-/** A plain list typed for a list of plain values or IDs, as its JSON (`a, b` is `["a","b"]`); anything else as it is. */
-export function listText(type: FieldType, input: string): string {
-  if (type.kind !== "list" || !PLAIN.has(type.of.kind)) return input;
-  const t = input.trim();
-  if (t === "" || /^[[=']/.test(t)) return input;
-  const number = type.of.kind === "int" || type.of.kind === "float" || type.of.kind === "duration";
-  const items = t.split(",").map((x) => x.trim()).filter((x) => x !== "");
-  return JSON.stringify(
-    items.map((x) => {
-      if (number && x !== "" && Number.isFinite(Number(x))) return Number(x);
-      if (type.of.kind === "bool" && /^(true|false)$/i.test(x)) return x.toLowerCase() === "true";
-      return x;
-    }),
-  );
-}

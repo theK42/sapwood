@@ -588,6 +588,33 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  */
 export const CHECKS_VERSION = 1;
 
+/**
+ * Entities of each type, commented-out ones too, as validation holds them (DESIGN §12.4 step
+ * 5: the outline after every edit, so not by reading every row); null while a full validation
+ * is due. A sheet's count is kept until what validation holds of it changes.
+ */
+export function entityCounts(project: Project): Record<string, number> | null {
+  if (fullValidationDue(project)) return null;
+  const h = current(project);
+  let bySheet = typeCounts.get(h);
+  if (!bySheet) typeCounts.set(h, (bySheet = new Map()));
+  const out: Record<string, number> = {};
+  for (const [sheet, recs] of h.recs) {
+    let epoch = h.epochs.get(sheet);
+    if (epoch === undefined) h.epochs.set(sheet, (epoch = ++clock));
+    let had = bySheet.get(sheet);
+    if (had?.epoch !== epoch) {
+      const types: Record<string, number> = {};
+      for (const r of recs.values()) types[r.type] = (types[r.type] ?? 0) + 1;
+      bySheet.set(sheet, (had = { epoch, types }));
+    }
+    for (const t in had.types) out[t] = (out[t] ?? 0) + had.types[t]!;
+  }
+  for (const sheet of bySheet.keys()) if (!h.recs.has(sheet)) bySheet.delete(sheet);
+  return out;
+}
+const typeCounts = new WeakMap<Held, Map<SheetId, { epoch: number; types: Record<string, number> }>>();
+
 /** A number for a sheet's checks as saved: the same number means the same savedChecks. Brings validation up to date first. */
 export function checksEpoch(project: Project, sheet: SheetId): number {
   const h = current(project);

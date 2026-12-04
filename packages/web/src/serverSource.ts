@@ -5,14 +5,21 @@
 // moves on, the outline is read again and the rows on show are read again, those held shown
 // meanwhile.
 //
-// Read only, for now: edits go through the whole project (DESIGN §12.4 step 5, a later piece).
+// Edits are patches the server applies (the grid's as `sheet` patches, by position), sent one
+// at a time and in order; an edit shows once the server has it and the rows are read again.
+// Edits by position are made on what's shown: each says the task's revision it was made on
+// (what was read, and our own writes since), and is refused if the task moved on meanwhile.
 
-import { docFromJson, Project, type OutlineJson, type RowJson, type SheetId } from "@thek42/sapwood-core";
-import type { Api, Place } from "./api.ts";
+import { docFromJson, Project, type OutlineJson, type Patch, type RowJson, type SheetId } from "@thek42/sapwood-core";
+import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type SheetRows } from "./view.ts";
 
-type ApiFor = Pick<Api, "outline" | "rows">;
+type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo">;
+type OutlineFrom = OutlineJson & { task?: TaskInfo };
+
+/** An edit refused because the task moved on since what was shown. */
+export const STALE = "The sheet changed while you were editing (someone else, or the CLI): your edit wasn't made. Have a look and make it again.";
 
 export function serverOutline(json: OutlineJson): Outline {
   const counts = "validating" in json.validation ? null : json.validation;
@@ -36,19 +43,28 @@ export class ServerSource implements Source {
   private readonly sheets = new Map<SheetId, ServerRows>();
   private readonly listeners = new Set<() => void>();
   private loading: Promise<void> | null = null;
+  /** The task's revision as shown, with our own writes since: what edits by position are made on. Null at a head. */
+  rev: number | null;
+  /** The task read here, as last heard (its name, changes, undo and redo); null at a head. */
+  taskInfo: TaskInfo | null;
+  /** Writes sent and not yet answered. */
+  unsent = 0;
+  private writing: Promise<unknown> = Promise.resolve();
   private again = false;
   private closed = false;
 
   readonly api: ApiFor;
   readonly at: Place;
 
-  private constructor(api: ApiFor, at: Place, json: OutlineJson) {
+  private constructor(api: ApiFor, at: Place, json: OutlineFrom) {
     this.api = api;
     this.at = at;
     this.outline = serverOutline(json);
+    this.rev = json.task?.rev ?? null;
+    this.taskInfo = json.task ?? null;
   }
 
-  static async open(api: ApiFor, at: Place, json?: OutlineJson): Promise<ServerSource> {
+  static async open(api: ApiFor, at: Place, json?: OutlineFrom): Promise<ServerSource> {
     return new ServerSource(api, at, json ?? (await api.outline(at)));
   }
 
@@ -80,11 +96,76 @@ export class ServerSource implements Source {
         const json = await this.api.outline(this.at);
         if (this.closed) return;
         this.outline = serverOutline(json);
+        if (json.task) this.heard(json.task, true);
         this.gen++;
         this.changed();
       } while (this.again);
     })().finally(() => (this.loading = null));
     return this.loading;
+  }
+
+  /** The task read here, or null at a head. */
+  get task(): number | null {
+    return "task" in this.at ? this.at.task : null;
+  }
+
+  /**
+   * Patches into the task read here, after any still on their way; then what's shown is read
+   * again. Refused (an ApiError) if the server won't apply them; with `stale`, the task had
+   * moved on since what's shown, and it's read again.
+   */
+  write(patches: Patch[]): Promise<TaskInfo> {
+    return this.queue(async (task) => {
+      try {
+        const r = await this.api.patches(task, patches, this.rev ?? undefined);
+        return r.task;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "stale") throw new ApiError(409, "stale", STALE);
+        throw e;
+      }
+    });
+  }
+
+  /** Undo (redo) the task's last change, yours or anyone's, as the server has it. */
+  step(which: "undo" | "redo"): Promise<TaskInfo> {
+    return this.queue(async (task) => (await this.api[which](task)).task);
+  }
+
+  /**
+   * The task as the server says it is now. `seen`: what's shown is at this revision (the
+   * outline read, or our own write's answer), so edits by position are made on it; an event
+   * of someone else's write isn't, until it's read.
+   */
+  heard(t: TaskInfo, seen = false): void {
+    if (t.id !== this.task) return;
+    if (seen) this.rev = Math.max(this.rev ?? 0, t.rev);
+    if (this.taskInfo && t.rev < this.taskInfo.rev) return;
+    this.taskInfo = t;
+    this.changed();
+  }
+
+  /** Every write answered. */
+  settled(): Promise<void> {
+    return this.writing.then(() => {});
+  }
+
+  private queue(job: (task: number) => Promise<TaskInfo>): Promise<TaskInfo> {
+    const task = this.task;
+    if (task === null) return Promise.reject(new Error("Not in a task: nothing to write to"));
+    this.unsent++;
+    this.changed();
+    const run = this.writing.then(async () => {
+      try {
+        const t = await job(task);
+        this.heard(t, true);
+        return t;
+      } finally {
+        this.unsent--;
+        void this.reload();
+      }
+    });
+    this.writing = run.catch(() => {});
+    return run;
   }
 
   /** @internal Rows came, or the outline changed. */

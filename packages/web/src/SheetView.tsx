@@ -15,7 +15,7 @@ import {
   type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type DrawHeaderCallback, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Highlight, type Item, type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FieldColumns, Format, Issue, Op, PackId, Project, WizardCursor } from "@thek42/sapwood-core";
+import type { FieldColumns, Format, Issue, PackId, Patch, Project, SheetEdit, WizardCursor } from "@thek42/sapwood-core";
 import { numberToCol } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste } from "./clipboard.ts";
 import { SheetGrid, typeColor, type Axis, type CellEdit, type CellView, type Rect } from "./grid.ts";
@@ -36,8 +36,12 @@ export interface SheetProps {
   sheet: string;
   /** Whether edits are allowed (signed in as an Editor, not read-only). */
   canEdit: boolean;
-  /** Make a change: applied to the task's project (started if need be), then sent. */
-  edit(fn: (p: Project) => { ops: import("@thek42/sapwood-core").Op[] }): void;
+  /**
+   * Make a change, as patches (the grid's as `sheet` patches, by position): applied to the
+   * task's project here and sent, or sent to the server to apply (a project read through it).
+   * Your task is started if need be.
+   */
+  apply(patches: Patch[]): void;
   undo(): void;
   redo(): void;
   back(): void;
@@ -215,12 +219,18 @@ export function SheetView(p: SheetProps) {
     [g, headerType],
   );
 
+  /** One of the grid's edits, as the patch that makes it: run here, or by the server. */
+  const send = (e: SheetEdit) => {
+    const wb = outline.project.wb;
+    const s = wb.sheet(p.sheet);
+    p.apply([{ op: "sheet", sheet: s.name, pack: wb.packName(s.pack), edit: e }]);
+  };
   const write = useCallback(
     (cells: CellEdit[]) => {
       if (cells.length === 0) return;
-      p.edit((proj) => new SheetGrid(proj, p.sheet).edit(cells));
+      send({ kind: "cells", cells });
     },
-    [p.edit, p.sheet],
+    [p.apply, p.sheet, outline],
   );
 
   /** The selected range; whole rows or columns as far as the sheet has them. */
@@ -233,9 +243,10 @@ export function SheetView(p: SheetProps) {
   };
   /** Whole rows or columns are selected (from the row numbers or the headers). */
   const whole = (): Axis | null => (selection.columns.length > 0 ? "col" : selection.rows.length > 0 ? "row" : null);
-  const change = (fn: (g: SheetGrid) => { ops: Op[] }) => {
+  const change = (e: SheetEdit | Patch[]) => {
     setMenu(null);
-    p.edit((proj) => fn(new SheetGrid(proj, p.sheet)));
+    if (Array.isArray(e)) p.apply(e);
+    else send(e);
     ref.current?.focus();
   };
   const clear = (r: Rect) => {
@@ -296,7 +307,7 @@ export function SheetView(p: SheetProps) {
   const format = (change: Format | null) => {
     const r = range();
     if (!r) return;
-    p.edit((proj) => new SheetGrid(proj, p.sheet).format(r, change));
+    send({ kind: "format", range: r, change });
     ref.current?.focus();
   };
 
@@ -322,7 +333,7 @@ export function SheetView(p: SheetProps) {
         const r = range();
         if (!r) return;
         const from = k === "d" ? { ...r, rows: 1 } : { ...r, cols: 1 };
-        if ((k === "d" ? r.rows : r.cols) > 1) change((x) => x.fill(from, r));
+        if ((k === "d" ? r.rows : r.cols) > 1) change({ kind: "fill", from, to: r });
       }
     };
     document.addEventListener("keydown", onKey, true);
@@ -364,7 +375,7 @@ export function SheetView(p: SheetProps) {
     select: (s) => (setSelection(s), setDraft(null)),
     topRow,
     canEdit: p.canEdit,
-    move: (axis, indices, before) => change((x) => x.moveTo(axis, indices, before)),
+    move: (axis, indices, before) => change({ kind: "moveTo", axis, indices, before }),
   });
 
   if (!g)
@@ -506,7 +517,7 @@ export function SheetView(p: SheetProps) {
           onFillPattern={(e) => {
             e.preventDefault();
             const { patternSource: a, fillDestination: b } = e;
-            change((x) => x.fill({ row: a.y, col: a.x, rows: a.height, cols: a.width }, { row: b.y, col: b.x, rows: b.height, cols: b.width }));
+            change({ kind: "fill", from: { row: a.y, col: a.x, rows: a.height, cols: a.width }, to: { row: b.y, col: b.x, rows: b.height, cols: b.width } });
           }}
           onCellContextMenu={([col, row], e) => {
             e.preventDefault();
@@ -628,7 +639,7 @@ function SheetMenu(p: {
   columnType: string | null;
   canEdit: boolean;
   close(): void;
-  change(fn: (g: SheetGrid) => { ops: Op[] }): void;
+  change(e: SheetEdit | Patch[]): void;
   clear(r: Rect): void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -662,7 +673,7 @@ function SheetMenu(p: {
       {label}
     </button>
   );
-  const insert = (axis: Axis, at: number, n: number) => () => p.change((x) => x.insert(axis, at, n));
+  const insert = (axis: Axis, at: number, n: number) => () => p.change({ kind: "insert", axis, at, count: n });
   // Copying needs a user gesture; a click in this menu is one, and execCommand fires our copy handler.
   const copy = (cut: boolean) => () => {
     p.close();
@@ -678,19 +689,20 @@ function SheetMenu(p: {
   const type = rowType && !g.project.schema.types.get(rowType)?.def.singleton ? rowType : null;
   const quote = (id: string) => `“${id.length > 24 ? id.slice(0, 23) + "…" : id}”`;
   const about = [
-    ...(c && g.cell(c.row, c.col).panel ? [item(p.canEdit ? "Edit in the panel" : "Show in the panel", true, p.openPanel)] : []),
+    // The panels and forms read the whole project: not yet for one read through the server.
+    ...(c && g.whole && g.cell(c.row, c.col).panel ? [item(p.canEdit ? "Edit in the panel" : "Show in the panel", true, p.openPanel)] : []),
     ...(ids.defines ? [item(`Find references to ${quote(ids.defines)}`, true, () => p.navigate((s) => s.findRefs(ids.defines!)))] : []),
     ...ids.names.slice(0, 3).flatMap((id) => [
       item(`Go to ${quote(id)}`, true, () => p.navigate((s) => s.goToDefinition(id))),
       item(`Find references to ${quote(id)}`, true, () => p.navigate((s) => s.findRefs(id))),
     ]),
     ...(c && g.whole && g.rowClass(c.row).kind === "entity" ? [item("Open in the form", true, () => p.navigate((s) => s.openForm?.({ sheet: g.sheet, row: g.rowId(c.row)! })))] : []),
-    ...(type && p.canEdit ? [item(`New ${type}…`, true, () => p.navigate((s) => s.newEntity?.(type, g.project.wb.sheet(g.sheet).pack)))] : []),
+    ...(type && p.canEdit && g.whole ? [item(`New ${type}…`, true, () => p.navigate((s) => s.newEntity?.(type, g.project.wb.sheet(g.sheet).pack)))] : []),
     ...(type && g.whole ? [item(`Show every ${type}`, true, () => p.navigate((s) => s.openType(type)))] : []),
     // History: of the entity on this row, and of this cell.
     ...(c && g.whole && g.rowClass(c.row).kind === "entity" && g.cell(c.row, 1).input.trim() ? [item(`History of “${g.cell(c.row, 1).input.trim()}”`, true, () => p.navigate((s) => s.history?.({ kind: "entity", id: g.cell(c.row, 1).input.trim() })))] : []),
     // Wizards that go where you are: at this row.
-    ...(p.canEdit && g.kind === "data" && p.at.whole !== "col"
+    ...(p.canEdit && g.whole && g.kind === "data" && p.at.whole !== "col"
       ? g.project.schema.schema.wizards
           .filter((w) => w.position === "cursor")
           .map((w) => item(`Run “${w.title ?? w.name}” here…`, true, () => p.navigate((s) => s.runWizard?.(w.name, { sheet: g.name, pack: g.project.wb.packName(g.project.wb.sheet(g.sheet).pack), row: r.row + 1 }))))
@@ -711,14 +723,14 @@ function SheetMenu(p: {
       while (first < r.row + r.rows && !rowOf(first)) first++;
       const kept = g.keptHere(first);
       return [
-        item(`Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, true, () => p.navigate((s) => s.moveEntities?.(ids))),
-        item(kept ? `Suggest moving ${ids.length === 1 ? "it" : "them"} again` : `Don't suggest moving ${ids.length === 1 ? "it" : "them"}`, true, () => p.change((x) => x.keepHere(ids, !kept))),
+        ...(g.whole ? [item(`Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, true, () => p.navigate((s) => s.moveEntities?.(ids)))] : []),
+        item(kept ? `Suggest moving ${ids.length === 1 ? "it" : "them"} again` : `Don't suggest moving ${ids.length === 1 ? "it" : "them"}`, true, () => p.change(ids.map((id): Patch => ({ op: "set", id, fields: { $keepHere: !kept } })))),
       ];
     })(),
   ];
   // How the column's field sits in the columns (DESIGN §6.3, §6.4): a struct split or not, a list spread or not.
   const fc = p.canEdit && p.at.whole !== "row" ? g.fieldColumnsAt(p.columnType, c?.col ?? r.col) : null;
-  const to = (x: FieldColumns) => () => p.change((y) => y.setColumns(fc!.type, fc!.field, x));
+  const to = (x: FieldColumns) => () => p.change({ kind: "columns", type: fc!.type, field: fc!.field, to: x });
   const columnsItems = !fc ? [] : [
     ...(fc.split && fc.form.kind === "whole" ? [item(`Split ${fc.field} into a column per field`, true, to({ kind: "split" }))] : []),
     ...(fc.spread && fc.form.kind === "whole" ? [<Spread key="spread" field={fc.field} start={Math.max(2, fc.longest)} run={(n) => to({ kind: "spread", columns: n })()} />] : []),
@@ -760,7 +772,7 @@ function SheetMenu(p: {
           <hr />
       {item(`Insert ${rows(r.rows)} above`, p.canEdit && rowsHere, insert("row", r.row, r.rows))}
       {item(`Insert ${rows(r.rows)} below`, p.canEdit && rowsHere, insert("row", r.row + r.rows, r.rows))}
-      {item(`Delete ${rows(r.rows)}`, p.canEdit && g.canChange("row", r.row, r.rows), () => p.change((x) => x.remove("row", r.row, r.rows)))}
+      {item(`Delete ${rows(r.rows)}`, p.canEdit && g.canChange("row", r.row, r.rows), () => p.change({ kind: "remove", axis: "row", from: r.row, count: r.rows }))}
         </>
       )}
       {p.at.whole !== "row" && (
@@ -768,7 +780,7 @@ function SheetMenu(p: {
           <hr />
       {item(`Insert ${cols(r.cols)} left`, p.canEdit && colsHere && r.col >= fixed, insert("col", r.col, r.cols))}
       {item(`Insert ${cols(r.cols)} right`, p.canEdit && colsHere && r.col + r.cols >= fixed, insert("col", r.col + r.cols, r.cols))}
-      {item(`Delete ${cols(r.cols)}`, p.canEdit && g.canChange("col", r.col, r.cols), () => p.change((x) => x.remove("col", r.col, r.cols)))}
+      {item(`Delete ${cols(r.cols)}`, p.canEdit && g.canChange("col", r.col, r.cols), () => p.change({ kind: "remove", axis: "col", from: r.col, count: r.cols }))}
         </>
       )}
     </div>

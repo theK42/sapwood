@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { docFromJson } from "../ops/doc.ts";
 import { Project } from "../project/project.ts";
-import { validationSlice } from "../project/validate.ts";
+import { fullValidationDue, validationSlice } from "../project/validate.ts";
 import { ROWS_PAGE, Sapwood } from "./sapwood.ts";
 
 const SCHEMA = `
@@ -90,5 +90,21 @@ describe("a sheet's rows", () => {
 
   it("refuse a sheet that isn't there", () => {
     expect(() => project().rows("nope", 0, 1)).toThrow(/No sheet/);
+  });
+});
+
+describe("the outline's entities per type", () => {
+  it("are the same counted from column A (a full validation due) as from what validation holds, edits and all", () => {
+    const s = project();
+    s.apply([{ op: "sheet", sheet: "Weapons", edit: { kind: "cells", cells: [{ row: 6, col: 0, input: "Weapon" }, { row: 6, col: 1, input: "w9" }, { row: 7, col: 0, input: "#Weapon" }, { row: 8, col: 0, input: "Nope" }] } }]);
+    expect(fullValidationDue(s.project)).toBe(true);
+    const fromA = s.outline().types;
+    s.validate();
+    expect(fullValidationDue(s.project)).toBe(false);
+    expect(s.outline().types).toEqual(fromA);
+    expect(fromA).toEqual({ Weapon: 6 });
+    // An edit after: the changed sheet counted again, the rest kept.
+    s.apply([{ op: "sheet", sheet: "Weapons", edit: { kind: "remove", axis: "row", from: 0, count: 2 } }]);
+    expect(s.outline().types).toEqual({ Weapon: 4 });
   });
 });

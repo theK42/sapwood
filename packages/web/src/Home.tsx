@@ -2,7 +2,7 @@
 // recent commits and other people's open tasks.
 
 import { useMemo, useState } from "react";
-import { ApiError, Sapwood, type Change, type Op, type Project } from "@thek42/sapwood-core";
+import type { Patch } from "@thek42/sapwood-core";
 import type { CommitInfo, TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { outlineTree, type Counts, type PackNode } from "./home.ts";
@@ -30,26 +30,16 @@ interface Props {
   /** Edit sheets in the pack tree (an Editor), and packs (a Developer). */
   canSheets: boolean;
   canPacks: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches; the reason, if refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   /** Suggested moves down the tree: for a pack and below, or (null) everything. */
   suggestMoves(pack: string | null): void;
 }
 
-export function Home({ source, atHead, commits, others, open, href, showIssues, openType, typeHref, go, routeHref, canSheets, canPacks, edit, suggestMoves }: Props) {
+export function Home({ source, atHead, commits, others, open, href, showIssues, openType, typeHref, go, routeHref, canSheets, canPacks, apply, suggestMoves }: Props) {
   // A change to the tree that the API refuses says why, above the tree.
   const [refused, setRefused] = useState<string | null>(null);
-  const act = (fn: (s: Sapwood) => Change) =>
-    edit((p) => {
-      try {
-        const ops = fn(new Sapwood(p)).ops;
-        setRefused(null);
-        return { ops };
-      } catch (e) {
-        if (!(e instanceof ApiError)) throw e;
-        setRefused(e.message);
-        return { ops: [] };
-      }
-    });
+  const act = (patches: Patch[]) => void apply(patches).then(setRefused);
   const nav = (r: Route, label: React.ReactNode) => (
     <a
       href={routeHref(r)}

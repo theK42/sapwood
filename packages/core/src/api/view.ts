@@ -6,7 +6,7 @@
 
 import { classify } from "../project/rows.ts";
 import type { Issue, Project } from "../project/project.ts";
-import { fullValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
+import { entityCounts, fullValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
 import { display, isErr } from "../formula/values.ts";
 import { showDate, showDuration } from "../formula/time.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
@@ -96,13 +96,24 @@ export function outlineDoc(project: Project): DocJson {
   return json;
 }
 
-/** Rows per sheet, and entities per type, counted from column A as the project reads it. */
+/**
+ * Rows per sheet, and entities per type: as validation holds them (kept per sheet, so an
+ * edit doesn't have every row counted again), or, while a full validation is due, counted
+ * from column A as the project reads it.
+ */
 export function outlineCounts(project: Project): { rows: Record<SheetId, number>; types: Record<string, number> } {
   const rows: Record<SheetId, number> = {};
+  for (const s of project.wb.sheets.values()) rows[s.id] = s.rows.length;
+  return { rows, types: entityCounts(project) ?? countedTypes(project) };
+}
+
+/** Entities per type, from every data sheet's column A; kept until the project changes. */
+function countedTypes(project: Project): Record<string, number> {
+  const had = counted.get(project);
+  if (had?.changes === project.changes) return had.types;
   const types: Record<string, number> = {};
   const schema = project.schema;
   for (const s of project.wb.sheets.values()) {
-    rows[s.id] = s.rows.length;
     if (s.kind !== "data" || s.cols.length < 1) continue;
     const a = s.cols.idAt(1);
     for (const r of s.rows.liveIds()) {
@@ -110,8 +121,10 @@ export function outlineCounts(project: Project): { rows: Record<SheetId, number>
       if (k.kind === "entity" && schema.types.has(k.type)) types[k.type] = (types[k.type] ?? 0) + 1;
     }
   }
-  return { rows, types };
+  counted.set(project, { changes: project.changes, types });
+  return types;
 }
+const counted = new WeakMap<Project, { changes: number; types: Record<string, number> }>();
 
 /** Validation's counts, overall and by sheet. */
 export function validationCounts(project: Project, v: Validation): OutlineCounts {

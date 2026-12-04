@@ -9,6 +9,16 @@ import { SheetGrid } from "./grid.ts";
 import { plural, useSource } from "./hooks.ts";
 import { placeOf } from "./refs.ts";
 import type { TaskSession } from "./session.ts";
+import type { ServerSource } from "./serverSource.ts";
+
+/** The task being worked on: held here (a session), or read through the server. */
+interface TaskHere {
+  readonly task: TaskInfo;
+  readonly editable: boolean;
+  heard(t: TaskInfo): void;
+  /** Every edit sent and answered. */
+  settled(): Promise<void>;
+}
 
 interface Props {
   api: Api;
@@ -17,6 +27,8 @@ interface Props {
   /** Undefined while loading; null: none on this branch. */
   current: TaskInfo | null | undefined;
   session: TaskSession | null;
+  /** A large project, read through the server (DESIGN §12.4 step 5). */
+  remote?: ServerSource | null;
   /** Your open tasks on the branch. */
   mine: TaskInfo[];
   /** Bumped when the head moves, to read the task's standing again. */
@@ -32,6 +44,7 @@ interface Props {
 export function TaskBar(p: Props) {
   const canEdit = p.me.role !== "viewer" && p.me.scopes.readOnly !== true;
   if (p.current === undefined) return <div className="taskbar" />;
+  if (p.current && p.remote && p.remote.task === p.current.id) return <RemoteTask {...p} remote={p.remote} />;
   if (p.current === null || !p.session)
     return (
       <div className="taskbar">
@@ -95,12 +108,54 @@ function OpenTask(p: Props & { session: TaskSession }) {
           {s.notice}
         </p>
       )}
-      {landing && <LandForm {...p} session={s} conflicts={conflicts} done={() => setLanding(false)} />}
+      {landing && <LandForm {...p} session={s} project={s.project} conflicts={conflicts} done={() => setLanding(false)} />}
     </div>
   );
 }
 
-function TaskName({ api, session: s }: { api: Api; session: TaskSession }) {
+/**
+ * Your task, read through the server: its validation as the server last gave it, edits on
+ * their way, undo, redo and Land. How it stands against the head is left out for now.
+ */
+function RemoteTask(p: Props & { remote: ServerSource }) {
+  const r = p.remote;
+  useSource(r);
+  const info = r.taskInfo ?? p.current!;
+  const here: TaskHere = { task: info, editable: info.state === "open", heard: (t) => r.heard(t), settled: () => r.settled() };
+  const counts = r.outline.counts;
+  const [landing, setLanding] = useState(false);
+  const step = (which: "undo" | "redo") => void r.step(which).catch(() => {});
+  return (
+    <div className="taskbar">
+      <TaskName api={p.api} session={here} />
+      <button className="link muted" onClick={() => p.showChanges(info.id)} title="See what this task changes">
+        {plural(info.changes, "change")}
+      </button>
+      {counts ? (
+        <button className={counts.errors > 0 ? "badge error" : counts.warnings > 0 ? "badge warn" : "badge ok"} onClick={p.toggleIssues} title="Show or hide the issues">
+          {counts.errors > 0 || counts.warnings > 0 ? [counts.errors && plural(counts.errors, "error"), counts.warnings && plural(counts.warnings, "warning")].filter(Boolean).join(", ") : "Valid"}
+        </button>
+      ) : (
+        <span className="badge">Validating{r.outline.validating && r.outline.validating.total > 0 ? ` (${Math.floor((100 * r.outline.validating.done) / r.outline.validating.total)}%)` : ""}…</span>
+      )}
+      {r.unsent > 0 && <span className="muted">Saving…</span>}
+      <span className="spacer" />
+      <TasksMenu {...p} current={info} />
+      <button className="button quiet" disabled={!info.canUndo || !here.editable} onClick={() => step("undo")}>
+        Undo
+      </button>
+      <button className="button quiet" disabled={!info.canRedo || !here.editable} onClick={() => step("redo")}>
+        Redo
+      </button>
+      <button className="button primary" disabled={landing || !here.editable || info.changes === 0 || (counts?.errors ?? 1) > 0} title={counts === null ? "Validating: wait for it to finish" : counts.errors > 0 ? "Fix the errors to land" : undefined} onClick={() => setLanding(true)}>
+        Land
+      </button>
+      {landing && <LandForm {...p} session={here} project={null} conflicts={[]} done={() => setLanding(false)} />}
+    </div>
+  );
+}
+
+function TaskName({ api, session: s }: { api: Api; session: TaskHere }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const t = s.task;
@@ -134,7 +189,7 @@ function TaskName({ api, session: s }: { api: Api; session: TaskSession }) {
 }
 
 /** Land, with a message, settling any conflicts with the head one by one. */
-function LandForm(p: Props & { session: TaskSession; conflicts: ConflictJson[]; done(): void }) {
+function LandForm(p: Omit<Props, "session"> & { session: TaskHere; project?: Project | null; conflicts: ConflictJson[]; done(): void }) {
   const t = p.session.task;
   const [message, setMessage] = useState("");
   const [conflicts, setConflicts] = useState(p.conflicts);
@@ -174,7 +229,7 @@ function LandForm(p: Props & { session: TaskSession; conflicts: ConflictJson[]; 
           <ol>
             {conflicts.map((c) => (
               <li key={c.id}>
-                <span>{describe(c, p.session.project)}</span>
+                <span>{describe(c, p.project ?? undefined)}</span>
                 {(["mine", "theirs"] as const).map((side) => (
                   <label key={side} className="choice">
                     <input type="radio" name={c.id} checked={choice[c.id] === side} onChange={() => setChoice({ ...choice, [c.id]: side })} />

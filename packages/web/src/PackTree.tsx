@@ -10,7 +10,7 @@
 // drop is one change.
 
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import type { Change, Patch, Sapwood } from "@thek42/sapwood-core";
+import type { Patch } from "@thek42/sapwood-core";
 import { armDrag, noDragFromFields } from "./reorder.tsx";
 import { dropPatches, type Counts, type DropAt, type Dragged, type PackNode, type SheetNode } from "./home.ts";
 import { plural } from "./hooks.ts";
@@ -20,7 +20,8 @@ export interface TreeActions {
   sheets: boolean;
   packs: boolean;
   /** Make a change through the API; false (and the reason shown) if it's refused. */
-  act(fn: (s: Sapwood) => Change): void;
+  /** Make a change, as patches: run here or by the server, whichever the project is read from. */
+  act(patches: Patch[]): void;
   /** Suggested moves down the tree, for a pack and below. */
   suggest?(pack: string): void;
 }
@@ -73,7 +74,7 @@ export function PackTree(p: Props) {
       const ps = drag ? dropPatches(p.root, drag, at) : null;
       setDrag(null);
       setOver(null);
-      if (ps && ps.length) p.actions.act((s) => s.apply(ps as Patch[]));
+      if (ps && ps.length) p.actions.act(ps as Patch[]);
     },
   };
   return (
@@ -146,7 +147,7 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
     ...(a.packs ? [{ label: "Rename…", run: () => setTyping({ kind: "renamePack", pack: node.id }) }] : []),
     ...(a.suggest && node.packs.length > 0 ? [{ label: "Suggest moves down…", run: () => a.suggest!(node.name) }] : []),
     ...(a.packs && !isRoot && tree.all.length > 2 ? [{ label: "Move to another pack…", run: () => setTyping({ kind: "movePack", pack: node.id }) }] : []),
-    ...(a.packs && !isRoot ? order(siblings.map((q) => q.name), node.name, (after) => a.act((s) => s.orderPack(node.name, after))) : []),
+    ...(a.packs && !isRoot ? order(siblings.map((q) => q.name), node.name, (after) => a.act([{ op: "orderPack", name: node.name, after }])) : []),
     ...(a.packs && !isRoot
       ? [
           {
@@ -155,7 +156,7 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
             run: () => {
               const c = contentsOf(node);
               const what = c.sheets || c.packs ? `, with ${[c.sheets && plural(c.sheets, "sheet"), c.packs && plural(c.packs, "pack")].filter(Boolean).join(" and ")}${c.rows ? ` (${plural(c.rows, "row")})` : ""}` : "";
-              if (confirm(`Delete the pack ${node.name}${what}? Undo brings it back.`)) a.act((s) => s.deletePack(node.name));
+              if (confirm(`Delete the pack ${node.name}${what}? Undo brings it back.`)) a.act([{ op: "deletePack", name: node.name }]);
             },
           },
         ]
@@ -181,7 +182,7 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
         title={draggable ? "Drag to reorder, or onto another pack to move it there" : undefined}
       >
         {mine === "renamePack" ? (
-          <NameBox start={node.name} label="Pack name" done={(n) => (setTyping(null), n !== null && a.act((s) => s.renamePack(node.name, n)))} />
+          <NameBox start={node.name} label="Pack name" done={(n) => (setTyping(null), n !== null && a.act([{ op: "renamePack", name: node.name, to: n }]))} />
         ) : (
           <button className="pack-name" aria-expanded={open} onClick={() => setOpen(!open)}>
             <span className="caret">{open ? "▾" : "▸"}</span> {node.name} <Badges c={node} />
@@ -191,7 +192,7 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
           <MoveBox
             label={`Move ${node.name} into`}
             options={tree.all.filter((x) => x.id !== node.id && x.id !== parent && !x.inside.has(node.id))}
-            done={(to) => (setTyping(null), to !== null && a.act((s) => s.movePack(node.name, tree.name(to))))}
+            done={(to) => (setTyping(null), to !== null && a.act([{ op: "movePack", name: node.name, parent: tree.name(to) }]))}
           />
         )}
         {menu.length > 0 && <RowMenu label={`${node.name}: more`} items={menu} />}
@@ -206,7 +207,7 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
               <NameBox
                 start=""
                 label={mine === "newScratch" ? "New scratch sheet's name" : "New sheet's name"}
-                done={(n) => (setTyping(null), n !== null && a.act((s) => s.createSheet(n, { pack: node.name, kind: mine === "newScratch" ? "scratch" : "data" })))}
+                done={(n) => (setTyping(null), n !== null && a.act([{ op: "createSheet", name: n, pack: node.name, kind: mine === "newScratch" ? "scratch" : "data" }]))}
               />
             </li>
           )}
@@ -218,7 +219,7 @@ function Pack({ node, parent, depth, tree, siblings = [] }: { node: PackNode; pa
           ))}
           {mine === "newPack" && (
             <li>
-              <NameBox start="" label="New pack's name" done={(n) => (setTyping(null), n !== null && a.act((s) => s.createPack(n, node.name)))} />
+              <NameBox start="" label="New pack's name" done={(n) => (setTyping(null), n !== null && a.act([{ op: "createPack", name: n, parent: node.name }]))} />
             </li>
           )}
         </ul>
@@ -234,12 +235,12 @@ function SheetRow({ sheet: s, pack, tree }: { sheet: SheetNode; pack: PackNode; 
     ? [
         { label: "Rename…", run: () => setTyping({ kind: "renameSheet", sheet: s.id, pack: pack.id }) },
         ...(tree.all.length > 1 ? [{ label: "Move to another pack…", run: () => setTyping({ kind: "moveSheet", sheet: s.id, pack: pack.id }) }] : []),
-        ...order(pack.sheets.map((x) => x.name), s.name, (after) => a.act((x) => x.orderSheet(s.name, after, { pack: pack.name }))),
+        ...order(pack.sheets.map((x) => x.name), s.name, (after) => a.act([{ op: "orderSheet", name: s.name, after, pack: pack.name }])),
         {
           label: "Delete…",
           danger: true,
           run: () => {
-            if (confirm(`Delete the sheet ${s.name}${s.rows ? `, with its ${plural(s.rows, "row")}` : ""}? Undo brings it back.`)) a.act((x) => x.deleteSheet(s.name, { pack: pack.name }));
+            if (confirm(`Delete the sheet ${s.name}${s.rows ? `, with its ${plural(s.rows, "row")}` : ""}? Undo brings it back.`)) a.act([{ op: "deleteSheet", name: s.name, pack: pack.name }]);
           },
         },
       ]
@@ -258,7 +259,7 @@ function SheetRow({ sheet: s, pack, tree }: { sheet: SheetNode; pack: PackNode; 
       title={draggable ? "Drag to reorder, or into another pack" : undefined}
     >
       {mine === "renameSheet" ? (
-        <NameBox start={s.name} label="Sheet name" done={(n) => (setTyping(null), n !== null && a.act((x) => x.renameSheet(s.name, n, { pack: pack.name })))} />
+        <NameBox start={s.name} label="Sheet name" done={(n) => (setTyping(null), n !== null && a.act([{ op: "renameSheet", name: s.name, to: n, pack: pack.name }]))} />
       ) : (
         <a
           href={tree.href(s.id)}
@@ -278,7 +279,7 @@ function SheetRow({ sheet: s, pack, tree }: { sheet: SheetNode; pack: PackNode; 
         <MoveBox
           label={`Move ${s.name} into`}
           options={tree.all.filter((x) => x.id !== pack.id)}
-          done={(to) => (setTyping(null), to !== null && a.act((x) => x.moveSheet(s.name, tree.name(to), { pack: pack.name })))}
+          done={(to) => (setTyping(null), to !== null && a.act([{ op: "moveSheet", name: s.name, to: tree.name(to), pack: pack.name }]))}
         />
       )}
       {menu.length > 0 && <RowMenu label={`${s.name}: more`} items={menu} />}

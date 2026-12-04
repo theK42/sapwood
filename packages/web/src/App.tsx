@@ -2,7 +2,7 @@
 // The branch is in the address (/branches/<name>), so a link or a reload keeps it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { colToNumber, type Op, type OutlineJson, type PackId, type Project, type WizardCursor } from "@thek42/sapwood-core";
+import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type OutlineJson, type PackId, type Patch, type Project, type WizardCursor } from "@thek42/sapwood-core";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";
 import { HeadView, isLocal, type Source } from "./head.ts";
@@ -272,7 +272,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
         message: (m) => {
           if (m.type === "task" && m.task.branch === branch) {
             session?.heard(m.task);
-            if (remote && "task" in remote.at && remote.at.task === m.task.id) void remote.reload();
+            if (remote && remote.task === m.task.id) {
+              const seen = remote.rev ?? -1;
+              remote.heard(m.task);
+              // Not our own write's echo: that's read once its answer comes.
+              if (m.task.rev > seen && remote.unsent === 0) void remote.reload();
+            }
             loadTasks();
             if (m.task.owner === me.login && ["switched", "created", "landed", "abandoned", "reopened"].includes(m.change)) loadCurrent();
           }
@@ -283,7 +288,8 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
             setHeadTick((n) => n + 1);
           }
           // A full validation done: the counts and issues it gives.
-          if (m.type === "validation" && "errors" in m && remote && m.branch === branch && ("task" in remote.at ? m.task === remote.at.task : m.task === undefined)) void remote.reload();
+          // (After an edit, the outline read again has the counts already.)
+          if (m.type === "validation" && "errors" in m && remote && remote.outline.counts === null && m.branch === branch && ("task" in remote.at ? m.task === remote.at.task : m.task === undefined)) void remote.reload();
           if (m.type === "branch") loadBranches();
         },
         reconnected: () => {
@@ -316,9 +322,68 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     return starting.current;
   };
   const edit = (fn: (p: Project) => { ops: Op[] }) => {
-    if (remote) return setNotice("This project is read through the server: it can't be edited here yet.");
+    if (remote) return setNotice("Not yet for a project this large.");
     if (session) return void session.edit(fn);
     void ensureSession().then((s) => s.edit(fn), (e: unknown) => alert((e as Error).message));
+  };
+  /**
+   * A change, as patches (DESIGN §12.4 step 5): run by core on your task's project here and
+   * sent, as any edit is; or, for a project read through the server, sent for the server to
+   * run, showing once it has. Your first edit starts your task. The reason, if refused.
+   */
+  const apply = async (patches: Patch[]): Promise<string | null> => {
+    if (remote) return applyThere(remote, patches);
+    let refused: string | null = null;
+    const run = (p: Project) => {
+      try {
+        return new Sapwood(p).apply(patches);
+      } catch (e) {
+        if (!(e instanceof RefusedError || e instanceof OpError)) throw e;
+        refused = e.message;
+        return { ops: [] };
+      }
+    };
+    try {
+      (session ?? (await ensureSession())).edit(run);
+    } catch (e) {
+      return (e as Error).message;
+    }
+    return refused;
+  };
+  /** A change whose refusal is said in the notice. */
+  const applyOrSay = (patches: Patch[]) => void apply(patches).then((why) => why && setNotice(why));
+  // At the head, through the server: the first edit starts your task, and goes into it before
+  // the task is read (so it shows); edits made meanwhile follow it in order.
+  const startingTask = useRef<{ branch: string; task: Promise<TaskInfo> } | null>(null);
+  const headWrites = useRef<Promise<unknown>>(Promise.resolve());
+  const applyThere = async (r: ServerSource, patches: Patch[]): Promise<string | null> => {
+    try {
+      if (r.task !== null) await r.write(patches);
+      else {
+        const job = headWrites.current.then(async () => {
+          if (current) return void (await api.patches(current.id, patches));
+          if (startingTask.current?.branch !== branch) {
+            const task = api.newTask(branch);
+            startingTask.current = { branch, task };
+            task.catch(() => (startingTask.current = null));
+          }
+          const t = await startingTask.current!.task;
+          const w = await api.patches(t.id, patches);
+          setCurrent(w.task);
+          loadTasks();
+        });
+        headWrites.current = job.catch(() => {});
+        await job;
+      }
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  /** Undo or redo in your task: here, or on the server. */
+  const step = (which: "undo" | "redo") => {
+    if (!remote) return void session?.[which]();
+    if (remote.task !== null) remote.step(which).catch((e: unknown) => setNotice((e as Error).message));
   };
 
   const signOut = async () => {
@@ -330,7 +395,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   const source: Source | null = remote ?? session ?? head;
   /** The source holding the whole project: what the features not yet read through the server need. */
   const local = isLocal(source) ? source : null;
-  const editHere = canEdit && !remote && (session ? session.editable : true);
+  const editHere = canEdit && (remote ? !current || current.state === "open" : session ? session.editable : true);
   // For Admins: how many are asking for access, on the Admin tab; looked at every minute.
   const [asking, setAsking] = useState(0);
   const countAsking = () => {
@@ -481,6 +546,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
         me={me}
         current={current}
         session={session}
+        remote={remote}
         mine={mine}
         headTick={headTick}
         setCurrent={(t) => {
@@ -492,7 +558,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
       />
       {remote && (
         <p className="large-note small muted" role="note">
-          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. Editing, search, forms and the other views come later.
+          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. An edit shows once the server has it. Search, forms, the side panels and the other views come later.
         </p>
       )}
       {notice && (
@@ -511,9 +577,9 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           source={source}
           sheet={sheet}
           canEdit={editHere}
-          edit={edit}
-          undo={() => void session?.undo()}
-          redo={() => void session?.redo()}
+          apply={applyOrSay}
+          undo={() => step("undo")}
+          redo={() => step("redo")}
           back={() => go(branch)}
           jump={jump?.sheet === sheet ? jump : null}
           showIssues={() => setSide({ kind: "issues" })}
@@ -619,7 +685,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
         />
       ) : (
         <main className="body">
-          <Home suggestMoves={(pack) => setSide({ kind: "suggest", pack })} source={source} atHead={remote ? "branch" in remote.at : source === head} commits={commits} others={others} canSheets={editHere} canPacks={editHere && (me.role === "developer" || me.role === "admin")} edit={edit} open={(id) => go(branch, { kind: "sheet", id })} href={(id) => routePath(branch, { kind: "sheet", id })} showIssues={() => setSide({ kind: "issues" })} openType={(t) => go(branch, { kind: "type", name: t })} typeHref={(t) => routePath(branch, { kind: "type", name: t })} go={(r) => go(branch, r)} routeHref={(r) => routePath(branch, r)} />
+          <Home suggestMoves={(pack) => setSide({ kind: "suggest", pack })} source={source} atHead={remote ? "branch" in remote.at : source === head} commits={commits} others={others} canSheets={editHere} canPacks={editHere && (me.role === "developer" || me.role === "admin")} apply={apply} open={(id) => go(branch, { kind: "sheet", id })} href={(id) => routePath(branch, { kind: "sheet", id })} showIssues={() => setSide({ kind: "issues" })} openType={(t) => go(branch, { kind: "type", name: t })} typeHref={(t) => routePath(branch, { kind: "type", name: t })} go={(r) => go(branch, r)} routeHref={(r) => routePath(branch, r)} />
         </main>
       )}
       {side?.kind === "issues" && local && (
