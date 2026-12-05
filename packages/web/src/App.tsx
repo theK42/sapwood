@@ -561,7 +561,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
       />
       {remote && (
         <p className="large-note small muted" role="note">
-          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. An edit shows once the server has it. Forms, the side panels and the other views come later.
+          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. An edit shows once the server has it. The schema page and the value panel aren't offered yet.
         </p>
       )}
       {notice && (
