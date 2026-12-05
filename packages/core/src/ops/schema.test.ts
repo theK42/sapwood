@@ -410,3 +410,56 @@ describe("schema ops on rebase", () => {
     expect(r.state.schema.types[1]!.fields[0]).toMatchObject({ name: "velocity", min: 1 });
   });
 });
+
+describe("a layout that moves a date field (DESIGN §12.4 step 5)", () => {
+  it("has the literals in the columns it moves read again, as worked out afresh", () => {
+    const schema = "types:\n  Ev: { fields: { when: datetime, note: string, n: int } }\n";
+    const p = loadProject(schema, {
+      sheets: [
+        { name: "S", rows: [["Ev", "e1", "2024-03-01", "2024-04-01", "3"]] },
+        { name: "N", kind: "scratch", rows: [["=ISNUMBER(S!C1)", "=ISNUMBER(S!D1)", "=S!E1+1", '=ENTITY("e1").note']] },
+      ],
+    }).project;
+    const row = () => ["A1", "B1", "C1", "D1"].map((a) => cell(p, a, "N"));
+    expect(row()).toEqual([true, false, 4, "2024-04-01"]);
+    const s = p.sheetId("S");
+    const edit = p.setLayout(s, "Ev", ["note", "when", "n"]);
+    const afresh = () => { const q = Project.fromDoc(cloneDoc(p.doc)); return ["A1", "B1", "C1", "D1"].map((a) => cell(q, a, "N")); };
+    expect(row()).toEqual([false, true, 4, "2024-03-01"]);
+    expect(row()).toEqual(afresh());
+    p.apply(edit.inverse);
+    expect(row()).toEqual([true, false, 4, "2024-04-01"]);
+    expect(row()).toEqual(afresh());
+  });
+});
+
+describe("a schema edit wakes only the readers of fields that changed (DESIGN §12.4 step 5)", () => {
+  it("wakes a formula written after the last edit, naming a field the next one removes", () => {
+    const schema = "types:\n  Ev: { fields: { n: int } }\n";
+    const p = loadProject(schema, { sheets: [{ name: "S", rows: [["Ev", "e1", "3"]] }, { name: "N", kind: "scratch", rows: [['=ENTITY("e1").n']] }] }).project;
+    p.addField("Ev", { name: "k", type: "int" }); // what formulas name is now known
+    p.set(p.sheetId("S"), "D1", "7");
+    p.set(p.sheetId("N"), "B1", '=ENTITY("e1").k');
+    expect([cell(p, "A1", "N"), cell(p, "B1", "N")]).toEqual([3, 7]);
+    p.removeField("Ev", "k");
+    expect(cell(p, "B1", "N")).toEqual(cell(Project.fromDoc(cloneDoc(p.doc)), "B1", "N"));
+    expect(cell(p, "A1", "N")).toBe(3);
+  });
+});
+
+describe("a schema edit that changes which entity an ID's duplicate reads", () => {
+  it("has ENTITIES(type, field) read again, as worked out afresh", () => {
+    const schema = "types:\n  Weapon: { fields: { damage: int } }\n  Projectile: { fields: { speed: float } }\n";
+    const p = loadProject(schema, {
+      sheets: [
+        { name: "S", rows: [["Weapon", "bolt", "1"], ["Projectile", "bolt", "5"], ["Projectile", "dart", "2"]] },
+        { name: "N", kind: "scratch", rows: [['=SUM(ENTITIES("Projectile", "speed"))']] },
+      ],
+    }).project;
+    const afresh = () => cell(Project.fromDoc(cloneDoc(p.doc)), "A1", "N");
+    const removed = p.removeDef("Weapon"); // "bolt" is the projectile's alone
+    expect(cell(p, "A1", "N")).toBe(7);
+    p.apply(removed.inverse); // and the weapon's again, first in the document
+    expect(cell(p, "A1", "N")).toEqual(afresh());
+  });
+});

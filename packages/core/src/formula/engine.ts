@@ -131,6 +131,42 @@ const PICKS: Record<string, number[] | { from: number; step: number }> = {
 /** Text that may be a date or a duration (they start with a digit, a sign, a point or P): the rest is skipped quickly. */
 const MAY_BE_TIME = /^\s*[\d.+\-Pp]/;
 
+const fieldNames = new WeakMap<Expr, ReadonlySet<string>>();
+/**
+ * The fields a formula reads of entities (`ENTITY("x").damage`): always written out, so a
+ * change to some fields of a type wakes only the readers that name one of them.
+ */
+function fieldsRead(e: Expr): ReadonlySet<string> {
+  let out = fieldNames.get(e);
+  if (out) return out;
+  const names = new Set<string>();
+  const walk = (x: Expr): void => {
+    switch (x.k) {
+      case "field":
+        names.add(x.field);
+        return walk(x.e);
+      case "call":
+        for (const a of x.args) walk(a);
+        return;
+      case "bin":
+        walk(x.l);
+        return walk(x.r);
+      case "neg":
+      case "pct":
+        return walk(x.e);
+    }
+  };
+  walk(e);
+  fieldNames.set(e, (out = names));
+  return out;
+}
+
+/** What changed of a type's fields as formulas see them (Engine.schemaTypesChanged): every field, or these names; and whether literals may read as dates or durations differently. */
+export interface FieldsChanged {
+  fields: ReadonlySet<string> | "all";
+  time: boolean;
+}
+
 /** A cell's rarer parts: kept apart, since most formulas have none of them. */
 interface CellMore {
   invalidText: string | null;
@@ -544,6 +580,11 @@ export class Engine {
     this.epochs.set(sheet, (this.epochs.get(sheet) ?? 0) + 1);
   }
 
+  /** A number that changes whenever a cell on the sheet is written or its value may have changed; without recalculating first. */
+  cellsEpoch(sheet: SheetId): number {
+    return this.epochs.get(sheet) ?? 0;
+  }
+
   /**
    * A number for a sheet's formulas as saved (savedValues): the same number means the same
    * values and dependencies, so what was saved for it can be reused. Flushes first.
@@ -755,6 +796,7 @@ export class Engine {
       const c = this.newCell(sheet, row, col);
       if ("f" in content) {
         c.formula = content.f;
+        this.noteFormula(c.formula);
         c.state = "stale";
         this.pending.push(c.key);
       } else {
@@ -862,19 +904,62 @@ export class Engine {
    * The schema changed in what formulas see of these types: how their fields' literals read
    * (setFieldKinds' function now says otherwise), or, with `entityTypes`, which names in
    * column A are entity types (setEntityTypes' function). What reads them recalculates, not
-   * every formula; a layout that changed wakes its readers itself (setLayoutColumns).
+   * every formula, and of a type's entities' readers only those naming a field that changed
+   * (fieldsRead); a layout that changed wakes its readers itself (setLayoutColumns).
    */
-  schemaTypesChanged(types: ReadonlySet<string>, entityTypes: boolean): void {
+  schemaTypesChanged(types: ReadonlyMap<string, FieldsChanged>, entityTypes: boolean): void {
     if (entityTypes) this.entitiesDirty = true;
-    for (const type of types) {
-      for (const row of this.typeRows.get(type) ?? []) {
-        const rec = this.rowEnt.get(row)!;
-        pushAll(this.pending, this.entWatch.get(rec.lower) ?? []);
-        pushAll(this.pending, this.timeLiterals(rec.sheet, row));
-      }
+    for (const [type, changed] of types) {
+      const fields = this.fieldsMaybeRead(changed.fields);
+      if (fields === "all" || fields.size > 0 || changed.time)
+        for (const row of this.typeRows.get(type) ?? []) {
+          const rec = this.rowEnt.get(row)!;
+          this.wakeReaders(rec.lower, fields);
+          if (changed.time) pushAll(this.pending, this.timeLiterals(rec.sheet, row));
+        }
       pushAll(this.pending, this.typeWatch.get(type) ?? []);
     }
     if (this.batchDepth === 0) this.flush();
+  }
+
+  /**
+   * Field names some formula reads of entities, or has (fieldsRead): made on first asking, then
+   * added to as formulas are set, never taken from. A field no formula names has no readers to
+   * wake, as a field just added mostly hasn't.
+   */
+  private namesRead: Set<string> | null = null;
+
+  /** Of these fields, the ones some formula may read ("all" stays so). */
+  private fieldsMaybeRead(fields: ReadonlySet<string> | "all"): ReadonlySet<string> | "all" {
+    if (fields === "all") return fields;
+    if (!this.namesRead) {
+      this.namesRead = new Set();
+      for (const c of this.cells.values()) if (c.formula) for (const n of fieldsRead(c.formula)) this.namesRead.add(n);
+    }
+    const out = new Set<string>();
+    for (const f of fields) if (this.namesRead.has(f)) out.add(f);
+    return out;
+  }
+
+  private noteFormula(e: Expr): void {
+    if (this.namesRead) for (const n of fieldsRead(e)) this.namesRead.add(n);
+  }
+
+  /** Mark for recalculation the formulas reading an entity (by its ID in lower case) that name one of these fields. */
+  private wakeReaders(lower: string, fields: ReadonlySet<string> | "all"): void {
+    if (fields !== "all" && fields.size === 0) return;
+    const readers = this.entWatch.get(lower);
+    if (!readers) return;
+    if (fields === "all") return pushAll(this.pending, readers);
+    for (const k of readers) {
+      const f = this.cells.get(k)?.formula;
+      if (!f) continue;
+      for (const name of fieldsRead(f))
+        if (fields.has(name)) {
+          this.pending.push(k);
+          break;
+        }
+    }
   }
 
   /** Sheets or packs were added, removed, renamed or reordered: SHEET and SHEETS read again. */
@@ -930,22 +1015,39 @@ export class Engine {
     if (!bySheet) this.layouts.set(sheet, (bySheet = new Map()));
     const old = bySheet.get(type);
     if (old && old.size === fields.size && [...fields].every(([f, c]) => old.get(f) === c)) return;
+    // The fields whose column changed, and the columns they leave or take.
+    let changed: Set<string> | "all" = "all";
+    let moved: Set<ColId> | null = null;
+    if (old) {
+      changed = new Set();
+      moved = new Set();
+      for (const f of new Set([...old.keys(), ...fields.keys()])) {
+        const a = old.get(f), b = fields.get(f);
+        if (a === b) continue;
+        changed.add(f);
+        if (a) moved.add(a);
+        if (b) moved.add(b);
+      }
+    }
     bySheet.set(type, new Map(fields));
     let cols = this.layoutCols.get(sheet);
     if (!cols) this.layoutCols.set(sheet, (cols = new Map()));
     const byCol = new Map<ColId, string[]>();
     for (const [f, c] of fields) if (c !== null) byCol.set(c, [...(byCol.get(c) ?? []), f]);
     cols.set(type, byCol);
-    // Formulas reading these entities' fields must re-resolve their columns; and their
-    // literals may read differently (a date column moved). The sheet's own rows, not every row
-    // of the type: a type across many sheets would be read once for each.
-    for (const row of this.wb.sheet(sheet).rows.liveIds()) {
-      const rec = this.rowEnt.get(row);
-      if (rec?.type === type && rec.sheet === sheet) {
-        pushAll(this.pending, this.entWatch.get(rec.id.toLowerCase()) ?? []);
-        pushAll(this.pending, this.timeLiterals(sheet, row));
+    // Formulas reading these entities' fields that moved must re-resolve their columns; and
+    // literals may read differently in the columns they left or took (a date column moved).
+    // The sheet's own rows, not every row of the type: a type across many sheets would be read
+    // once for each.
+    const wake = this.fieldsMaybeRead(changed);
+    if (wake === "all" || wake.size > 0 || moved === null || moved.size > 0)
+      for (const row of this.wb.sheet(sheet).rows.liveIds()) {
+        const rec = this.rowEnt.get(row);
+        if (rec?.type === type && rec.sheet === sheet) {
+          this.wakeReaders(rec.id.toLowerCase(), wake);
+          if (moved === null || moved.size) pushAll(this.pending, this.timeLiterals(sheet, row, moved));
+        }
       }
-    }
     pushAll(this.pending, this.typeWatch.get(type) ?? []);
     if (this.batchDepth === 0) this.flush();
   }
@@ -1037,6 +1139,7 @@ export class Engine {
     const c = this.cells.get(k) ?? this.newCell(sheet, row, col);
     try {
       c.formula = make();
+      this.noteFormula(c.formula);
       c.invalidText = null;
       c.state = "stale";
     } catch (e) {
@@ -1867,13 +1970,15 @@ export class Engine {
   }
 
   /** Keys of the literal cells in a row that may read as a date or duration: they change with the row's type. */
-  private timeLiterals(sheet: SheetId, row: RowId): Key[] {
+  private timeLiterals(sheet: SheetId, row: RowId, only: ReadonlySet<ColId> | null = null): Key[] {
     const out: Key[] = [];
     const st = this.store(sheet);
     const n = st?.rowNumber(row);
     if (n === undefined) return out;
-    for (const col of st!.columnIds()) {
-      const c = slotIn(st!.column(col)!, n);
+    for (const col of only ?? st!.columnIds()) {
+      const column = st!.column(col);
+      if (!column) continue;
+      const c = slotIn(column, n);
       if (typeof c === "string" && MAY_BE_TIME.test(c)) out.push(keyOf(sheet, row, col));
     }
     return out;
@@ -2547,6 +2652,7 @@ export class Engine {
     const before = new Map([...this.entities].map(([k, l]) => [k, this.entitySig(l) + (this.dupWinner.get(k) ?? "")]));
     const typesBefore = new Map([...this.typeRows.keys()].map((t) => [t, this.typeIds(t).join("\n")]));
     const typeBefore = new Map([...this.rowEnt].map(([r, rec]) => [r, rec.type]));
+    const was = this.entities;
     this.entities = new Map();
     this.dupIds = new Set();
     this.rowEnt = new Map();
@@ -2569,7 +2675,13 @@ export class Engine {
     for (const [k, l] of this.entities) if (l.length > 1) this.dupWinner.set(k, `>${this.firstInDocument(l).row}`);
     const affected: Key[] = [];
     for (const id of new Set([...before.keys(), ...this.entities.keys()])) {
-      if (before.get(id) !== this.entitySig(this.entities.get(id)) + (this.dupWinner.get(id) ?? "")) pushAll(affected, this.entWatch.get(id) ?? []);
+      if (before.get(id) === this.entitySig(this.entities.get(id)) + (this.dupWinner.get(id) ?? "")) continue;
+      pushAll(affected, this.entWatch.get(id) ?? []);
+      // An ID that has or had a duplicate may change which row ENTITIES(type, field) reads for
+      // it (columnValue), and those readers don't depend on the ID itself: wake each type's, as
+      // updateEntityRows does.
+      const old = was.get(id) ?? [], now = this.entities.get(id) ?? [];
+      if (old.length > 1 || now.length > 1) for (const t of new Set([...old, ...now].map((r) => r.type))) pushAll(affected, this.typeWatch.get(t) ?? []);
     }
     for (const [row, sheet] of all) if (typeBefore.get(row) !== this.rowEnt.get(row)?.type) pushAll(affected, this.timeLiterals(sheet, row));
     for (const t of new Set([...typesBefore.keys(), ...this.typeRows.keys()])) {

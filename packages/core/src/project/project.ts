@@ -9,7 +9,7 @@
 
 import { bind, BindError, render, type Host } from "../formula/bind.ts";
 import { stableJson, type Content } from "../formula/content.ts";
-import { Engine, parseInput, type SavedValue } from "../formula/engine.ts";
+import { Engine, parseInput, type FieldsChanged, type SavedValue } from "../formula/engine.ts";
 import { Workbook, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import { colToNumber, FormulaSyntaxError, parseFormula } from "../formula/parse.ts";
 import { formatNumber, isErr, type Scalar } from "../formula/values.ts";
@@ -270,6 +270,26 @@ function readView(schema: ResolvedSchema): Map<string, string> {
   }
   readViews.set(schema, v);
   return v;
+}
+
+/**
+ * What changed between two of a type's formula views: every field if it came, went, or became
+ * or stopped being an entity type; else the fields that came, went or read differently, and
+ * whether any of those reads, or read, as dates or durations.
+ */
+function fieldsChanged(a: string | undefined, b: string | undefined): FieldsChanged {
+  if (a === undefined || b === undefined || a[0] !== b[0]) return { fields: "all", time: true };
+  const kinds = (v: string) => new Map(v.slice(2).split(",").filter(Boolean).map((x) => x.split(":") as [string, string]));
+  const ka = kinds(a), kb = kinds(b);
+  const fields = new Set<string>();
+  let time = false;
+  for (const f of new Set([...ka.keys(), ...kb.keys()])) {
+    const x = ka.get(f), y = kb.get(f);
+    if (x === y) continue;
+    fields.add(f);
+    if (x === "datetime" || x === "duration" || y === "datetime" || y === "duration") time = true;
+  }
+  return { fields, time };
 }
 
 /** How a field's literals read in formulas (DESIGN §5.3): dates and durations as numbers, text-like fields as typed. */
@@ -555,9 +575,12 @@ export class Project {
     if (touched === "all") this.forgetReads();
     else for (const sheet of touched) this.forgetReads(sheet);
     const was = formulaView(resolvedOf(before)), now = formulaView(this.schema);
-    const changed = new Set<string>();
-    for (const t of new Set([...was.keys(), ...now.keys()])) if (was.get(t) !== now.get(t)) changed.add(t);
-    const entityTypes = [...changed].some((t) => was.get(t)?.startsWith("e") !== now.get(t)?.startsWith("e"));
+    const changed = new Map<string, FieldsChanged>();
+    for (const t of new Set([...was.keys(), ...now.keys()])) {
+      const a = was.get(t), b = now.get(t);
+      if (a !== b) changed.set(t, fieldsChanged(a, b));
+    }
+    const entityTypes = [...changed.keys()].some((t) => was.get(t)?.startsWith("e") !== now.get(t)?.startsWith("e"));
     const types = new Set([...now].filter(([, v]) => v.startsWith("e")).map(([t]) => t));
     for (const s of this.wb.sheets.values()) {
       if (s.kind !== "data") continue;
@@ -593,14 +616,34 @@ export class Project {
     };
     for (const s of this.wb.sheets.values()) {
       if (s.kind !== "data" || s.cols.length < 1) continue;
-      const colA = s.cols.idAt(1);
-      for (const row of s.rows.liveIds())
-        if (differs(String(this.engine.cellById(s.id, row, colA).value ?? ""))) {
+      for (const text of this.columnATexts(s.id))
+        if (differs(text)) {
           out.add(s.id);
           break;
         }
     }
     return out;
+  }
+
+  /** Each data sheet's different texts in column A, as last read, and what they were read from. */
+  private colATexts = new Map<SheetId, { epoch: number; rows: readonly RowId[]; count: number; colA: ColId; texts: ReadonlySet<string> }>();
+
+  /**
+   * The different texts in a data sheet's column A (as its values read): what a schema edit asks
+   * of each row (pinLayouts, schemaTouched), on the largest projects millions of rows. Kept
+   * until a cell on the sheet changes, or its rows or first column do.
+   */
+  private columnATexts(sheet: SheetId): ReadonlySet<string> {
+    const s = this.wb.sheet(sheet);
+    const colA = s.cols.idAt(1);
+    const rows = s.rows.liveIds();
+    const epoch = this.engine.cellsEpoch(sheet);
+    const had = this.colATexts.get(sheet);
+    if (had && had.epoch === epoch && had.rows === rows && had.count === rows.length && had.colA === colA) return had.texts;
+    const texts = new Set<string>();
+    for (const row of rows) texts.add(String(this.engine.cellById(sheet, row, colA).value ?? ""));
+    this.colATexts.set(sheet, { epoch, rows, count: rows.length, colA, texts });
+    return texts;
   }
 
   /**
@@ -772,11 +815,8 @@ export class Project {
       // rows that only become it in this edit (their type removed, and another renamed to its
       // name), its new name, as the rows' layout is found once the edit is done.
       const types = new Map<string, string>(); // layout key → the type's name now
-      const colA = s.cols.idAt(1);
       // What follows depends only on column A's text: each different one once.
-      const texts = new Set<string>();
-      for (const row of s.rows.liveIds()) texts.add(String(this.engine.cellById(s.id, row, colA).value ?? ""));
-      for (const text of texts) {
+      for (const text of this.columnATexts(s.id)) {
         const rc = classify(now, text);
         if (rc.kind === "entity") types.set(rc.type, rc.type);
         const rn = classify(next, text);
