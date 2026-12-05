@@ -5,7 +5,7 @@
 
 import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type MoveReview, type MoveSuggestion, type PlacingJson, type TypeRowsJson, type WizardCursor, type WizardReport, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
-/** Projects with more rows than this are read through the server (to be measured). */
+/** Projects with more rows than this are read through the server. Measured (DESIGN §12.4 step 5): the local source pays for itself only to about 25k rows; kept at 200k until the schema page and value panel read through the server. */
 export const LOCAL_MAX_ROWS = 200_000;
 
 /** Rows read at a time. */

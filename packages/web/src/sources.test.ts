@@ -3,8 +3,9 @@
 // The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { docToJson, loadProject, Sapwood, type IdTarget, type Patch, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
-import { ApiError, type Place, type TaskInfo } from "./api.ts";
+import { cloneDoc, docToJson, loadProject, Sapwood, type IdTarget, type Patch, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
+import { Api, ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
 import { ServerSource, STALE } from "./serverSource.ts";
@@ -56,6 +57,26 @@ function server(p: Project) {
   };
   return { api, asked, holdRows: (h: Promise<void> | null) => (hold = h) };
 }
+
+/** The real server, in process, from a copy of `p`'s document with its validation done: the routes, and what they send as JSON. */
+async function realServer(p: Project): Promise<Api> {
+  const db = new Db(":memory:");
+  const repo = new Repo(db);
+  const auth = new Auth(db);
+  auth.addUser("ada", "admin", "test");
+  repo.init(cloneDoc(p.doc), "ada");
+  const app = createApp(repo, auth);
+  const token = auth.createToken("ada", { name: "test" }, "test").token;
+  const fetch = async (path: string, init: RequestInit = {}) => app.request(path, { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${token}` } });
+  expect((await fetch("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);
+  return new Api(fetch);
+}
+
+/** A server source on `p` at main's head: through the stand-in above, or the real server. The read features are tested through both. */
+const opens: [string, (p: Project) => Promise<ServerSource>][] = [
+  ["through a stand-in for the server", async (p) => ServerSource.open(server(p).api, { branch: "main" })],
+  ["through the real server", async (p) => ServerSource.open(await realServer(p), { branch: "main" })],
+];
 
 /** Every row read, waiting for the server's answers. */
 async function readAll(src: ServerSource, sheet: SheetId) {
@@ -160,18 +181,38 @@ describe("the grid, from either source", () => {
   });
 });
 
-describe("the home page's tree, from either source", () => {
-  it("is the same", async () => {
+describe("the grid, through the real server", () => {
+  it("shows the same, cell by cell, as the project held here", async () => {
     const p = krbsg();
-    new SheetGrid(p, p.sheetId("Weapons")).edit([{ row: 1, col: 2, input: '["NoSuchBolt"]' }]);
+    new SheetGrid(p, p.sheetId("Weapons")).edit([{ row: 1, col: 6, input: "=F2/E2" }, { row: 2, col: 4, input: "lots" }]);
     new Sapwood(p).validate();
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    const local = new LocalView(() => p).outline;
-    expect(outlineTree(src.outline)).toEqual(outlineTree(local));
-    expect(src.outline.types).toEqual(local.types);
-    expect(outlineTree(local).root.errors).toBeGreaterThan(0);
+    const local = new LocalView(() => p);
+    const src = await ServerSource.open(await realServer(p), { branch: "main" });
+    for (const id of p.wb.sheets.keys()) {
+      const rows = src.sheetRows(id);
+      for (let i = 0; i < rows.total; i += ROWS_CHUNK) rows.row(i);
+      for (let n = 0; n < 50 && [...Array(rows.total).keys()].some((r) => rows.row(r) === null); n++) await new Promise((r) => setTimeout(r, 5));
+      const here = new SheetGrid(p, id, { rows: local.sheetRows(id), counts: local.outline.counts?.sheets[id] ?? [0, 0], whole: p });
+      const there = new SheetGrid(src.outline.project, id, { rows, counts: src.outline.counts?.sheets[id] ?? [0, 0], whole: null });
+      for (let r = 0; r < here.liveRows; r++) here.cell(r, 0);
+      expect(shown(there)).toEqual(shown(here));
+    }
   });
 });
+
+for (const [via, open] of opens)
+  describe(`the home page's tree, from either source, ${via}`, () => {
+    it("is the same", async () => {
+      const p = krbsg();
+      new SheetGrid(p, p.sheetId("Weapons")).edit([{ row: 1, col: 2, input: '["NoSuchBolt"]' }]);
+      new Sapwood(p).validate();
+      const src = await open(p);
+      const local = new LocalView(() => p).outline;
+      expect(outlineTree(src.outline)).toEqual(outlineTree(local));
+      expect(src.outline.types).toEqual(local.types);
+      expect(outlineTree(local).root.errors).toBeGreaterThan(0);
+    });
+  });
 
 describe("edits, from either source", () => {
   const typing = (name: string): Patch[] => [{ op: "sheet", sheet: name, edit: { kind: "cells", cells: [{ row: 1, col: 4, input: "=E3*2" }, { row: 30, col: 0, input: "# far down" }] } }];
@@ -241,149 +282,184 @@ describe("edits, from either source", () => {
   });
 });
 
-describe("the issues panel's pages, from either source", () => {
-  it("are the same, filtered and paged alike", async () => {
-    const p = krbsg();
-    const w = p.sheetId("Weapons");
-    new SheetGrid(p, w).edit([1, 2, 3].flatMap((row) => [{ row, col: 0, input: "Weapon" }, { row, col: 1, input: `W${row}` }, { row, col: 2, input: `["Nope${row}"]` }]));
-    const here = new LocalReads(() => p);
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    for (const q of [{}, { level: "error" as const }, { level: "warning" as const }, { sheet: w }, { offset: 1, limit: 2 }]) {
-      const a = await here.issues(q);
-      expect(await src.reads.issues(q)).toEqual(a);
-      if ("validating" in a) throw new Error("validating");
-      if (q !== undefined && !("level" in q)) expect(a.items.length, JSON.stringify([q, a])).toBeGreaterThan(0);
-    }
-    const all = await here.issues({});
-    const page = await here.issues({ offset: 1, limit: 2 });
-    if ("validating" in all || "validating" in page) throw new Error("validating");
-    expect(page.items).toEqual(all.items.slice(1, 3));
-    expect(page.total).toBe(all.total);
+for (const [via, open] of opens)
+  describe(`the issues panel's pages, from either source, ${via}`, () => {
+    it("are the same, filtered and paged alike", async () => {
+      const p = krbsg();
+      const w = p.sheetId("Weapons");
+      new SheetGrid(p, w).edit([1, 2, 3].flatMap((row) => [{ row, col: 0, input: "Weapon" }, { row, col: 1, input: `W${row}` }, { row, col: 2, input: `["Nope${row}"]` }]));
+      const here = new LocalReads(() => p);
+      const src = await open(p);
+      for (const q of [{}, { level: "error" as const }, { level: "warning" as const }, { sheet: w }, { offset: 1, limit: 2 }]) {
+        const a = await here.issues(q);
+        expect(await src.reads.issues(q)).toEqual(a);
+        if ("validating" in a) throw new Error("validating");
+        if (q !== undefined && !("level" in q)) expect(a.items.length, JSON.stringify([q, a])).toBeGreaterThan(0);
+      }
+      const all = await here.issues({});
+      const page = await here.issues({ offset: 1, limit: 2 });
+      if ("validating" in all || "validating" in page) throw new Error("validating");
+      expect(page.items).toEqual(all.items.slice(1, 3));
+      expect(page.total).toBe(all.total);
+    });
   });
-});
 
-describe("references, from either source", () => {
-  it("are the same: what each cell names, and where each ID is defined and used", async () => {
-    const p = krbsg();
-    const w = p.sheetId("Weapons");
-    new SheetGrid(p, w).edit([{ row: 1, col: 0, input: "Weapon" }, { row: 1, col: 1, input: "W1" }, { row: 1, col: 2, input: '=ENTITY("W1").damage' }]);
-    const here = new LocalReads(() => p);
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    const ids = new Set<string>();
-    let named = 0;
-    for (const sheet of p.wb.sheets.values()) {
-      if (sheet.kind !== "data") continue;
-      for (let r = 0; r < sheet.rows.length; r++)
-        for (let c = 0; c < sheet.cols.length; c++) {
-          const a = await here.idsAt(sheet.id, r, c);
-          expect(await src.reads.idsAt(sheet.id, r, c)).toEqual(a);
-          if (a.defines) ids.add(a.defines);
-          for (const n of a.names) ids.add(n), named++;
+for (const [via, open] of opens)
+  describe(`references, from either source, ${via}`, () => {
+    it("are the same: what each cell names, and where each ID is defined and used", async () => {
+      const p = krbsg();
+      const w = p.sheetId("Weapons");
+      new SheetGrid(p, w).edit([{ row: 1, col: 0, input: "Weapon" }, { row: 1, col: 1, input: "W1" }, { row: 1, col: 2, input: '=ENTITY("W1").damage' }]);
+      const here = new LocalReads(() => p);
+      const src = await open(p);
+      const ids = new Set<string>();
+      let named = 0;
+      for (const sheet of p.wb.sheets.values()) {
+        if (sheet.kind !== "data") continue;
+        for (let r = 0; r < sheet.rows.length; r++)
+          for (let c = 0; c < sheet.cols.length; c++) {
+            const a = await here.idsAt(sheet.id, r, c);
+            expect(await src.reads.idsAt(sheet.id, r, c)).toEqual(a);
+            if (a.defines) ids.add(a.defines);
+            for (const n of a.names) ids.add(n), named++;
+          }
+      }
+      expect(named).toBeGreaterThan(0);
+      let used = 0;
+      for (const id of [...ids, "nothing"]) {
+        const a = await here.refs(id);
+        expect(await src.reads.refs(id)).toEqual(a);
+        if ("validating" in a) throw new Error("validating");
+        used += a.filter((x) => x.kind !== "definition").length;
+      }
+      expect(used).toBeGreaterThan(0);
+    });
+  });
+
+for (const [via, open] of opens)
+  describe(`search, from either source, ${via}`, () => {
+    it("finds the same names and cells", async () => {
+      const p = krbsg();
+      const here = new LocalReads(() => p);
+      const src = await open(p);
+      let names = 0;
+      let cells = 0;
+      for (const q of ["s", "star", "sprite", "Textured", "bolt lua", ".lua", "spr_", "nothing at all"]) {
+        const a = await here.search(q);
+        expect(await src.reads.search(q)).toEqual(a);
+        if ("validating" in a) throw new Error("validating");
+        names += a.hits.length;
+        const c = await here.searchCells(q);
+        expect(await src.reads.searchCells(q)).toEqual(c);
+        cells += c.hits.length;
+      }
+      expect([names > 0, cells > 0]).toEqual([true, true]);
+    });
+  });
+
+for (const [via, open] of opens)
+  describe(`forms, from either source, ${via}`, () => {
+    it("are the same: each row's form, each ID's, and the IDs each ref may be", async () => {
+      const p = krbsg();
+      const here = new LocalReads(() => p);
+      const src = await open(p);
+      let forms = 0;
+      const ids = new Set<string>();
+      for (const sheet of p.wb.sheets.values())
+        for (const row of sheet.rows.liveIds()) {
+          const a = await here.form(sheet.id, row as never);
+          expect(await src.reads.form(sheet.id, row as never)).toEqual(a);
+          if (a) (forms++, a.id && ids.add(a.id));
         }
-    }
-    expect(named).toBeGreaterThan(0);
-    let used = 0;
-    for (const id of [...ids, "nothing"]) {
-      const a = await here.refs(id);
-      expect(await src.reads.refs(id)).toEqual(a);
-      if ("validating" in a) throw new Error("validating");
-      used += a.filter((x) => x.kind !== "definition").length;
-    }
-    expect(used).toBeGreaterThan(0);
+      expect(forms).toBeGreaterThan(20);
+      for (const id of ids) expect(await src.reads.formById(id)).toEqual(await here.formById(id));
+      let offered = 0;
+      for (const t of p.schema.types.keys())
+        for (const prefix of ["", "s", "bolt"]) {
+          const target = { targets: [t], from: p.wb.root };
+          const a = await here.idSuggestions(target, prefix, 20);
+          expect(await src.reads.idSuggestions(target, prefix, 20)).toEqual(a);
+          if ("items" in a) offered += a.items.length;
+        }
+      expect(offered).toBeGreaterThan(0);
+    });
   });
-});
 
-describe("search, from either source", () => {
-  it("finds the same names and cells", async () => {
-    const p = krbsg();
-    const here = new LocalReads(() => p);
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    let names = 0;
-    let cells = 0;
-    for (const q of ["s", "star", "sprite", "Textured", "bolt lua", ".lua", "spr_", "nothing at all"]) {
-      const a = await here.search(q);
-      expect(await src.reads.search(q)).toEqual(a);
-      if ("validating" in a) throw new Error("validating");
-      names += a.hits.length;
-      const c = await here.searchCells(q);
-      expect(await src.reads.searchCells(q)).toEqual(c);
-      cells += c.hits.length;
-    }
-    expect([names > 0, cells > 0]).toEqual([true, true]);
-  });
-});
-
-describe("forms, from either source", () => {
-  it("are the same: each row's form, each ID's, and the IDs each ref may be", async () => {
-    const p = krbsg();
-    const here = new LocalReads(() => p);
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    let forms = 0;
-    const ids = new Set<string>();
-    for (const sheet of p.wb.sheets.values())
-      for (const row of sheet.rows.liveIds()) {
-        const a = await here.form(sheet.id, row as never);
-        expect(await src.reads.form(sheet.id, row as never)).toEqual(a);
-        if (a) (forms++, a.id && ids.add(a.id));
+for (const [via, open] of opens)
+  describe(`the entity page and type view, from either source, ${via}`, () => {
+    it("are the same: each type's list, columns and rows, several forms at once, and where a new one goes", async () => {
+      const p = krbsg();
+      const here = new LocalReads(() => p);
+      const src = await open(p);
+      let listed = 0;
+      for (const [type, t] of p.schema.types) {
+        if (t.def.singleton) continue;
+        for (const q of [{}, { search: "s" }, { offset: 1, limit: 2 }]) {
+          const a = await here.entityList(type, q);
+          expect(await src.reads.entityList(type, q)).toEqual(a);
+          if ("items" in a) listed += a.items.length;
+        }
+        const v = await here.typeView(type);
+        expect(await src.reads.typeView(type)).toEqual(v);
+        expect(await src.reads.typeRows(type, 0, 50)).toEqual(await here.typeRows(type, 0, 50));
+        for (const pack of p.wb.packs.keys()) expect(await src.reads.placing(type, pack)).toEqual(await here.placing(type, pack));
       }
-    expect(forms).toBeGreaterThan(20);
-    for (const id of ids) expect(await src.reads.formById(id)).toEqual(await here.formById(id));
-    let offered = 0;
-    for (const t of p.schema.types.keys())
-      for (const prefix of ["", "s", "bolt"]) {
-        const target = { targets: [t], from: p.wb.root };
-        const a = await here.idSuggestions(target, prefix, 20);
-        expect(await src.reads.idSuggestions(target, prefix, 20)).toEqual(a);
-        if ("items" in a) offered += a.items.length;
-      }
-    expect(offered).toBeGreaterThan(0);
+      expect(listed).toBeGreaterThan(20);
+      const rows = [...p.wb.sheets.values()].flatMap((s) => s.rows.liveIds().slice(0, 4).map((row) => ({ sheet: s.id, row })));
+      const a = await here.forms(rows);
+      expect(a.some((f) => f !== null)).toBe(true);
+      expect(await src.reads.forms(rows)).toEqual(a);
+    });
   });
-});
 
-describe("the entity page and type view, from either source", () => {
-  it("are the same: each type's list, columns and rows, several forms at once, and where a new one goes", async () => {
-    const p = krbsg();
-    const here = new LocalReads(() => p);
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    let listed = 0;
-    for (const [type, t] of p.schema.types) {
-      if (t.def.singleton) continue;
-      for (const q of [{}, { search: "s" }, { offset: 1, limit: 2 }]) {
-        const a = await here.entityList(type, q);
-        expect(await src.reads.entityList(type, q)).toEqual(a);
-        if ("items" in a) listed += a.items.length;
+for (const [via, open] of opens)
+  describe(`wizard and move previews, from either source, ${via}`, () => {
+    it("are the same: what a wizard makes, a move reviewed, and what could move", async () => {
+      const p = krbsg();
+      const here = new LocalReads(() => p);
+      const src = await open(p);
+      /** What it gave, or the message it was refused with. */
+      const outcome = (x: Promise<unknown>) => x.then((r) => ({ r }), (e: Error) => ({ refused: e.message }));
+      for (const params of [{ name: "Raiders", enemy: "raider" }, { name: "Raiders", enemy: "raider", weapon: "Ion", bolt: "IonBolt" }, { name: "bad name" }]) {
+        const a = await outcome(here.wizardPreview("NewDLC", params));
+        expect(await outcome(src.reads.wizardPreview("NewDLC", params))).toEqual(a);
       }
-      const v = await here.typeView(type);
-      expect(await src.reads.typeView(type)).toEqual(v);
-      expect(await src.reads.typeRows(type, 0, 50)).toEqual(await here.typeRows(type, 0, 50));
-      for (const pack of p.wb.packs.keys()) expect(await src.reads.placing(type, pack)).toEqual(await here.placing(type, pack));
-    }
-    expect(listed).toBeGreaterThan(20);
-    const rows = [...p.wb.sheets.values()].flatMap((s) => s.rows.liveIds().slice(0, 4).map((row) => ({ sheet: s.id, row })));
-    const a = await here.forms(rows);
-    expect(a.some((f) => f !== null)).toBe(true);
-    expect(await src.reads.forms(rows)).toEqual(a);
+      expect(await outcome(here.wizardPreview("NewDLC", { name: "bad name" }))).toMatchObject({ refused: expect.stringContaining("enemy is required") });
+      expect(await here.wizardPreview("NewDLC", { name: "Raiders", enemy: "raider" })).toMatchObject({ packs: ["Raiders"], sheets: ["Art", "Ships"] });
+      const ids = p.project().entities.flatMap((e) => (e.id ? [e.id] : [])).slice(0, 3);
+      for (const pack of [null, "root"]) {
+        const a = await here.moveReview(ids, pack, {});
+        expect(await src.reads.moveReview(ids, pack, {})).toEqual(a);
+      }
+      expect(await src.reads.moveSuggestions(null)).toEqual(await here.moveSuggestions(null));
+    });
   });
-});
 
-describe("wizard and move previews, from either source", () => {
-  it("are the same: what a wizard makes, a move reviewed, and what could move", async () => {
+describe("the outline's shape, through the real server", () => {
+  it("is sent once: a task shares its head's, an edit of cells keeps it, a new column brings a new one", async () => {
     const p = krbsg();
-    const here = new LocalReads(() => p);
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    /** What it gave, or the message it was refused with. */
-    const outcome = (x: Promise<unknown>) => x.then((r) => ({ r }), (e: Error) => ({ refused: e.message }));
-    for (const params of [{ name: "Raiders", enemy: "raider" }, { name: "Raiders", enemy: "raider", weapon: "Ion", bolt: "IonBolt" }, { name: "bad name" }]) {
-      const a = await outcome(here.wizardPreview("NewDLC", params));
-      expect(await outcome(src.reads.wizardPreview("NewDLC", params))).toEqual(a);
-    }
-    expect(await outcome(here.wizardPreview("NewDLC", { name: "bad name" }))).toMatchObject({ refused: expect.stringContaining("enemy is required") });
-    expect(await here.wizardPreview("NewDLC", { name: "Raiders", enemy: "raider" })).toMatchObject({ packs: ["Raiders"], sheets: ["Art", "Ships"] });
-    const ids = p.project().entities.flatMap((e) => (e.id ? [e.id] : [])).slice(0, 3);
-    for (const pack of [null, "root"]) {
-      const a = await here.moveReview(ids, pack, {});
-      expect(await src.reads.moveReview(ids, pack, {})).toEqual(a);
-    }
-    expect(await src.reads.moveSuggestions(null)).toEqual(await here.moveSuggestions(null));
+    const api = await realServer(p);
+    const asked: boolean[] = [];
+    const outline = api.outline;
+    api.outline = async (at, shape) => {
+      const o = await outline(at, shape);
+      asked.push(o.doc !== undefined);
+      return o;
+    };
+    const head = await ServerSource.open(api, { branch: "main" });
+    const t = await api.newTask("main");
+    const task = await ServerSource.open(api, { task: t.id });
+    expect(task.outline.project).toBe(head.outline.project);
+    await task.write([{ op: "sheet", sheet: "Weapons", edit: { kind: "cells", cells: [{ row: 1, col: 3, input: "99" }] } }]);
+    await task.reload();
+    expect(task.outline.project).toBe(head.outline.project);
+    const cols = head.outline.project.wb.sheet(p.sheetId("Weapons")).cols.length;
+    const before = asked.length;
+    await task.write([{ op: "sheet", sheet: "Weapons", edit: { kind: "insert", axis: "col", at: 3, count: 1 } }]);
+    await task.reload();
+    expect(task.outline.project).not.toBe(head.outline.project);
+    expect(task.outline.project.wb.sheet(p.sheetId("Weapons")).cols.length).toBe(cols + 1);
+    // The shape sent at most once before the column (the head's; none if built here already, by an earlier test), and once after it.
+    expect([asked.slice(1, before).some((x) => x), asked.slice(before).filter((x) => x).length]).toEqual([false, 1]);
   });
 });

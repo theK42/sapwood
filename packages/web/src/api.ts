@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -232,7 +232,7 @@ export class Api {
   restore = (b: string, commit: string) => this.call<TaskStatus>("POST", `/api/branches/${seg(b)}/restore`, { commit });
   headDoc = (b: string) => this.call<{ doc: DocJson }>("GET", `/api/branches/${seg(b)}/doc`);
   /** A head's or a task's outline: the project without its rows, with counts (DESIGN §12.4 step 5). */
-  outline = (at: Place) => this.call<OutlineJson & { task?: TaskInfo }>("GET", `${placePath(at)}/outline`);
+  outline = (at: Place, shape?: string) => this.call<OutlineSentJson & { task?: TaskInfo }>("GET", `${placePath(at)}/outline${shape ? `?shape=${encodeURIComponent(shape)}` : ""}`);
   /** Rows of a sheet, a window at a time, as the grid shows them. */
   /** A page of the issues, as the issues panel lists them (DESIGN §12.4 step 5). */
   issueRows = (at: Place, q: IssueRowsQuery) => {

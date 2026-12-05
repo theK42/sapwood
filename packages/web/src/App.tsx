@@ -2,11 +2,11 @@
 // The branch is in the address (/branches/<name>), so a link or a reload keeps it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type OutlineJson, type PackId, type Patch, type Project, type WizardCursor } from "@thek42/sapwood-core";
+import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type OutlineSentJson, type PackId, type Patch, type Project, type WizardCursor } from "@thek42/sapwood-core";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";
 import { HeadView, isLocal, type Source } from "./head.ts";
-import { ServerSource, totalRows } from "./serverSource.ts";
+import { knownShape, ServerSource, serverOutline, totalRows } from "./serverSource.ts";
 import { LOCAL_MAX_ROWS } from "./view.ts";
 import { ChangesPage, CommitPage, HistoryPage } from "./History.tsx";
 import { routeFromPath, routePath, TABS, tabOf, tabTarget, type Route, type Tab } from "./routes.ts";
@@ -210,12 +210,18 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   };
   // A large project is read through the server (DESIGN §12.4 step 5): its head's outline says
   // how large, before anything else is read. `?source=server` reads any project that way.
-  const [size, setSize] = useState<{ branch: string; large: boolean; outline: OutlineJson | null } | null>(null);
+  const [size, setSize] = useState<{ branch: string; large: boolean; outline: OutlineSentJson | null } | null>(null);
   useEffect(() => {
     let gone = false;
     setSize(null);
-    api.outline({ branch }).then(
-      (o) => !gone && setSize({ branch, large: serverWanted() || totalRows(o) > LOCAL_MAX_ROWS, outline: o }),
+    api.outline({ branch }, knownShape()).then(
+      (o) => {
+        if (gone) return;
+        const large = serverWanted() || totalRows(o) > LOCAL_MAX_ROWS;
+        // Its shape kept, so your task's outline, most often the same shape, comes without it.
+        if (large) serverOutline(o);
+        setSize({ branch, large, outline: o });
+      },
       () => !gone && setSize({ branch, large: false, outline: null }),
     );
     return () => void (gone = true);

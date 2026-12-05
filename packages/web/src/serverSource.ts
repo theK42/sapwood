@@ -1,6 +1,7 @@
 // A server source (DESIGN §12.4 step 5): a head or a task read through the server, for a
 // project too large to hold here. The outline (schema, packs, sheets without their rows, with
-// counts) comes first; a sheet's rows come a chunk at a time as the grid asks for them, worked
+// counts) comes first, its shape sent only when it isn't one held here already (most edits
+// leave it as it was); a sheet's rows come a chunk at a time as the grid asks for them, worked
 // out by the server with the same core code a local source runs. When the head or the task
 // moves on, the outline is read again and the rows on show are read again, those held shown
 // meanwhile.
@@ -10,21 +11,42 @@
 // Edits by position are made on what's shown: each says the task's revision it was made on
 // (what was read, and our own writes since), and is refused if the task moved on meanwhile.
 
-import { docFromJson, Project, type OutlineJson, type Patch, type RowJson, type SheetId } from "@thek42/sapwood-core";
+import { docFromJson, Project, type OutlineSentJson, type Patch, type RowJson, type SheetId } from "@thek42/sapwood-core";
 import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
 type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing" | "wizardPreview" | "moveReview" | "moveSuggestions">;
-type OutlineFrom = OutlineJson & { task?: TaskInfo };
+type OutlineFrom = OutlineSentJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
 export const STALE = "The sheet changed while you were editing (someone else, or the CLI): your edit wasn't made. Have a look and make it again.";
 
-export function serverOutline(json: OutlineJson): Outline {
+/**
+ * Shapes built lately (the outline's project, without rows), by their hash: a head and its
+ * tasks, and the outline read again after most edits, share one, so it's neither sent nor
+ * built again. They're only read.
+ */
+const shapes = new Map<string, Project>();
+const SHAPES_KEPT = 4;
+
+/** The shape to say we have when asking for an outline: the last built. */
+export const knownShape = (): string | undefined => [...shapes.keys()].at(-1);
+
+/** An outline as the server sent it, its shape built or one held; null if it left out a shape no longer held (ask again without one). */
+export function serverOutline(json: OutlineFrom): Outline | null {
+  // A server that names no shape (an older one) sends it every time: built each time, not kept.
+  let project = json.shape ? shapes.get(json.shape) : undefined;
+  if (json.doc && !project) project = Project.fromDoc(docFromJson(json.doc));
+  if (!project) return null;
+  if (json.shape) {
+    shapes.delete(json.shape);
+    shapes.set(json.shape, project);
+    while (shapes.size > SHAPES_KEPT) shapes.delete(shapes.keys().next().value!);
+  }
   const counts = "validating" in json.validation ? null : json.validation;
   return {
-    project: Project.fromDoc(docFromJson(json.doc)),
+    project,
     rows: (sheet) => json.rows[sheet] ?? 0,
     types: json.types,
     counts,
@@ -32,8 +54,16 @@ export function serverOutline(json: OutlineJson): Outline {
   };
 }
 
+/** A head's or task's outline: asked for saying the shape held, and again in full if that went meanwhile. */
+async function readOutline(api: ApiFor, at: Place): Promise<{ json: OutlineFrom; outline: Outline }> {
+  let json = await api.outline(at, knownShape());
+  let outline = serverOutline(json);
+  if (!outline) outline = serverOutline((json = await api.outline(at)))!;
+  return { json, outline };
+}
+
 /** Every sheet's rows, added up: whether a project is too large to hold here. */
-export const totalRows = (json: OutlineJson): number => Object.values(json.rows).reduce((n, x) => n + x, 0);
+export const totalRows = (json: OutlineFrom): number => Object.values(json.rows).reduce((n, x) => n + x, 0);
 
 export class ServerSource implements Source {
   readonly project = null;
@@ -57,7 +87,7 @@ export class ServerSource implements Source {
   readonly at: Place;
   readonly reads: Reads;
 
-  private constructor(api: ApiFor, at: Place, json: OutlineFrom) {
+  private constructor(api: ApiFor, at: Place, json: OutlineFrom, outline: Outline) {
     this.api = api;
     this.at = at;
     this.reads = {
@@ -78,13 +108,17 @@ export class ServerSource implements Source {
       moveReview: (ids, pack, opts) => api.moveReview(at, ids, pack, opts),
       moveSuggestions: (pack) => api.moveSuggestions(at, pack),
     };
-    this.outline = serverOutline(json);
+    this.outline = outline;
     this.rev = json.task?.rev ?? null;
     this.taskInfo = json.task ?? null;
   }
 
+  /** A source at a head or task; `json`, its outline if read already. */
   static async open(api: ApiFor, at: Place, json?: OutlineFrom): Promise<ServerSource> {
-    return new ServerSource(api, at, json ?? (await api.outline(at)));
+    const given = json && serverOutline(json);
+    if (json && given) return new ServerSource(api, at, json, given);
+    const read = await readOutline(api, at);
+    return new ServerSource(api, at, read.json, read.outline);
   }
 
   subscribe(fn: () => void): () => void {
@@ -112,9 +146,9 @@ export class ServerSource implements Source {
     this.loading = (async () => {
       do {
         this.again = false;
-        const json = await this.api.outline(this.at);
+        const { json, outline } = await readOutline(this.api, this.at);
         if (this.closed) return;
-        this.outline = serverOutline(json);
+        this.outline = outline;
         if (json.task) this.heard(json.task, true);
         this.gen++;
         this.changed();

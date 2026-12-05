@@ -7,7 +7,7 @@
 // named in the path, or the caller's current task on a branch, made on first edit (§8.3).
 // Branch names with a slash are URL-encoded in paths.
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { serve, upgradeWebSocket, type ServerType, type WebSocketServerLike } from "@hono/node-server";
@@ -638,7 +638,8 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   });
   /**
    * What the web app reads of a large project, rather than the whole document (DESIGN §12.4
-   * step 5): the project without its rows, with counts; and a sheet's rows a window at a time,
+   * step 5): the project without its rows (its shape, named by a hash, `shape`, and left out
+   * when `?shape=` says the client has it), with counts; and a sheet's rows a window at a time,
    * `?from=&count=` (0-based, at most ROWS_PAGE), as the grid shows them. While a full
    * validation is due, both say how far it has got rather than give issues, and it's run in
    * the background.
@@ -647,8 +648,12 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const p = place(c);
     const o = p.s.outline();
     if ("validating" in o.validation) want(p);
+    // Its shape named by a hash; left out if the client has it (`?shape=`): a head and its tasks, and most edits, share one.
+    const { doc, ...counts } = o;
+    const shape = createHash("sha256").update(JSON.stringify(doc)).digest("base64url").slice(0, 22);
+    const sent = c.req.query("shape") === shape ? { ...counts, shape } : { ...counts, doc, shape };
     // At a task, the task: its revision is what the client's edits by position were made on.
-    return c.json({ ...o, ...(p.task ? { task: p.task } : {}) });
+    return c.json({ ...sent, ...(p.task ? { task: p.task } : {}) });
   });
   app.get(`${prefix}/sheets/:sheet/rows`, (c) => {
     const p = place(c), s = p.s;

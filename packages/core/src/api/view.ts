@@ -81,6 +81,13 @@ export interface OutlineJson {
   validation: OutlineCounts | { validating: ValidationProgress };
 }
 
+/**
+ * An outline as the server sends it: its shape (`doc`) named by `shape`, a hash of it, and left
+ * out when the client says it holds that shape already. The shape changes only with the
+ * structure (sheets, columns, layouts, the schema), so after most edits only the counts come.
+ */
+export type OutlineSentJson = Omit<OutlineJson, "doc"> & { doc?: DocJson; shape: string };
+
 /** The document's shape without its rows: what the web app needs to name and lay out everything. */
 export function outlineDoc(project: Project): DocJson {
   const json = docToJson({ ...project.doc, sheets: new Map() });
