@@ -43,7 +43,7 @@ export interface EntityListJson {
 export const ENTITY_LIST_PAGE = 500;
 export const MAX_ENTITY_LIST_PAGE = 5000;
 
-/** The sheets with entities of a type, in the pack tree's order, with their rows; null while a full validation is due. */
+/** The sheets with entities of a type, in the pack tree's order, with their rows; null while a long validation is due. */
 function typeSheets(project: Project, type: string): { sheet: SheetId; rows: readonly HeldRow[] }[] | null {
   const out: { sheet: SheetId; rows: readonly HeldRow[] }[] = [];
   for (const sheet of sheetOrder(project.doc).keys()) {
@@ -63,7 +63,7 @@ const whereOf = (project: Project, sheet: SheetId): string => {
 /**
  * A type's entities, commented-out ones too, in the pack tree's order, with their issue
  * counts; those whose ID or sheet holds the search text, when there is one. Null while a
- * full validation is due.
+ * long validation is due.
  */
 export function entityList(project: Project, type: string, q: EntityListQuery = {}): EntityListJson | null {
   const sheets = typeSheets(project, type);
@@ -106,7 +106,7 @@ export interface TypeViewJson {
   sheets: { sheet: SheetId; count: number; cols: Record<string, number> }[];
 }
 
-/** The type view's columns and sheets; null while a full validation is due. */
+/** The type view's columns and sheets; null while a long validation is due. */
 export function typeView(project: Project, type: string): TypeViewJson | null {
   const t = project.schema.types.get(type)!;
   const sheets = typeSheets(project, type);
@@ -147,11 +147,11 @@ export interface TypeRowsJson {
   from: number;
   total: number;
   rows: TypeRowJson[];
-  /** No issues are given: a full validation is under way. */
+  /** No issues are given: a long validation is under way. */
   validating?: ValidationProgress;
 }
 
-/** Rows `from` to `from + count` of a type view (0-based); null while a full validation is due. */
+/** Rows `from` to `from + count` of a type view (0-based); null while a long validation is due. */
 export function typeRows(project: Project, type: string, from: number, count: number): TypeRowsJson | null {
   const sheets = typeSheets(project, type);
   if (!sheets) return null;
@@ -192,7 +192,7 @@ export interface PlacingJson {
   pick: boolean;
 }
 
-/** Where a new entity goes; null while a full validation is due. */
+/** Where a new entity goes; null while a long validation is due. */
 export function placing(project: Project, type: string, pack: PackId): PlacingJson | null {
   const wb = project.wb;
   const sheets: PlacingJson["sheets"] = [];

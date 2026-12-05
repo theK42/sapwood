@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { docFromJson } from "../ops/doc.ts";
 import { Project } from "../project/project.ts";
-import { fullValidationDue, validationSlice } from "../project/validate.ts";
+import { longValidationDue, validationSlice } from "../project/validate.ts";
 import { ROWS_PAGE, Sapwood } from "./sapwood.ts";
 
 const SCHEMA = `
@@ -44,7 +44,7 @@ describe("the outline", () => {
     expect(o.validation).toEqual({ errors: v.errors, warnings: v.warnings, sheets: { [sheetId(s, "Weapons")]: [v.errors, v.warnings] }, project: [0, 0] });
   });
 
-  it("says how far a full validation has got rather than wait for it", () => {
+  it("says how far a long validation has got rather than wait for it", () => {
     const s = project();
     expect(s.outline().validation).toEqual({ validating: { done: 0, total: 0 } });
     expect(s.rows(sheetId(s, "Weapons"), 0, 10).validating).toBeDefined();
@@ -97,10 +97,10 @@ describe("the outline's entities per type", () => {
   it("are the same counted from column A (a full validation due) as from what validation holds, edits and all", () => {
     const s = project();
     s.apply([{ op: "sheet", sheet: "Weapons", edit: { kind: "cells", cells: [{ row: 6, col: 0, input: "Weapon" }, { row: 6, col: 1, input: "w9" }, { row: 7, col: 0, input: "#Weapon" }, { row: 8, col: 0, input: "Nope" }] } }]);
-    expect(fullValidationDue(s.project)).toBe(true);
+    expect(longValidationDue(s.project)).toBe(true);
     const fromA = s.outline().types;
     s.validate();
-    expect(fullValidationDue(s.project)).toBe(false);
+    expect(longValidationDue(s.project)).toBe(false);
     expect(s.outline().types).toEqual(fromA);
     expect(fromA).toEqual({ Weapon: 6 });
     // An edit after: the changed sheet counted again, the rest kept.

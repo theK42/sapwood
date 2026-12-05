@@ -7,7 +7,7 @@ import type { PackId, SheetId } from "../formula/model.ts";
 import { loadProject } from "./load.ts";
 import { Project } from "./project.ts";
 import { largeDoc } from "../testing/large.ts";
-import { checksEpoch, fullValidationDue, restoreChecks, savedChecks, validate, validationProgress, validationSlice, type ValidationProgress } from "./validate.ts";
+import { checksEpoch, longValidationDue, restoreChecks, savedChecks, validate, validationProgress, validationSlice, type ValidationProgress } from "./validate.ts";
 
 const SCHEMA = `types:
   Config: { singleton: true, fields: { lives: { type: int, required: true, min: 1 }, start: "ref<Weapon>" } }
@@ -115,7 +115,7 @@ for (const from of ["kept between edits", "restored from saved checks, then kept
       const pack = "pk-more" as PackId;
       const sheet = "sh-late" as SheetId;
       /** After the edit, before validating: no full validation due. */
-      const quick = (edit: (p: Project) => void) => (p: Project) => (edit(p), expect(fullValidationDue(p)).toBe(false));
+      const quick = (edit: (p: Project) => void) => (p: Project) => (edit(p), expect(longValidationDue(p)).toBe(false));
       steps(
         p,
         quick((p) => did(p.apply([{ kind: "createPack", pack, name: "more", parent: p.wb.sheet(p.sheetId("Extra", "dlc")).pack }]))),
@@ -182,7 +182,7 @@ describe("a full validation, a slice at a time", () => {
       () => p.insert(sheet, "row", 1),
       () => p.setRows(sheet, [["Item", "dupe", "new"]], 1),
     ];
-    expect(fullValidationDue(p)).toBe(true);
+    expect(longValidationDue(p)).toBe(true);
     const seen: ValidationProgress[] = [];
     for (let n = 0; ; n++) {
       const at = validationSlice(p, 0);
@@ -193,7 +193,7 @@ describe("a full validation, a slice at a time", () => {
     expect(seen.length).toBeGreaterThan(edits.length);
     for (let i = 1; i < seen.length; i++) expect(seen[i]!.done).toBeGreaterThan(seen[i - 1]!.done);
     for (const x of seen) expect(x.done).toBeLessThanOrEqual(x.total);
-    expect(fullValidationDue(p)).toBe(false);
+    expect(longValidationDue(p)).toBe(false);
     expect(said(p)).toEqual(said(Project.fromDoc(cloneDoc(p.doc))));
     expect(said(p).some((l) => l.includes("id.duplicate"))).toBe(true);
   });

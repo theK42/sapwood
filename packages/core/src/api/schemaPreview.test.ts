@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc } from "../ops/doc.ts";
 import { loadProject } from "../project/load.ts";
 import { largeDoc } from "../testing/large.ts";
-import { fullValidationDue } from "../project/validate.ts";
+import { longValidationDue, validationTuning } from "../project/validate.ts";
 import { Sapwood } from "./sapwood.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
@@ -91,9 +91,9 @@ describe("a rule checked (DESIGN §5.7)", () => {
     const yaml = s.schemaYaml().replace(/\nrules:\n/, `\nrules:\n  - { type: Sprite, severity: error, expr: "=width > 0", message: "Zero" }\n`);
     expect(yaml).not.toBe(s.schemaYaml());
     expect(s.checkRule(rule, yaml).invalid).toBeNull();
-    expect(fullValidationDue(s.project)).toBe(false);
+    expect(longValidationDue(s.project)).toBe(false);
     expect(s.checkRule(rule, "types: [").invalid).toBeNull();
-    expect(fullValidationDue(s.project)).toBe(false);
+    expect(longValidationDue(s.project)).toBe(false);
   });
 });
 
@@ -116,12 +116,12 @@ describe("validation kept across a schema preview (DESIGN §12.4 step 5)", () =>
     for (const y of edits) {
       s.previewSchema(y);
       s.checkRule({ id: "r9", type: "Sprite", severity: "warning", expr: "=width < 64", message: "Small" }, y);
-      expect(fullValidationDue(s.project)).toBe(false);
+      expect(longValidationDue(s.project)).toBe(false);
       expect(s.validate({ limit: 10_000 })).toEqual(fresh(s));
     }
     // Edits after: validated by what they change, as right as from nothing.
     s.set(sprite, { width: 3 });
-    expect(fullValidationDue(s.project)).toBe(false);
+    expect(longValidationDue(s.project)).toBe(false);
     expect(s.validate({ limit: 10_000 })).toEqual(fresh(s));
     s.undo();
     s.undo();
@@ -161,9 +161,15 @@ describe("the schema preview's plan alone (issues not worked out: no trial)", ()
 });
 
 describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)", () => {
-  // A project large enough for validation and the rule to pause more than once.
+  // A project large enough for validation and the rule to pause more than once (validation
+  // by what changed pauses past validationTuning.slicedFrom rows to read again).
   const large = () => Sapwood.fromDoc(largeDoc({ rows: 12_000, formulas: 0.2 }));
-  const grade = (s: Sapwood) => s.schemaYaml().replace(/(\n(\s*)weight: +\{ id: f8[^\n]*)/, "$1\n$2grade: { type: int, required: true }");
+  const slicedFrom = validationTuning.slicedFrom;
+  beforeAll(() => void (validationTuning.slicedFrom = 1000));
+  afterAll(() => void (validationTuning.slicedFrom = slicedFrom));
+  // A required field for every type: every row is read again, and every entity has an issue.
+  const grade = (s: Sapwood) => s.schemaYaml().replace(/(\n(\s*)fields:\n)/g, "$1$2  grade: { type: int, required: true }\n");
+  const entities = (s: Sapwood) => ["Character", "Item", "Line", "Event", "Str"].reduce((n, t) => n + s.query(t).length, 0);
   const rule = { id: "r", type: "Item", severity: "warning" as const, expr: "=value < 50", message: "Cheap" };
   const steps = <R,>(g: Generator<void, R, void>) => {
     let n = 0;
@@ -181,7 +187,7 @@ describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)",
     expect(yaml).not.toBe(s.schemaYaml());
     const preview = steps(s.previewSchemaSteps(yaml));
     expect(preview.n).toBeGreaterThan(1);
-    expect(preview.value.added).toBe(s.query("Item").length);
+    expect(preview.value.added).toBe(entities(s));
     expect(preview.value).toEqual(s.previewSchema(yaml));
     const check = steps(s.checkRuleSteps(rule, yaml));
     expect(check.n).toBeGreaterThan(1);
@@ -205,7 +211,7 @@ describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)",
         for (let i = 1; i < at; i++) if (g.next().done) break;
         g.return(undefined);
         expect(canonDoc(s.doc)).toEqual(doc);
-        expect(fullValidationDue(s.project)).toBe(false);
+        expect(longValidationDue(s.project)).toBe(false);
         expect(s.validate({ limit: 10_000 })).toEqual(v);
       }
     expect(s.undo()).toBe(true);

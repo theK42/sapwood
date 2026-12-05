@@ -8,7 +8,7 @@ import { classify } from "../project/rows.ts";
 import type { Issue, Location, Project } from "../project/project.ts";
 import { findReferences, refsIn } from "../project/refs.ts";
 import { numberToCol } from "../formula/parse.ts";
-import { entityCounts, fullValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
+import { entityCounts, longValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
 import { display, isErr } from "../formula/values.ts";
 import { showDate, showDuration } from "../formula/time.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
@@ -56,7 +56,7 @@ export interface RowsJson {
   /** Rows the sheet has. */
   total: number;
   rows: RowJson[];
-  /** No issues are given: a full validation is under way. */
+  /** No issues are given: a long validation is under way. */
   validating?: ValidationProgress;
 }
 
@@ -77,7 +77,7 @@ export interface OutlineJson {
   rows: Record<SheetId, number>;
   /** Entities of each type (commented-out ones too). */
   types: Record<string, number>;
-  /** Validation's counts, or how far a full validation has got. */
+  /** Validation's counts, or how far a long validation has got. */
   validation: OutlineCounts | { validating: ValidationProgress };
 }
 
@@ -107,7 +107,7 @@ export function outlineDoc(project: Project): DocJson {
 
 /**
  * Rows per sheet, and entities per type: as validation holds them (kept per sheet, so an
- * edit doesn't have every row counted again), or, while a full validation is due, counted
+ * edit doesn't have every row counted again), or, while a long validation is due, counted
  * from column A as the project reads it.
  */
 export function outlineCounts(project: Project): { rows: Record<SheetId, number>; types: Record<string, number> } {
@@ -147,11 +147,11 @@ export function validationCounts(project: Project, v: Validation): OutlineCounts
 
 /**
  * Validation as it stands, if it's up to date or a little reading brings it up to date; null
- * while a full one is due (it reads every row: see Sapwood.tryValidate). The same result is
+ * while a long one is due (it reads many rows: see Sapwood.tryValidate). The same result is
  * given until the project changes.
  */
 export function currentValidation(project: Project): Validation | null {
-  if (fullValidationDue(project)) return null;
+  if (longValidationDue(project)) return null;
   const had = latest.get(project);
   if (had && had.changes === project.changes) return had.v;
   const v = validate(project);
@@ -160,7 +160,7 @@ export function currentValidation(project: Project): Validation | null {
 }
 const latest = new WeakMap<Project, { changes: number; v: Validation }>();
 
-/** The outline. Validation's counts only if it's up to date or nearly so: never a full validation's wait. */
+/** The outline. Validation's counts only if it's up to date or nearly so: never a long validation's wait. */
 export function outlineJson(project: Project): OutlineJson {
   const v = currentValidation(project);
   return {
@@ -172,7 +172,7 @@ export function outlineJson(project: Project): OutlineJson {
 
 /**
  * Rows `from` to `from + count` (0-based) of a sheet, as the grid shows them, with their
- * issues unless a full validation is due (then, how far it has got).
+ * issues unless a long validation is due (then, how far it has got).
  */
 export function sheetRows(project: Project, sheet: SheetId, from: number, count: number): RowsJson {
   const v = currentValidation(project);
@@ -297,7 +297,7 @@ export interface IssueRowsJson {
 /**
  * A page of the issues, in the pack tree's order of sheets (issues on no sheet first), then
  * down each sheet, as the issues panel lists them (DESIGN §9.2, §12.4 step 5). Null while a
- * full validation is due. The order is worked out once for each validation.
+ * long validation is due. The order is worked out once for each validation.
  */
 export function issueRows(project: Project, q: IssueRowsQuery = {}): IssueRowsJson | null {
   const v = currentValidation(project);

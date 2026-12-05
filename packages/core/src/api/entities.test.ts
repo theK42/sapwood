@@ -65,7 +65,7 @@ describe("the entity page's list", () => {
     expect(entityList(p, "Item")!.items.map((e) => e.id)).toEqual(["old", "axe", "bow"]);
   });
 
-  it("nothing while a full validation is due", () => {
+  it("nothing while a long validation is due", () => {
     expect(entityList(load(), "Item")).toBeNull();
   });
 });

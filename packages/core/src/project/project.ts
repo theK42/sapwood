@@ -236,6 +236,42 @@ function formulaView(schema: ResolvedSchema): Map<string, string> {
   return v;
 }
 
+const readViews = new WeakMap<ResolvedSchema, Map<string, string>>();
+/**
+ * What reading and checking each type's rows depends on in a schema, as text to compare
+ * (DESIGN §12.4 step 5): the type, its fields as resolved (traits' too), its traits, and the
+ * structs, unions and enums its fields use. Descriptions aside: they change nothing read.
+ */
+function readView(schema: ResolvedSchema): Map<string, string> {
+  let v = readViews.get(schema);
+  if (v) return v;
+  v = new Map();
+  for (const [name, t] of schema.types) {
+    const deps = new Map<string, unknown>();
+    const walk = (ft: FieldType): void => {
+      if (ft.kind === "list") return walk(ft.of);
+      if (ft.kind !== "enum" && ft.kind !== "struct" && ft.kind !== "union") return;
+      const key = `${ft.kind}:${ft.name}`;
+      if (deps.has(key)) return;
+      if (ft.kind === "enum") return void deps.set(key, schema.enums.get(ft.name) ?? null);
+      if (ft.kind === "struct") {
+        const s = schema.structs.get(ft.name);
+        deps.set(key, s ?? null);
+        for (const f of s?.fields ?? []) walk(f.type);
+        return;
+      }
+      const u = schema.unions.get(ft.name);
+      deps.set(key, u ?? null);
+      for (const name of u?.variants ?? []) walk({ kind: "struct", name });
+    };
+    for (const f of t.fields) walk(f.def.type);
+    const view = { def: { ...t.def, fields: undefined }, fields: t.fields.map((f) => [f.from, f.def]), traits: [...t.traits].sort(), deps: [...deps].sort((a, b) => (a[0] < b[0] ? -1 : 1)) };
+    v.set(name, JSON.stringify(view, (k, x) => (k === "description" ? undefined : x)));
+  }
+  readViews.set(schema, v);
+  return v;
+}
+
 /** How a field's literals read in formulas (DESIGN §5.3): dates and durations as numbers, text-like fields as typed. */
 function fieldKindOf(k: FieldType["kind"] | undefined): "datetime" | "duration" | "text" | "other" {
   if (k === "datetime" || k === "duration") return k;
@@ -507,11 +543,17 @@ export class Project {
    * see different columns, and a field's literals may read differently (a date now). What
    * reads a type that changed in any of these ways recalculates (DESIGN §12.4 step 5: on the
    * largest projects, every formula is tens of seconds), and the rows' entities are read
-   * again only if the entity types changed.
+   * again only if the entity types changed. Validation reads again only the sheets with rows
+   * of a type read differently now, or whose column A reads differently (schemaTouched).
    */
   private schemaChanged(before: Schema): void {
     for (const id of schemaNodes(this.doc.schema).keys()) this.heldSchemaIds.add(id);
-    this.forgetReads();
+    // Rows as read hold the schema's fields: read them all again as they're asked for.
+    this.reads.clear();
+    this.shapes.clear();
+    const touched = this.schemaTouched(resolvedOf(before));
+    if (touched === "all") this.forgetReads();
+    else for (const sheet of touched) this.forgetReads(sheet);
     const was = formulaView(resolvedOf(before)), now = formulaView(this.schema);
     const changed = new Set<string>();
     for (const t of new Set([...was.keys(), ...now.keys()])) if (was.get(t) !== now.get(t)) changed.add(t);
@@ -520,9 +562,45 @@ export class Project {
     for (const s of this.wb.sheets.values()) {
       if (s.kind !== "data") continue;
       this.engine.keepLayouts(s.id, types);
-      this.syncLayouts(s.id);
+      this.syncLayouts(s.id, false);
     }
     this.engine.schemaTypesChanged(changed, entityTypes);
+  }
+
+  /**
+   * The data sheets whose rows validation would read differently under this schema than under
+   * `before`: those with rows of a type read differently (readView), or column A texts that
+   * name another type, or none, or say so otherwise (an unknown type's hint lists the types).
+   */
+  private schemaTouched(before: ResolvedSchema): Set<SheetId> | "all" {
+    const was = readView(before), now = readView(this.schema);
+    const touched = new Set<string>();
+    for (const t of new Set([...was.keys(), ...now.keys()])) if (was.get(t) !== now.get(t)) touched.add(t);
+    // Column A reads by the types' names and which are singletons: with those the same, the same.
+    const names = (s: ResolvedSchema) => [...s.types].map(([n, t]) => `${n}${t.def.singleton ? "!" : ""}`).sort().join(",");
+    const sameNames = names(before) === names(this.schema);
+    if (sameNames && !touched.size) return new Set();
+    const out = new Set<SheetId>();
+    const reads = new Map<string, boolean>(); // column A's text → whether its rows read differently
+    const differs = (text: string): boolean => {
+      let d = reads.get(text);
+      if (d === undefined) {
+        const a = classify(before, text), b = classify(this.schema, text);
+        d = ("type" in a && a.type !== null && touched.has(a.type)) || ("type" in b && b.type !== null && touched.has(b.type)) || (!sameNames && JSON.stringify(a) !== JSON.stringify(b));
+        reads.set(text, d);
+      }
+      return d;
+    };
+    for (const s of this.wb.sheets.values()) {
+      if (s.kind !== "data" || s.cols.length < 1) continue;
+      const colA = s.cols.idAt(1);
+      for (const row of s.rows.liveIds())
+        if (differs(String(this.engine.cellById(s.id, row, colA).value ?? ""))) {
+          out.add(s.id);
+          break;
+        }
+    }
+    return out;
   }
 
   /**
@@ -615,9 +693,9 @@ export class Project {
   }
 
   /** Tell the engine which column holds each single-cell field, for `ENTITY(id).field`. */
-  private syncLayouts(sheet: SheetId): void {
+  private syncLayouts(sheet: SheetId, reread = true): void {
     if (this.wb.sheet(sheet).kind !== "data") return;
-    this.forgetReads(sheet); // rows are read through the layouts
+    if (reread) this.forgetReads(sheet); // rows are read through the layouts
     for (const [name, t] of this.schema.types) {
       if (t.def.singleton) continue;
       // Every field is known to formulas; one without a single column of its own reads as blank.
@@ -1066,6 +1144,16 @@ export class Project {
     this.shapes.clear();
     this.readLog = mark.log;
     return true;
+  }
+
+  /** How many rows takeReadChanges would have read again (Infinity: everything), without taking the changes. */
+  pendingReads(): number {
+    this.refreshReads();
+    const log = this.readLog;
+    if (log.all) return Infinity;
+    let n = log.rows.size;
+    for (const sheet of log.sheets) n += this.wb.sheets.get(sheet)?.rows.length ?? 0;
+    return n;
   }
 
   /** Whether takeReadChanges would say everything is to be read again, without taking the changes. */

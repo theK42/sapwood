@@ -92,11 +92,16 @@ describe("a server with a full validation under way", () => {
     await get("/api/branches/main/validate"); // the head's first read, and its validation
     await repo.background.idle();
     const t = repo.createTask("main", "ada");
+    // A type no row has: nothing to read again, so validated at once.
     repo.write(t.id, "ada", (s) => s.applySchema(`${SCHEMA}  Extra: { fields: { a: int } }\n`));
+    expect((await get(`/api/tasks/${t.id}/validate?limit=0`)).json).toMatchObject({ errors: 1 });
+    expect(repo.background.size).toBe(0);
+    // A field every item has: its 30,000 rows read again, a slice at a time.
+    repo.write(t.id, "ada", (s) => s.applySchema(`types:\n  Item: { fields: { value: int, next: "ref<Item>", grade: { type: int, required: true } } }\n  Extra: { fields: { a: int } }\n`));
     expect((await get(`/api/tasks/${t.id}/validate`)).status).toBe(202);
     expect(repo.background.size).toBe(1);
     await repo.background.idle();
-    expect((await get(`/api/tasks/${t.id}/validate?limit=0`)).json).toMatchObject({ errors: 1 });
+    expect((await get(`/api/tasks/${t.id}/validate?limit=0`)).json).toMatchObject({ errors: 30_001 });
   });
 
   it("has the outline and rows say how far it has got, then give the counts and issues", async () => {

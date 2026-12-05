@@ -13,7 +13,7 @@ import { stableJson } from "../formula/content.ts";
 import { exportJson } from "../export/json.ts";
 import { loadProject } from "../project/load.ts";
 import { Project, type Edit } from "../project/project.ts";
-import { validate } from "../project/validate.ts";
+import { keepValidation, putBackValidation, releaseValidation, validate } from "../project/validate.ts";
 import { canonDoc, cloneDoc, splitCellKey, type Doc } from "./doc.ts";
 import { applyOp, OpError, type Op } from "./ops.ts";
 import { conflictId, rebase, type Conflict, type Side } from "./rebase.ts";
@@ -261,6 +261,52 @@ describe("schema ops (properties)", () => {
     for (const e of [...edits].reverse()) {
       p.apply(e.inverse);
       expect(formulaValues(p)).toEqual(formulaValues(Project.fromDoc(cloneDoc(p.doc))));
+    }
+  });
+
+  // A schema edit has validation read again only the sheets it touches (DESIGN §12.4 step 5):
+  // sheets of one type each here, so most edits leave some alone, with references, IDs used
+  // twice, rows of types not yet in the schema, and misspelled ones, between them.
+  const sheeted = (() => {
+    const p = loadProject(SCHEMA, {
+      sheets: [
+        { name: "S", rows: ROWS },
+        { name: "P", rows: [["Projectile", "arrow", "2"], ["Projectile", "blaster", "1"], ["#Projectile", "gone", "0"], ["Projectile", "", "4"]] },
+        { name: "W", rows: [["Weapon", "w2", "", "x", "acid", "arrow"], ["Weapon", "w3", "s", "2", "", "gone"], ["Weapon", "w4", "", "1", "", "dart"]] },
+        { name: "A", rows: [["Alpha", "a1", "3"], ["Beta", "b1", "x"], ["Alpha", "bolt", ""]] },
+        { name: "U", rows: [["projectile", "p1"], ["Alpah", "q1"], ["Bet", "q2"]] }, // hints name the types
+        { name: "N", kind: "scratch", rows: [['=ENTITY("bolt").speed']] },
+      ],
+    }).project;
+    return cloneDoc(p.doc);
+  })();
+  const issues = (p: Project) => validate(p).issues;
+  const afresh = (p: Project) => issues(Project.fromDoc(cloneDoc(p.doc)));
+  prop("validation after schema edits is as worked out afresh", (g) => {
+    const p = task(sheeted, "");
+    validate(p);
+    const edits: Edit[] = [];
+    for (let i = int(g, 8); i >= 0; i--) {
+      // Half the time as a trial: validated, then taken back, what was held put back.
+      const trial = int(g, 1) === 0;
+      const mark = trial ? p.trialMark() : null;
+      const kept = trial ? keepValidation(p, true) : null;
+      const e = genEdit(g, p);
+      expect(issues(p)).toEqual(afresh(p));
+      if (!e) {
+        if (kept) releaseValidation(kept);
+        continue;
+      }
+      if (mark && kept) {
+        p.apply(e.inverse);
+        if (p.trialTakenBack(mark)) putBackValidation(p, kept);
+        else releaseValidation(kept);
+        expect(issues(p)).toEqual(afresh(p));
+      } else edits.push(e);
+    }
+    for (const e of [...edits].reverse()) {
+      p.apply(e.inverse);
+      expect(issues(p)).toEqual(afresh(p));
     }
   });
 

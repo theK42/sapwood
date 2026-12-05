@@ -31,7 +31,7 @@ import { canSplit, canSpread, fieldColumns, sheetLayout, type FieldColumns, type
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
-import { checkRuleSteps as checkRuleOn, drain, fullValidationDue, keepValidation, putBackValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
+import { checkRuleSteps as checkRuleOn, drain, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -269,7 +269,7 @@ export function issuesSearch(q: IssuesQuery): string {
   return s ? `?${s}` : "";
 }
 
-/** A full validation under way (DESIGN §12.4 step 4), instead of its result: how far it has got. */
+/** A long validation under way (DESIGN §12.4 step 4), instead of its result: how far it has got. */
 export interface ValidatingJson {
   validating: ValidationProgress;
 }
@@ -297,7 +297,7 @@ export interface QueryOptions {
 }
 
 const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere"]);
-/** How long each step of a full validation runs in previewSchemaSteps and checkRuleSteps. */
+/** How long each step of a long validation runs in previewSchemaSteps and checkRuleSteps. */
 const VALIDATION_STEP_MS = 20;
 
 /** Schema text, and its problems: what doesn't read, or, when it all reads, what doesn't hold together. */
@@ -447,38 +447,38 @@ export class Sapwood {
   }
 
   /**
-   * Validation without waiting on a full one (one that reads every row: the first, or after a
-   * schema change): as validate gives it if it's up to date or a little reading brings it up to
-   * date; else the full validation is run for about `ms` (enough for a small project to finish),
-   * and how far it has got is given, unless that finished it. A server runs the rest between
-   * requests (validateSlice).
+   * Validation without waiting on a long one (one that reads many rows: the first, or after a
+   * schema change touching a type with many): as validate gives it if it's up to date or a
+   * little reading brings it up to date; else the long validation is run for about `ms` (enough
+   * for a small project to finish), and how far it has got is given, unless that finished it. A
+   * server runs the rest between requests (validateSlice).
    */
   tryValidate(q: IssuesQuery = {}, ms = 50): ValidationJson | ValidatingJson {
-    if (fullValidationDue(this.project)) {
+    if (longValidationDue(this.project)) {
       const at = validationSlice(this.project, ms);
       if (at) return { validating: at };
     }
     return this.validate(q);
   }
 
-  /** Whether validating now would read every row (see tryValidate). */
+  /** Whether validating now would read many rows (see tryValidate). */
   validationDue(): boolean {
-    return fullValidationDue(this.project);
+    return longValidationDue(this.project);
   }
 
-  /** While a full validation is due, how far it has got; else null. For reads that would wait on it (previews: their issues). */
+  /** While a long validation is due, how far it has got; else null. For reads that would wait on it (previews: their issues). */
   waitingOnValidation(): { validating: ValidationProgress } | null {
-    return fullValidationDue(this.project) ? this.validating() : null;
+    return longValidationDue(this.project) ? this.validating() : null;
   }
 
-  /** Run a full validation that's due for about `ms`: how far it has got, or null once it's done (or none was due). */
+  /** Run a long validation that's due for about `ms`: how far it has got, or null once it's done (or none was due). */
   validateSlice(ms: number): ValidationProgress | null {
     return validationSlice(this.project, ms);
   }
 
   /**
    * What the web app reads (DESIGN §12.4 step 5): the project without its rows, with counts.
-   * Validation's counts only if it's up to date: while a full one is due, how far it has got.
+   * Validation's counts only if it's up to date: while a long one is due, how far it has got.
    */
   outline(): OutlineJson {
     return outlineJson(this.project);
@@ -494,7 +494,7 @@ export class Sapwood {
 
   /**
    * A page of the issues as the issues panel lists them (`issueRows`): in the pack tree's
-   * order, where each is as the grid counts, `sheet` by its ID. While a full validation is
+   * order, where each is as the grid counts, `sheet` by its ID. While a long validation is
    * due, how far it has got instead.
    */
   issueRows(q: IssueRowsQuery = {}): IssueRowsJson | { validating: ValidationProgress } {
@@ -504,10 +504,10 @@ export class Sapwood {
 
   /**
    * Where an ID is defined and used, as the references panel lists them (`refItems`). While a
-   * full validation is due, how far it has got instead: the rows to read come from it.
+   * long validation is due, how far it has got instead: the rows to read come from it.
    */
   refs(id: string): RefItemJson[] | { validating: ValidationProgress } {
-    if (fullValidationDue(this.project)) return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
+    if (longValidationDue(this.project)) return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
     return refItems(this.project, id);
   }
 
@@ -518,7 +518,7 @@ export class Sapwood {
   }
 
   /**
-   * Types, sheets and entities by name, best first (`searchNames`). While a full validation is
+   * Types, sheets and entities by name, best first (`searchNames`). While a long validation is
    * due, how far it has got instead: the entities come from it.
    */
   search(query: string, limits: Partial<SearchLimits> = {}): SearchJson | { validating: ValidationProgress } {
@@ -550,7 +550,7 @@ export class Sapwood {
   }
 
   /**
-   * The form of the entity with an ID (`formById`). While a full validation is due, how far it
+   * The form of the entity with an ID (`formById`). While a long validation is due, how far it
    * has got instead: where the ID is comes from it.
    */
   form(id: string): FormJson | { validating: ValidationProgress } {
@@ -560,7 +560,7 @@ export class Sapwood {
     return f;
   }
 
-  /** The IDs a ref may point at holding `prefix`, best first (`idSuggestions`); while a full validation is due, how far it has got. */
+  /** The IDs a ref may point at holding `prefix`, best first (`idSuggestions`); while a long validation is due, how far it has got. */
   idSuggestions(target: IdTarget, prefix: string, limit?: number): IdSuggestionsJson | { validating: ValidationProgress } {
     return idSuggestions(this.project, target, prefix, limit) ?? { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
   }
@@ -575,19 +575,19 @@ export class Sapwood {
     return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
   }
 
-  /** A page of a type's entities as the entity page lists them (`entityList`); while a full validation is due, how far it has got. */
+  /** A page of a type's entities as the entity page lists them (`entityList`); while a long validation is due, how far it has got. */
   entityList(type: string, q: EntityListQuery = {}): EntityListJson | { validating: ValidationProgress } {
     this.entityType(type);
     return entityList(this.project, type, q) ?? this.validating();
   }
 
-  /** A type view's columns and sheets (`typeView`); while a full validation is due, how far it has got. */
+  /** A type view's columns and sheets (`typeView`); while a long validation is due, how far it has got. */
   typeView(type: string): TypeViewJson | { validating: ValidationProgress } {
     this.entityType(type);
     return typeView(this.project, type) ?? this.validating();
   }
 
-  /** Rows `from` to `from + count` (at most ROWS_PAGE) of a type view (`typeRows`); while a full validation is due, how far it has got. */
+  /** Rows `from` to `from + count` (at most ROWS_PAGE) of a type view (`typeRows`); while a long validation is due, how far it has got. */
   typeRows(type: string, from: number, count: number): TypeRowsJson | { validating: ValidationProgress } {
     this.entityType(type);
     return typeRows(this.project, type, from, Math.min(ROWS_PAGE, count)) ?? this.validating();
@@ -1056,7 +1056,7 @@ export class Sapwood {
     }
   }
 
-  /** A full validation that's due, a slice at a time (validationSlice). */
+  /** A long validation that's due, a slice at a time (validationSlice). */
   private *validationSteps(): Generator<void, void, void> {
     while (validationSlice(this.project, VALIDATION_STEP_MS) !== null) yield;
   }
@@ -1083,7 +1083,8 @@ export class Sapwood {
     const done = this.done.length;
     const undone = this.undone;
     const mark = this.project.trialMark();
-    const kept = keepValidation(this.project);
+    // Validation by what the schema change touched works on a copy of what's held, put back after.
+    const kept = keepValidation(this.project, true);
     const c = apply();
     try {
       const report = yield* then(c);
@@ -1092,6 +1093,7 @@ export class Sapwood {
     } finally {
       this.project.apply(c.inverse);
       if (this.project.trialTakenBack(mark)) putBackValidation(this.project, kept);
+      else releaseValidation(kept);
       this.done.length = done;
       this.undone = undone;
     }

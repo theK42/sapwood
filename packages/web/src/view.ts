@@ -18,7 +18,7 @@ export interface Outline {
   rows(sheet: SheetId): number;
   /** Entities of each type (commented-out ones too). */
   readonly types: Readonly<Record<string, number>>;
-  /** Validation's counts; null while a full validation is under way. */
+  /** Validation's counts; null while a long validation is under way. */
   readonly counts: OutlineCounts | null;
   readonly validating: ValidationProgress | null;
 }
@@ -33,7 +33,7 @@ export interface SheetRows {
   loaded(): Iterable<[number, RowJson]>;
 }
 
-/** While a full validation is under way: how far it has got. */
+/** While a long validation is under way: how far it has got. */
 export type Validating = { validating: ValidationProgress };
 
 /**

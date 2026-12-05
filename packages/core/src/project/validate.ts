@@ -86,7 +86,6 @@ function recOf(project: Project, e: Entity): Rec {
  * their entities, and the entities sharing or referring to their IDs.
  */
 interface Held {
-  schema: ResolvedSchema;
   /** Each row's entity. */
   recs: Map<SheetId, Map<RowId, Rec>>;
   /** Rows with issues found reading them. */
@@ -126,27 +125,21 @@ function addTo<K>(m: Map<K, Set<RowId>>, k: K, row: RowId): void {
   s.add(row);
 }
 
-/** What validation keeps, brought up to date with what's been read again since: a full validation under way is finished first. */
+/** What validation keeps, brought up to date with what's been read again since: a validation under way is finished first. */
 function current(project: Project): Held {
   const job = jobs.get(project);
   if (job) {
-    if (stale(project, job)) jobs.delete(project); // done afresh below
+    if (stale(project, job)) dropJob(project, job); // done afresh below
     else advance(project, job, Infinity);
   }
-  const changes = project.takeReadChanges();
-  let h = held.get(project);
-  if (!h || changes.all || h.schema !== project.schema) {
-    const j = startJob(project);
-    advance(project, j, Infinity);
-    h = j.h;
-  } else update(project, h, changes);
-  return h;
+  advance(project, startJob(project), Infinity);
+  return held.get(project)!;
 }
 
-// ------------------------------------------------------------ a full validation, a slice at a time
+// ------------------------------------------------------------ a long validation, a slice at a time
 
 /**
- * How far a full validation has got (DESIGN §12.4 step 4): rows read, then entities indexed and
+ * How far a long validation has got (DESIGN §12.4 step 4): rows read, then entities indexed and
  * checked. `total` is an estimate until the rows are read.
  */
 export interface ValidationProgress {
@@ -155,34 +148,63 @@ export interface ValidationProgress {
 }
 
 /**
- * A full validation under way: it reads every row, then indexes and checks what it read, a
- * slice at a time (validationSlice), so a server can go on answering between slices. Edits
+ * A validation under way: a full one reads every row, then indexes and checks what it read; one
+ * by what changed (update) reads again what changed, and checks again where that reaches. Either
+ * runs a slice at a time (validationSlice), so a server can go on answering between slices. Edits
  * may come between: a row read and then changed is in the project's read changes, read again
- * once the validation is done, as after any edit. A change that has everything read again (or
- * a new schema) starts it over.
+ * once the validation is done, as after any edit. A change that has everything read again, or
+ * a new schema, starts it over: a validation by what changed has taken the changes it was
+ * reading, so a full one follows.
  */
 interface Job {
-  h: Held;
+  /** The schema it began under. */
+  schema: ResolvedSchema;
+  /** Whether it's a validation by what changed. */
+  partial: boolean;
   progress: ValidationProgress;
-  steps: Generator<void, void, void>;
+  /** Steps that end with what validation keeps from then on. */
+  steps: Generator<void, Held, void>;
 }
 const jobs = new WeakMap<Project, Job>();
 /** Rows read, and entities indexed or checked, between looks at the clock. */
 const READ_SLICE = 2000;
 const CHECK_SLICE = 5000;
+/**
+ * Rows to read again past which validation is brought up to date a slice at a time, as a full
+ * one is, rather than at once (DESIGN §12.4 step 5): a schema change has every row of the types
+ * it touches read again, which may be most of the rows of a large project.
+ */
+export const validationTuning = { slicedFrom: 20_000 }; // tests lower it
 
+/** A validation of what's changed since the last: in full if nothing is kept or everything is to be read again. */
 function startJob(project: Project): Job {
-  const h = emptyHeld(project);
-  const sheets = [...project.wb.sheets.values()].filter((s) => s.kind === "data").map((s) => s.id);
-  let rows = 0;
-  for (const id of sheets) rows += project.wb.sheet(id).rows.length;
-  const progress = { done: 0, total: rows * 3 };
-  const job: Job = { h, progress, steps: fullSteps(project, h, sheets, progress) };
+  const was = held.get(project);
+  const changes = project.takeReadChanges();
+  let job: Job;
+  if (!was || changes.all) {
+    const h = emptyHeld();
+    const sheets = [...project.wb.sheets.values()].filter((s) => s.kind === "data").map((s) => s.id);
+    let rows = 0;
+    for (const id of sheets) rows += project.wb.sheet(id).rows.length;
+    const progress = { done: 0, total: rows * 3 };
+    job = { schema: project.schema, partial: false, progress, steps: fullSteps(project, h, sheets, progress) };
+  } else {
+    let rows = changes.rows.size;
+    for (const sheet of changes.sheets) rows += project.wb.sheets.get(sheet)?.rows.length ?? 0;
+    const progress = { done: 0, total: rows * 3 };
+    job = { schema: project.schema, partial: true, progress, steps: updateSteps(project, was, changes, progress) };
+  }
   jobs.set(project, job);
   return job;
 }
 
-function* fullSteps(project: Project, h: Held, sheets: readonly SheetId[], progress: ValidationProgress): Generator<void, void, void> {
+/** Stop a job the project has outrun (stale). One by what changed took those changes with it: what's kept is no longer to be trusted. */
+function dropJob(project: Project, job: Job): void {
+  jobs.delete(project);
+  if (job.partial) held.delete(project);
+}
+
+function* fullSteps(project: Project, h: Held, sheets: readonly SheetId[], progress: ValidationProgress): Generator<void, Held, void> {
   const added: Rec[] = [];
   for (const sheet of sheets) {
     h.epochs.set(sheet, ++clock);
@@ -210,17 +232,22 @@ function* fullSteps(project: Project, h: Held, sheets: readonly SheetId[], progr
     progress.done += part.length;
     yield;
   }
+  return h;
 }
 
-/** A job that the project has outrun: everything is to be read again, or the schema changed. */
-const stale = (project: Project, job: Job): boolean => job.h.schema !== project.schema || project.readsAllPending();
+/**
+ * A job that the project has outrun: everything is to be read again, or the schema changed
+ * (a schema's trial must find the job as it was once the trial is taken back).
+ */
+const stale = (project: Project, job: Job): boolean => job.schema !== project.schema || project.readsAllPending();
 
 /** Run a job until it's done (true: what it found is now what validation keeps) or the clock passes `until`. */
 function advance(project: Project, job: Job, until: number): boolean {
   for (;;) {
-    if (job.steps.next().done) {
+    const r = job.steps.next();
+    if (r.done) {
       jobs.delete(project);
-      held.set(project, job.h);
+      held.set(project, r.value);
       return true;
     }
     if (performance.now() >= until) return false;
@@ -233,50 +260,68 @@ export interface KeptValidation {
   readonly job: Job | undefined;
 }
 
-export function keepValidation(project: Project): KeptValidation {
-  return { held: held.get(project), job: jobs.get(project) };
+/**
+ * What's held is kept as it is while these are (keepValidation's `frozen`): validation by what
+ * changed works on a copy of it instead, which a trial taken back throws away.
+ */
+const frozen = new WeakSet<Held>();
+
+/**
+ * Keep what validation holds, to put back after a trial (putBackValidation). `frozen`, for a
+ * schema's trial, during which validation by what changed would otherwise change it in place:
+ * release it after (releaseValidation) if it isn't put back.
+ */
+export function keepValidation(project: Project, freeze = false): KeptValidation {
+  const k = { held: held.get(project), job: jobs.get(project) };
+  if (freeze && k.held) frozen.add(k.held);
+  return k;
 }
 
 /** Put back what validation held before such a trial: the project's content, and its schema object, are as they were. */
 export function putBackValidation(project: Project, k: KeptValidation): void {
+  releaseValidation(k);
   if (k.held) held.set(project, k.held);
   else held.delete(project);
   if (k.job) jobs.set(project, k.job);
   else jobs.delete(project);
 }
 
-/**
- * Whether validating the project now would read all of it (it hasn't been validated, its
- * schema changed, or a change had everything read again): a full validation, which
- * validationSlice runs a slice at a time.
- */
-export function fullValidationDue(project: Project): boolean {
-  if (jobs.has(project)) return true;
-  const h = held.get(project);
-  return !h || h.schema !== project.schema || project.readsAllPending();
+/** What was kept may be changed in place again. */
+export function releaseValidation(k: KeptValidation): void {
+  if (k.held) frozen.delete(k.held);
 }
 
 /**
- * Run the project's full validation, if one is due (fullValidationDue), for about `ms`
- * (starting it if need be): how far it has got, or null once validation is up to date (and
- * validate is quick again).
+ * Whether a long validation is due: bringing validation up to date would read many rows (it
+ * hasn't been validated, a change had everything read again, or more than
+ * validationTuning.slicedFrom rows are to be read again, as after a schema change touching a
+ * type with many), so validationSlice should do it a slice at a time; or one is under way.
+ */
+export function longValidationDue(project: Project): boolean {
+  if (jobs.has(project) || !held.has(project)) return true;
+  return project.pendingReads() > validationTuning.slicedFrom;
+}
+
+/**
+ * Bring validation up to date, if that's to be done a slice at a time (longValidationDue),
+ * for about `ms` (starting it if need be): how far it has got, or null once validation is up
+ * to date (and validate is quick again).
  */
 export function validationSlice(project: Project, ms: number): ValidationProgress | null {
   const until = performance.now() + ms;
   let job = jobs.get(project);
   if (job && stale(project, job)) {
-    jobs.delete(project);
+    dropJob(project, job);
     job = undefined;
   }
   if (!job) {
-    if (!fullValidationDue(project)) return null;
-    project.takeReadChanges(); // everything is read
+    if (!longValidationDue(project)) return null;
     job = startJob(project);
   }
   return advance(project, job, until) ? null : { ...job.progress };
 }
 
-/** How far the project's full validation under way has got, or null if there's none. */
+/** How far the project's validation under way has got, or null if there's none. */
 export function validationProgress(project: Project): ValidationProgress | null {
   const job = jobs.get(project);
   return job ? { ...job.progress } : null;
@@ -352,9 +397,9 @@ function positions(project: Project): (at: Location | undefined) => number {
   };
 }
 
-function emptyHeld(project: Project): Held {
+function emptyHeld(): Held {
   return {
-    schema: project.schema, recs: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
+    recs: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
     own: new Set(), idIssues: new Map(), refIssues: new Map(), singletons: new Map(), epochs: new Map(),
   };
 }
@@ -398,20 +443,71 @@ function readSingletons(project: Project, h: Held, sheet: SheetId): void {
   else h.singletons.delete(sheet);
 }
 
-/** Bring `h` up to date with the rows read again since. */
-function update(project: Project, h: Held, changes: ReadChanges): void {
+/**
+ * Copy what's held, for validation by what changed to work on (a schema's trial: see frozen).
+ * What it changes in place is copied: the indexes, and the rows' maps of the sheets whose rows
+ * (rather than all of them) it reads again; a sheet read again in full gets new maps anyway.
+ */
+function copyHeld(h: Held, changes: ReadChanges): Held {
+  const rowSheets = new Set(changes.rows.values());
+  const bySheet = <V>(m: Map<SheetId, V>, copy: (v: V) => V): Map<SheetId, V> => {
+    const out = new Map(m);
+    for (const s of rowSheets) {
+      const v = m.get(s);
+      if (v !== undefined) out.set(s, copy(v));
+    }
+    return out;
+  };
+  const byId = new Map<string, Rec | Rec[]>();
+  for (const [k, v] of h.byId) byId.set(k, Array.isArray(v) ? [...v] : v);
+  const refsTo = new Map<string, Rec | Set<Rec>>();
+  for (const [k, v] of h.refsTo) refsTo.set(k, v instanceof Set ? new Set(v) : v);
+  return {
+    recs: bySheet(h.recs, (m) => new Map(m)), rowIssues: bySheet(h.rowIssues, (m) => new Map(m)), singletonRows: bySheet(h.singletonRows, (s) => new Set(s)),
+    byId, refsTo, own: new Set(h.own), idIssues: new Map(h.idIssues), refIssues: new Map(h.refIssues), singletons: new Map(h.singletons), epochs: new Map(h.epochs),
+  };
+}
+
+/**
+ * Bring what's held up to date with the rows read again since, a slice at a time: in place, or
+ * on a copy while it's frozen. Ends with it.
+ */
+function* updateSteps(project: Project, was: Held, changes: ReadChanges, progress: ValidationProgress): Generator<void, Held, void> {
+  if (!changes.sheets.size && !changes.rows.size) return was;
+  const h = frozen.has(was) ? copyHeld(was, changes) : was;
   const removed: Rec[] = [];
   const added: Rec[] = [];
+  // An entity read again as what others see of it (its ID, type, pack and whether it's active)
+  // leaves their checks as they were: a schema change reads every row of a type again, and
+  // most of a large project may refer to it.
+  const same = new Set<Rec>();
+  const compare = (o: Rec | undefined, e: Rec): void => {
+    if (o && o.id === e.id && o.type === e.type && o.active === e.active && o.pack === e.pack) same.add(o).add(e);
+  };
   const singletonSheets = new Set<SheetId>();
   for (const sheet of changes.sheets) {
-    for (const e of h.recs.get(sheet)?.values() ?? []) removed.push(e);
+    const old = h.recs.get(sheet);
+    for (const e of old?.values() ?? []) removed.push(e);
     h.recs.delete(sheet);
     h.rowIssues.delete(sheet);
     h.singletonRows.delete(sheet);
     h.singletons.delete(sheet);
     h.epochs.delete(sheet);
-    if (project.wb.sheets.get(sheet)?.kind === "data" && readSheet(project, h, sheet, added)) singletonSheets.add(sheet);
+    if (project.wb.sheets.get(sheet)?.kind !== "data") continue;
+    h.epochs.set(sheet, ++clock);
+    // Its rows as they are now: one gone by its turn reads as nothing, and one come since is in the read changes.
+    const ids = project.wb.sheet(sheet).rows.liveIds();
+    for (let i = 0; i < ids.length; i += READ_SLICE) {
+      const end = Math.min(ids.length, i + READ_SLICE);
+      const from = added.length;
+      for (let j = i; j < end; j++) readRow(project, h, sheet, ids[j]!, added);
+      if (old) for (let j = from; j < added.length; j++) compare(old.get(added[j]!.at.row), added[j]!);
+      progress.done += end - i;
+      if (end < ids.length) yield;
+    }
+    if (h.singletonRows.get(sheet)?.size) singletonSheets.add(sheet);
   }
+  let n = 0;
   for (const [row, sheet] of changes.rows) {
     if (changes.sheets.has(sheet)) continue;
     const old = h.recs.get(sheet)?.get(row);
@@ -419,12 +515,19 @@ function update(project: Project, h: Held, changes: ReadChanges): void {
     const v = project.rowView(sheet, row);
     const rec = v?.entity ? recOf(project, v.entity) : null;
     if (old) removed.push(old);
-    if (rec) added.push(rec);
+    if (rec) {
+      added.push(rec);
+      compare(old, rec);
+    }
     hold(h, sheet, row, rec, v?.issues ?? NONE, v?.singleton ?? false);
     if (wasSingleton || v?.singleton || h.singletons.has(sheet)) singletonSheets.add(sheet);
+    progress.done++;
+    if (++n % READ_SLICE === 0) yield;
   }
   for (const sheet of singletonSheets) readSingletons(project, h, sheet);
+  progress.total = progress.done + removed.length + 2 * added.length;
   const dirty = new Set<string>();
+  n = 0;
   for (const e of removed) {
     if (e.id !== null) {
       const lower = e.id.toLowerCase();
@@ -435,7 +538,7 @@ function update(project: Project, h: Held, changes: ReadChanges): void {
         if (i >= 0) x.splice(i, 1);
         if (x.length === 1) h.byId.set(lower, x[0]!);
       }
-      dirty.add(lower);
+      if (!same.has(e)) dirty.add(lower);
     }
     for (const u of e.refs) {
       const x = h.refsTo.get(u.lower);
@@ -448,36 +551,58 @@ function update(project: Project, h: Held, changes: ReadChanges): void {
     h.own.delete(e);
     h.idIssues.delete(e);
     h.refIssues.delete(e);
+    progress.done++;
+    if (++n % CHECK_SLICE === 0) yield;
   }
-  recheck(project, h, added, dirty);
-}
-
-/**
- * Index `added`, then check IDs and references again: theirs, and those of any entity whose
- * ID, or reference's ID, is in `dirty` or theirs. With `dirty` null, `added` is everything.
- */
-function recheck(project: Project, h: Held, added: readonly Rec[], dirty: Set<string> | null): void {
-  index(project, h, added, dirty);
-  let ids: Iterable<Rec> = added;
-  let refs: Iterable<Rec> = added;
-  if (dirty) {
-    const i = new Set(added);
-    const r = new Set(added);
-    for (const lower of dirty) {
-      for (const e of idList(h, lower)) i.add(e);
-      const x = h.refsTo.get(lower);
-      if (x instanceof Set) for (const e of x) r.add(e);
-      else if (x) r.add(x);
+  // Indexed, then their IDs and references checked, and those of the entities sharing or
+  // referring to the IDs that changed (checking one twice gives the same), a slice at a time.
+  for (let i = 0; i < added.length; i += CHECK_SLICE) {
+    index(project, h, added.slice(i, i + CHECK_SLICE), dirty, same);
+    progress.done += Math.min(CHECK_SLICE, added.length - i);
+    if (i + CHECK_SLICE < added.length) yield;
+  }
+  const reach = new Map<string, boolean>();
+  for (let i = 0; i < added.length; i += CHECK_SLICE) {
+    const part = added.slice(i, i + CHECK_SLICE);
+    checkIds(project, h, part);
+    checkRefs(project, h, part, reach);
+    progress.done += part.length;
+    if (i + CHECK_SLICE < added.length) yield;
+  }
+  let ids: Rec[] = [];
+  let refs: Rec[] = [];
+  const check = (): void => {
+    checkIds(project, h, ids);
+    checkRefs(project, h, refs, reach);
+    progress.done += ids.length + refs.length;
+    ids = [];
+    refs = [];
+  };
+  for (const lower of dirty) {
+    for (const e of idList(h, lower)) ids.push(e);
+    const x = h.refsTo.get(lower);
+    if (x instanceof Set) for (const e of x) refs.push(e);
+    else if (x) refs.push(x);
+    if (ids.length + refs.length >= CHECK_SLICE) {
+      progress.total += ids.length + refs.length;
+      check();
+      yield;
     }
-    ids = i;
-    refs = r;
   }
-  checkIds(project, h, ids);
-  checkRefs(project, h, refs, new Map());
+  progress.total += ids.length + refs.length;
+  check();
+  return h;
 }
 
-/** Index records newly read: by ID, by the IDs they refer to, and with their own issues. Their IDs onto `dirty`. */
-function index(project: Project, h: Held, added: readonly Rec[], dirty: Set<string> | null): void {
+/** Index every entity, all of them in `added`, then check their IDs and references. */
+function checkAll(project: Project, h: Held, added: readonly Rec[]): void {
+  index(project, h, added, null);
+  checkIds(project, h, added);
+  checkRefs(project, h, added, new Map());
+}
+
+/** Index records newly read: by ID, by the IDs they refer to, and with their own issues. Their IDs onto `dirty`, but for those `quiet`. */
+function index(project: Project, h: Held, added: readonly Rec[], dirty: Set<string> | null, quiet?: ReadonlySet<Rec>): void {
   let pos: ((at: Location) => number) | undefined;
   for (const e of added) {
     if (e.id !== null) {
@@ -494,7 +619,7 @@ function index(project: Project, h: Held, added: readonly Rec[], dirty: Set<stri
         while (i > 0 && pos(list[i - 1]!.at) > p) i--;
         list.splice(i, 0, e);
       }
-      dirty?.add(lower);
+      if (!quiet?.has(e)) dirty?.add(lower);
     }
     if (!e.active) continue;
     if (e.own.length) h.own.add(e);
@@ -609,11 +734,11 @@ export const CHECKS_VERSION = 1;
  * The rows that may hold an ID's definitions and references, from what validation holds
  * (DESIGN §12.4 step 5: found without reading every row): the entities with the ID, the active
  * entities referring to it, every commented-out entity (validation doesn't follow their
- * references; they're few), and the sheets with singleton rows. Null while a full validation is
+ * references; they're few), and the sheets with singleton rows. Null while a long validation is
  * due.
  */
 export function idCandidates(project: Project, id: string): { defining: Location[]; referring: Location[]; singletonSheets: SheetId[] } | null {
-  if (fullValidationDue(project)) return null;
+  if (longValidationDue(project)) return null;
   const h = current(project);
   const lower = id.toLowerCase();
   const defining = idList(h, lower).map((r) => r.at);
@@ -630,7 +755,7 @@ export function idCandidates(project: Project, id: string): { defining: Location
  * validation is due.
  */
 export function heldEntities(project: Project): Iterable<{ at: Location; type: string; id: string | null; active: boolean; pack: PackId }> | null {
-  if (fullValidationDue(project)) return null;
+  if (longValidationDue(project)) return null;
   const h = current(project);
   return (function* () {
     for (const recs of h.recs.values()) yield* recs.values();
@@ -650,10 +775,10 @@ export interface HeldRow {
  * A sheet's entities of each type, commented-out ones too, rows down, as validation holds
  * them (DESIGN §12.4 step 5: the type view and the entity page without reading every row).
  * Kept until what validation holds of the sheet, or its rows' order, changes. Null while a
- * full validation is due.
+ * long validation is due.
  */
 export function heldTypeRows(project: Project, sheet: SheetId, type: string): readonly HeldRow[] | null {
-  if (fullValidationDue(project)) return null;
+  if (longValidationDue(project)) return null;
   const h = current(project);
   const recs = h.recs.get(sheet);
   if (!recs) return NONE;
@@ -682,11 +807,11 @@ const typeRows = new WeakMap<Held, Map<SheetId, { epoch: number; order: readonly
 
 /**
  * Entities of each type, commented-out ones too, as validation holds them (DESIGN §12.4 step
- * 5: the outline after every edit, so not by reading every row); null while a full validation
+ * 5: the outline after every edit, so not by reading every row); null while a long validation
  * is due. A sheet's count is kept until what validation holds of it changes.
  */
 export function entityCounts(project: Project): Record<string, number> | null {
-  if (fullValidationDue(project)) return null;
+  if (longValidationDue(project)) return null;
   const h = current(project);
   let bySheet = typeCounts.get(h);
   if (!bySheet) typeCounts.set(h, (bySheet = new Map()));
@@ -742,7 +867,7 @@ export function savedChecks(project: Project, sheet: SheetId): SavedChecks {
  */
 export function restoreChecks(project: Project, saved: (sheet: SheetId) => SavedChecks | undefined): void {
   project.takeReadChanges(); // everything, as just built: what's saved stands for it
-  const h = emptyHeld(project);
+  const h = emptyHeld();
   const added: Rec[] = [];
   const targets = new Map<string, string[] | "any">(); // one array for each set of targets
   for (const s of project.wb.sheets.values()) {
@@ -776,7 +901,7 @@ export function restoreChecks(project: Project, saved: (sheet: SheetId) => Saved
     }
     if (h.singletonRows.get(sheet)?.size) readSingletons(project, h, sheet);
   }
-  recheck(project, h, added, null);
+  checkAll(project, h, added);
   held.set(project, h);
   jobs.delete(project); // what's restored stands for it
 }
@@ -1053,7 +1178,7 @@ export function checkRule(project: Project, r: RuleDef): { issues: Issue[]; chec
 export function* checkRuleSteps(project: Project, r: RuleDef): Generator<void, { issues: Issue[]; checked: number; entities: (RuleTarget | null)[] }, void> {
   // As validation holds them, if it's up to date (rather than every entity's fields read).
   let active: readonly RuleTarget[], unique: (e: RuleTarget) => boolean;
-  if (!fullValidationDue(project)) {
+  if (!longValidationDue(project)) {
     const h = current(project);
     active = heldActive(project, h);
     unique = uniqueIn(h);

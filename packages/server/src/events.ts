@@ -1,7 +1,7 @@
 // Events for the WebSocket (DESIGN §9.4): what changed, pushed as it's committed, to the
 // clients allowed to read the branch it's on. Validation counts follow a head that moved
 // or a task that changed, worked out once per burst of changes, and only while someone
-// is listening. A full validation runs in the background (background.ts): its progress is
+// is listening. A long validation runs in the background (background.ts): its progress is
 // sent now and then, and the counts once it's done.
 
 import type { Sapwood, ValidationProgress } from "@thek42/sapwood-core";
@@ -96,7 +96,7 @@ export class Events {
   }
 
   /**
-   * Say when the full validation a read found due at a task is done (with its counts), as
+   * Say when the long validation a read found due at a task is done (with its counts), as
    * after a change: a client shown "Validating…" waits for that.
    */
   watchValidation(task: number): void {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadProject } from "./load.ts";
 import { findReferences, refsIn } from "./refs.ts";
-import { fullValidationDue, validate } from "./validate.ts";
+import { longValidationDue, validate } from "./validate.ts";
 
 const SCHEMA = `
 structs:
@@ -64,7 +64,7 @@ describe("find references, from what validation holds", () => {
       ],
     });
     const plain = (u: ReturnType<typeof findReferences>) => ({ definitions: u.definitions.map((e) => [e.id, e.at]), references: u.references });
-    expect(fullValidationDue(p)).toBe(true);
+    expect(longValidationDue(p)).toBe(true);
     const scanned = ["blaster", "laser", "old", "nothing"].map((id) => plain(findReferences(p, id)));
     validate(p);
     expect(["blaster", "laser", "old", "nothing"].map((id) => plain(findReferences(p, id)))).toEqual(scanned);

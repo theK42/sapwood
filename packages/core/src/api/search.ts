@@ -82,7 +82,7 @@ export function score(name: string, query: string): number | null {
 const order = <T>(xs: { x: T; s: number; name: string }[]) =>
   xs.sort((a, b) => a.s - b.s || a.name.length - b.name.length || a.name.localeCompare(b.name)).map((y) => y.x);
 
-/** Types, sheets and entities by name. Null while a full validation is due: the entities come from it. */
+/** Types, sheets and entities by name. Null while a long validation is due: the entities come from it. */
 export function searchNames(project: Project, query: string, limits: SearchLimits = SEARCH_LIMITS): SearchJson | null {
   if (!query.trim()) return { hits: [], moreEntities: 0 };
   const entities = heldEntities(project);

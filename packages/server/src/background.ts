@@ -1,5 +1,6 @@
-// Full validations in the background (DESIGN §12.4 step 4). A full validation reads every row:
-// at 2M rows, about 15 s. Everything on the server runs on one thread, so rather than block it,
+// Long validations in the background (DESIGN §12.4 step 4). A full validation reads every row:
+// at 2M rows, about 15 s; one after a schema change reads every row of the types it touches.
+// Everything on the server runs on one thread, so rather than block it,
 // each project due one is validated a slice at a time (Sapwood.validateSlice), with requests
 // answered in between. Edits between slices are fine: validation reads again what they changed.
 // A land, a merge or an export still waits for validation, finishing it there.
@@ -39,7 +40,7 @@ export class Background {
     this.progressEvery = opts.progressEvery ?? 1000;
   }
 
-  /** Validate a project in the background, if a full validation is due; `w` hears how it goes (done at once if none is due). */
+  /** Validate a project in the background, if a long validation is due; `w` hears how it goes (done at once if none is due). */
   want(s: Sapwood, w: Waiter = {}): void {
     if (!s.validationDue()) {
       w.done?.();

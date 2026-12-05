@@ -88,7 +88,7 @@ export interface TaskStatus {
   behind: number;
   /** What blocks landing until resolved. */
   conflicts: ConflictJson[];
-  /** The counts; or, while a full validation runs in the background, how far it has got. */
+  /** The counts; or, while a long validation runs in the background, how far it has got. */
   validation: { errors: number; warnings: number } | ValidatingJson;
 }
 
@@ -191,7 +191,7 @@ export interface RepoOptions {
   snapshotEvery?: number;
   /** A task with more ops than this gets a project of its own (default OVERLAY_OPS; for tests). */
   overlayOps?: number;
-  /** Full validations in the background (default: a new one of its own). */
+  /** Long validations in the background (default: a new one of its own). */
   background?: Background;
 }
 
@@ -292,7 +292,7 @@ export class Repo {
     this.background = opts.background ?? new Background();
   }
 
-  /** Full validations, run a slice at a time between requests (background.ts). */
+  /** Long validations, run a slice at a time between requests (background.ts). */
   readonly background: Background;
 
   get initialized(): boolean {

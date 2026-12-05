@@ -50,7 +50,7 @@ export interface FormJson {
   fields: FormFieldJson[];
   /** Issues on the row that no field's cell has: the ID, a missing required field. */
   rowIssues: Issue[];
-  /** While a full validation is under way, no issues: how far it has got. */
+  /** While a long validation is under way, no issues: how far it has got. */
   validating?: { done: number; total: number };
 }
 
@@ -153,7 +153,7 @@ export const MAX_ID_SUGGESTIONS = 500;
 /**
  * The IDs a ref may point at that hold `prefix` (any case; blank for all): active entities of
  * an accepted type or trait, in a pack it can reach; an ID defined twice is offered once. Null
- * while a full validation is due (the IDs come from it).
+ * while a long validation is due (the IDs come from it).
  */
 export function idSuggestions(project: Project, t: IdTarget, prefix: string, limit = ID_SUGGESTIONS): IdSuggestionsJson | null {
   const entities = heldEntities(project);

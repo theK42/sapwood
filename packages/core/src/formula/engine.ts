@@ -620,12 +620,17 @@ export class Engine {
     this.restoring = true;
   }
 
-  private noteChanged(k: Key, sheet: SheetId, row: RowId): void {
+  /** A cell written or recalculated; `row`, its row's reader hears of it too (a recalculation tells it only once the value differs: noteRow). */
+  private noteChanged(k: Key, sheet: SheetId, row: RowId, rowToo = true): void {
     this.bump(sheet);
     if (this.changed !== "all") {
       this.changed.add(k);
       if (this.changed.size > CHANGE_LIMIT) this.changed = "all";
     }
+    if (rowToo) this.noteRow(sheet, row);
+  }
+
+  private noteRow(sheet: SheetId, row: RowId): void {
     if (this.changedRows !== "all") {
       this.changedRows.set(row, sheet);
       if (this.changedRows.size > CHANGE_LIMIT) this.changedRows = "all";
@@ -1391,6 +1396,7 @@ export class Engine {
         const mc = this.cells.get(m)!;
         if (mc.waiting) {
           mc.value = new FError("#CYCLE!", "Circular reference");
+          this.noteRow(mc.sheet, mc.row);
           mc.state = "fresh";
           mc.waiting = false;
           mc.usesIndex = false;
@@ -1418,7 +1424,10 @@ export class Engine {
       this.randoms = 0;
       c.state = "computing";
       evaluations++;
-      this.noteChanged(k, c.sheet, c.row);
+      // Its row is read again only if its value changes: a schema change recalculates what reads
+      // a type, mostly to the same values, and a large project may have most of its rows doing so.
+      this.noteChanged(k, c.sheet, c.row, false);
+      const was = c.value;
       const missing: Key[] = (this.missing = []);
       const waitingOn: Key[] = (this.waitingOn = []);
       try {
@@ -1447,6 +1456,7 @@ export class Engine {
           }
           c.usesIndex = collect.usesIndex;
           this.rangeCache.get(c.sheet)?.clear(); // a value on this sheet changed
+          if (!sameValue(was, c.value)) this.noteRow(c.sheet, c.row);
           c.state = "fresh";
           c.waiting = false;
           this.commitDeps(c, collect);
@@ -2693,3 +2703,7 @@ export class Engine {
   }
 }
 
+/** Whether a formula's value is as it was (an error of the same code and detail too). */
+function sameValue(a: unknown, b: unknown): boolean {
+  return a === b || (a instanceof FError && b instanceof FError && a.code === b.code && a.detail === b.detail);
+}

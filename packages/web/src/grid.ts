@@ -45,7 +45,7 @@ const EMPTY: CellView = { text: "", input: "", formula: false, number: false, er
 /** Where a grid reads its rows from, when not from the whole project (DESIGN §12.4 step 5). */
 export interface GridFrom {
   rows: SheetRows;
-  /** The sheet's [errors, warnings]; null while a full validation is under way. */
+  /** The sheet's [errors, warnings]; null while a long validation is under way. */
   counts: readonly [number, number] | null;
   /** The whole project, when it's held here: edits, and what reads across rows. */
   whole: Project | null;
@@ -86,7 +86,7 @@ export class SheetGrid {
     return this.whole;
   }
 
-  /** How many issues on this sheet; null while a full validation is under way. */
+  /** How many issues on this sheet; null while a long validation is under way. */
   get counts(): readonly [number, number] | null {
     if (this.given !== undefined) return this.given;
     const v = validate(this.project);

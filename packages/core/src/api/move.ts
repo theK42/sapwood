@@ -6,7 +6,7 @@ import type { Expr } from "../formula/bind.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "../formula/model.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { refsIn } from "../project/refs.ts";
-import { fullValidationDue, idCandidates } from "../project/validate.ts";
+import { longValidationDue, idCandidates } from "../project/validate.ts";
 
 /** A ref that a move would put out of reach: `from`'s `field` names `to`. */
 export interface ReachBreak {
@@ -22,7 +22,7 @@ function reaches(wb: Workbook, from: PackId, to: PackId, reach?: "descendants"):
 
 /**
  * The entities with exactly this ID, in document order: read from the rows validation holds
- * for it (DESIGN §12.4 step 5), or, while a full validation is due, from every entity.
+ * for it (DESIGN §12.4 step 5), or, while a long validation is due, from every entity.
  */
 export function entitiesWithId(project: Project, id: string): Entity[] {
   const c = idCandidates(project, id);
@@ -57,7 +57,7 @@ export function moveReach(project: Project, moving: readonly Entity[], pack: Pac
   const order = new Map([...wb.sheets.keys()].map((s, n) => [s, n]));
   const pos = (e: Entity) => order.get(e.at.sheet)! * 2 ** 32 + (wb.sheet(e.at.sheet).rows.posOf(e.at.row) ?? 0);
   let users: Entity[];
-  if (fullValidationDue(project)) users = project.project().entities.filter((e) => !inMove(e));
+  if (longValidationDue(project)) users = project.project().entities.filter((e) => !inMove(e));
   else {
     const seen = new Set<string>();
     users = [];

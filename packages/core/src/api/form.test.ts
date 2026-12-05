@@ -61,7 +61,7 @@ describe("an entity as a form", () => {
     expect(bad.issues.length).toBeGreaterThan(0);
   });
 
-  it("by ID, any case: the first active one; none while a full validation is due", () => {
+  it("by ID, any case: the first active one; none while a long validation is due", () => {
     const p = project();
     expect(formById(p, "sword")).toMatchObject({ id: "sword", rowPos: 1 });
     expect(formById(p, "SWORD")).toMatchObject({ id: "sword" }); // the first, in document order

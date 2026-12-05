@@ -36,7 +36,7 @@ interface Place {
   /** At a task: the task, as it is once read (a read can rebase it). */
   task?: TaskInfo;
   /**
-   * Have the event stream say when a full validation here is done: at a task. (Not at a head:
+   * Have the event stream say when a long validation here is done: at a task. (Not at a head:
    * a task over the head shares its project, and a head and a task both watched would each
    * undo the other's progress while the task's changes call for reading every row again.)
    */
@@ -635,7 +635,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
 const SEARCH_SLICE_MS = 20;
 
 function reads(app: Hono<Env>, prefix: string, background: Background, place: (c: C) => Place): void {
-  /** Run a full validation that's due in the background; the event stream says when it's done. */
+  /** Run a long validation that's due in the background; the event stream says when it's done. */
   const want = (p: Place) => (background.want(p.s), p.watch?.());
   /** The whole document (DocJson), for a client that keeps its own copy; at a task, with the task. */
   app.get(`${prefix}/doc`, (c) => {
@@ -805,7 +805,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   app.get(`${prefix}/schema`, (c) => c.body(place(c).s.schemaYaml(), 200, { "Content-Type": "application/yaml; charset=utf-8" }));
   /**
    * Validation's counts and a page of its issues: `?offset=&limit=&level=error|warning&sheet=`
-   * (DESIGN §12.4 step 4). While a full validation runs in the background, 202 with how far it
+   * (DESIGN §12.4 step 4). While a long validation runs in the background, 202 with how far it
    * has got (`{validating: {done, total}}`), unless `wait=1` waits for it.
    */
   app.get(`${prefix}/validate`, (c) => {
@@ -817,7 +817,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     want(p);
     return c.json(v, 202);
   });
-  /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). While a full validation is due, how far it has got, unless `&wait=1` (then it waits for it); so too the move routes below. */
+  /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). While a long validation is due, how far it has got, unless `&wait=1` (then it waits for it); so too the move routes below. */
   app.get(`${prefix}/wizard-preview`, (c) => {
     let params: unknown;
     try {

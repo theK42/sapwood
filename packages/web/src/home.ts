@@ -47,7 +47,7 @@ export function packTree(doc: Doc, issues: readonly Issue[]): Tree {
   return treeOf(doc, (id) => bySheet.get(id) ?? { errors: 0, warnings: 0 }, project, (s) => s.rows.order.length - s.rows.dead.size);
 }
 
-/** The tree from an outline (DESIGN §12.4 step 5): its counts, and rows by sheet. No counts while a full validation is under way. */
+/** The tree from an outline (DESIGN §12.4 step 5): its counts, and rows by sheet. No counts while a long validation is under way. */
 export function outlineTree(o: Outline): Tree {
   const c = o.counts;
   const counts = (x: readonly [number, number] | undefined): Counts => ({ errors: x?.[0] ?? 0, warnings: x?.[1] ?? 0 });
