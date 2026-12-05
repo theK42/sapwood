@@ -3,7 +3,7 @@
 // The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { docToJson, loadProject, Sapwood, type IdTarget, type Patch, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { docToJson, loadProject, Sapwood, type IdTarget, type Patch, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
 import { ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
@@ -43,6 +43,9 @@ function server(p: Project) {
     typeView: async (_at: Place, type: string) => s.typeView(type),
     typeRows: async (_at: Place, type: string, from: number, count: number) => s.typeRows(type, from, count),
     placing: async (_at: Place, type: string, pack: string) => s.placing(type, pack),
+    wizardPreview: async (_at: Place, name: string, params: Record<string, unknown>, cursor?: WizardCursor) => s.previewWizard(name, params, cursor ? { cursor } : {}),
+    moveReview: async (_at: Place, ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) => s.reviewMove(ids, pack, opts),
+    moveSuggestions: async (_at: Place, pack: string | null) => s.suggestMoves(pack === null ? {} : { pack }),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
@@ -360,5 +363,27 @@ describe("the entity page and type view, from either source", () => {
     const a = await here.forms(rows);
     expect(a.some((f) => f !== null)).toBe(true);
     expect(await src.reads.forms(rows)).toEqual(a);
+  });
+});
+
+describe("wizard and move previews, from either source", () => {
+  it("are the same: what a wizard makes, a move reviewed, and what could move", async () => {
+    const p = krbsg();
+    const here = new LocalReads(() => p);
+    const src = await ServerSource.open(server(p).api, { branch: "main" });
+    /** What it gave, or the message it was refused with. */
+    const outcome = (x: Promise<unknown>) => x.then((r) => ({ r }), (e: Error) => ({ refused: e.message }));
+    for (const params of [{ name: "Raiders", enemy: "raider" }, { name: "Raiders", enemy: "raider", weapon: "Ion", bolt: "IonBolt" }, { name: "bad name" }]) {
+      const a = await outcome(here.wizardPreview("NewDLC", params));
+      expect(await outcome(src.reads.wizardPreview("NewDLC", params))).toEqual(a);
+    }
+    expect(await outcome(here.wizardPreview("NewDLC", { name: "bad name" }))).toMatchObject({ refused: expect.stringContaining("enemy is required") });
+    expect(await here.wizardPreview("NewDLC", { name: "Raiders", enemy: "raider" })).toMatchObject({ packs: ["Raiders"], sheets: ["Art", "Ships"] });
+    const ids = p.project().entities.flatMap((e) => (e.id ? [e.id] : [])).slice(0, 3);
+    for (const pack of [null, "root"]) {
+      const a = await here.moveReview(ids, pack, {});
+      expect(await src.reads.moveReview(ids, pack, {})).toEqual(a);
+    }
+    expect(await src.reads.moveSuggestions(null)).toEqual(await here.moveSuggestions(null));
   });
 });

@@ -569,7 +569,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           {notice}
         </p>
       )}
-      <div className={side && local ? "work with-issues" : "work"}>
+      <div className={side && (local || side.kind !== "value") ? "work with-issues" : "work"}>
       {!source ? (
         <main className="body">
           <p className="muted">Loading…</p>
@@ -725,16 +725,16 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "wizard" && local && (
+      {side?.kind === "wizard" && source && (
         <WizardPanel
           key={side.n}
-          source={local}
+          source={source}
           name={side.name}
           cursor={side.cursor}
           canEdit={editHere}
           run={async (wizard, params, cursor) => {
             try {
-              return await (session ?? (await ensureSession())).patch([{ op: "runWizard", wizard, params: params as never, ...(cursor ? { cursor } : {}) }]);
+              return await apply([{ op: "runWizard", wizard, params: params as never, ...(cursor ? { cursor } : {}) }]);
             } catch (e) {
               return (e as Error).message;
             }
@@ -756,16 +756,16 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "move" && local && (
-        <MovePanel key={side.n} source={local} ids={side.ids} pack={side.pack} canEdit={editHere} edit={edit} close={() => setSide(null)} />
+      {side?.kind === "move" && source && (
+        <MovePanel key={side.n} source={source} ids={side.ids} pack={side.pack} canEdit={editHere} apply={apply} close={() => setSide(null)} />
       )}
-      {side?.kind === "suggest" && local && (
+      {side?.kind === "suggest" && source && (
         <SuggestPanel
           key={side.pack ?? ""}
-          source={local}
+          source={source}
           pack={side.pack}
           canEdit={editHere}
-          edit={edit}
+          apply={apply}
           review={(ids, pack) => setSide((x) => ({ kind: "move", ids, pack, n: (x?.kind === "move" ? x.n : 0) + 1 }))}
           close={() => setSide(null)}
         />

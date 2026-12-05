@@ -15,7 +15,7 @@ import type { Doc } from "../ops/doc.ts";
 import { cellKey, cloneDoc, isLive, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
 import type { Expr } from "../formula/bind.ts";
 import type { SavedValue } from "../formula/engine.ts";
-import { followMove, moveReach, type Moved, type ReachBreak } from "./move.ts";
+import { entitiesWithId, followMove, moveReach, readsMoved, type Moved, type ReachBreak } from "./move.ts";
 import { suggestMoves, type MoveSuggestion } from "./suggest.ts";
 import { planWizard } from "./wizard.ts";
 import { applyOp, undoAll, type Op } from "../ops/ops.ts";
@@ -175,6 +175,26 @@ export interface MoveReport {
   lost: CellAddress[];
   /** Issues the move adds. */
   issues: IssueJson[];
+}
+
+/** Something offered to move along with the entities asked for (MoveReview). */
+export interface MoveOffer {
+  id: string;
+  why: string;
+  /** Ticked unless untouched: what the moved ones refer to is; what refers to them isn't. */
+  start: boolean;
+}
+
+/** A move reviewed (the move panel, DESIGN §7.4): what's offered to move along, and the preview with the ticked ones moving too. */
+export interface MoveReview {
+  /** The pack it goes to: the one asked for, or (none asked) the first the entities aren't all in. */
+  pack: string;
+  /** Every entity that would move: those asked for and the ticked offers. */
+  all: string[];
+  offers: MoveOffer[];
+  report: MoveReport | null;
+  /** Why it can't be done, if it can't. */
+  error: string | null;
 }
 
 export interface CellAddress {
@@ -435,6 +455,11 @@ export class Sapwood {
   /** Whether validating now would read every row (see tryValidate). */
   validationDue(): boolean {
     return fullValidationDue(this.project);
+  }
+
+  /** While a full validation is due, how far it has got; else null. For reads that would wait on it (previews: their issues). */
+  waitingOnValidation(): { validating: ValidationProgress } | null {
+    return fullValidationDue(this.project) ? this.validating() : null;
   }
 
   /** Run a full validation that's due for about `ms`: how far it has got, or null once it's done (or none was due). */
@@ -928,9 +953,22 @@ export class Sapwood {
 
   /** What runWizard would make, without making it. */
   previewWizard(name: string, params: Record<string, unknown>, opts: { cursor?: WizardCursor } = {}): WizardReport {
-    const copy = Sapwood.fromDoc(cloneDoc(this.project.doc));
-    copy.project.wb.idSalt = this.project.wb.idSalt;
-    return copy.runWizard(name, params, opts).report;
+    return this.trial(() => this.runWizard(name, params, opts));
+  }
+
+  /**
+   * A change's report, the change taken back at once: made on the project itself and undone
+   * before anything else runs, rather than on a copy, which a large project would take
+   * seconds to build (DESIGN §12.4 step 5). The undo history is left as it was.
+   */
+  private trial<R>(run: () => Change & { report: R }): R {
+    const done = this.done.length;
+    const undone = this.undone;
+    const r = run();
+    this.project.apply(r.inverse);
+    this.done.length = done;
+    this.undone = undone;
+    return r.report;
   }
 
   private wizardOps(name: string, params: Record<string, unknown>, cursor: WizardCursor | undefined) {
@@ -1038,9 +1076,47 @@ export class Sapwood {
 
   /** What moveEntities would do, without doing it. */
   previewMove(ids: readonly string[], pack: string, opts: { sheet?: string } = {}): MoveReport {
-    const copy = Sapwood.fromDoc(cloneDoc(this.project.doc));
-    copy.project.wb.idSalt = this.project.wb.idSalt;
-    return copy.moveEntities(ids, pack, opts).report;
+    return this.trial(() => this.moveEntities(ids, pack, opts));
+  }
+
+  /**
+   * A move reviewed, as the move panel shows it: what the entities refer to that the pack
+   * can't reach is offered to move along, ticked; what refers to them and would lose them is
+   * offered, not ticked; `choices` ticks or unticks offers by ID. The preview moves the ticked
+   * ones too, and what they refer to is offered in turn.
+   */
+  reviewMove(ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> } = {}): MoveReview {
+    const wb = this.project.wb;
+    if (pack === null) {
+      const here = new Set(ids.map((id) => formById(this.project, id)?.pack));
+      const first = [...wb.packs.values()].find((x) => !here.has(x.id)) ?? [...wb.packs.values()][0]!;
+      pack = first.name;
+    }
+    const to = pack;
+    const choice = (id: string, start: boolean) => opts.choices?.[id] ?? start;
+    const offers = new Map<string, MoveOffer>();
+    const all = new Set(ids);
+    let report: MoveReport | null = null;
+    try {
+      for (let i = 0; i < 20; i++) {
+        report = this.previewMove([...all], to, opts.sheet ? { sheet: opts.sheet } : {});
+        for (const n of report.needs)
+          if (!offers.has(n.to) && !all.has(n.to)) offers.set(n.to, { id: n.to, why: `${n.from}.${n.field} refers to it, and ${to} can't reach where it is`, start: true });
+        for (const n of report.breaks)
+          if (!offers.has(n.from) && !all.has(n.from)) offers.set(n.from, { id: n.from, why: `its ${n.field} refers to ${n.to}, and won't reach it in ${to}`, start: false });
+        let more = false;
+        for (const o of offers.values())
+          if (choice(o.id, o.start) && !all.has(o.id)) {
+            all.add(o.id);
+            more = true;
+          }
+        if (!more) break;
+      }
+      return { pack: to, all: [...all], offers: [...offers.values()], report, error: null };
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      return { pack: to, all: [...all], offers: [...offers.values()], report: null, error: e.message };
+    }
   }
 
   private moveOps(ids: readonly string[], packName: string, opts: { sheet?: string }): { ops: Op[]; report: Omit<MoveReport, "issues" | "formulas">; formulas: { sheet: SheetId; row: RowId; col: ColId; why: string }[] } {
@@ -1133,12 +1209,12 @@ export class Sapwood {
       }
     }
 
-    // Formulas anywhere else that read the moved cells.
+    // Formulas anywhere else that read the moved cells (looked over quickly first: few do).
     for (const s of doc.sheets.values())
       for (const [k, content] of s.cells) {
         if (content === null || !("f" in content)) continue;
         const [r, col] = splitCellKey(k);
-        if (rows.has(`${s.id}|${r}`)) continue;
+        if (rows.has(`${s.id}|${r}`) || !readsMoved(content.f, s.id, rows)) continue;
         const f = followMove(content.f, s.id, moved, rows, wb, s.pack, false);
         if (f.changed) ops.push(this.cellOp(s.id, r, col, { f: f.expr }));
         for (const why of f.problems) formulas.push({ sheet: s.id, row: r, col, why });
@@ -1773,7 +1849,7 @@ export class Sapwood {
    * one active, or several commented out, is ambiguous.
    */
   private find(id: string): Entity {
-    const all = this.project.project().entities.filter((e) => e.id === id);
+    const all = entitiesWithId(this.project, id);
     const active = all.filter((e) => e.active);
     if (active.length === 1) return active[0]!;
     if (active.length === 0 && all.length === 1) return all[0]!;

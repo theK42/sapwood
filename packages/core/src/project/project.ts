@@ -182,10 +182,14 @@ export interface ReadChanges {
   sheets: Set<SheetId>;
   rows: Map<RowId, SheetId>;
 }
-/** Ops after which every row is read again (Project.mirror). */
-const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set([
-  "createSheet", "removeSheet", "orderSheet", "renameSheet", "setSheetPack", "createPack", "removePack", "orderPack", "renamePack", "setPackParent",
-]);
+/**
+ * Ops after which every row is read again (Project.mirror): names in messages, document order
+ * and pack reach may all differ. A sheet made or removed has just its own rows read again
+ * (formulas naming it are told by the engine), and a pack made or removed is empty, which
+ * changes nothing read: so a wizard or move preview that makes a sheet or pack and takes it
+ * back leaves no full validation due.
+ */
+const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent"]);
 /** Past this many rows, ReadChanges says "all". */
 const READ_CHANGES_LIMIT = 50_000;
 
@@ -367,8 +371,8 @@ export class Project {
   private mirror(op: Op): void {
     this.changes++;
     const e = this.engine;
-    // Sheets and packs coming, going, moving or renamed: validation goes over everything (sheet
-    // names are in its messages, and packs decide what references reach).
+    // Sheets and packs moving or renamed: validation goes over everything (sheet names are in
+    // its messages, and packs decide what references reach).
     if (EVERYTHING_READ_AGAIN.has(op.kind)) this.forgetReads();
     switch (op.kind) {
       case "setCell":
@@ -392,6 +396,7 @@ export class Project {
         break;
       case "createSheet": {
         this.wb.addSheet(op.name, op.pack, op.sheetKind, op.sheet);
+        this.forgetReads(op.sheet);
         if (op.after !== undefined) this.syncOrder();
         e.sheetsChanged();
         const c = op.contents;

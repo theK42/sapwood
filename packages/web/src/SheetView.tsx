@@ -723,7 +723,7 @@ function SheetMenu(p: {
     // History: of the entity on this row, and of this cell.
     ...(c && g.rowClass(c.row).kind === "entity" && g.cell(c.row, 1).input.trim() ? [item(`History of “${g.cell(c.row, 1).input.trim()}”`, true, () => p.navigate((s) => s.history?.({ kind: "entity", id: g.cell(c.row, 1).input.trim() })))] : []),
     // Wizards that go where you are: at this row.
-    ...(p.canEdit && g.whole && g.kind === "data" && p.at.whole !== "col"
+    ...(p.canEdit && g.kind === "data" && p.at.whole !== "col"
       ? g.project.schema.schema.wizards
           .filter((w) => w.position === "cursor")
           .map((w) => item(`Run “${w.title ?? w.name}” here…`, true, () => p.navigate((s) => s.runWizard?.(w.name, { sheet: g.name, pack: g.project.wb.packName(g.project.wb.sheet(g.sheet).pack), row: r.row + 1 }))))
@@ -744,7 +744,7 @@ function SheetMenu(p: {
       while (first < r.row + r.rows && !rowOf(first)) first++;
       const kept = g.keptHere(first);
       return [
-        ...(g.whole ? [item(`Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, true, () => p.navigate((s) => s.moveEntities?.(ids)))] : []),
+        item(`Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, true, () => p.navigate((s) => s.moveEntities?.(ids))),
         item(kept ? `Suggest moving ${ids.length === 1 ? "it" : "them"} again` : `Don't suggest moving ${ids.length === 1 ? "it" : "them"}`, true, () => p.change(ids.map((id): Patch => ({ op: "set", id, fields: { $keepHere: !kept } })))),
       ];
     })(),

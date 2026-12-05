@@ -4,13 +4,13 @@
 // to the server (which decides who may make packs) as one change in your task.
 
 import { useEffect, useMemo, useState } from "react";
-import { ApiError, parseType, Sapwood, type FieldDef, type FieldType, type Project, type WizardCursor, type WizardDef, type WizardReport } from "@thek42/sapwood-core";
-import type { LocalSource } from "./head.ts";
+import { parseType, type FieldDef, type FieldType, type WizardCursor, type WizardDef, type WizardReport } from "@thek42/sapwood-core";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { Fields, RefScope } from "./ValuePanel.tsx";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   name: string;
   cursor?: WizardCursor | undefined;
   canEdit: boolean;
@@ -46,7 +46,7 @@ function defaults(w: WizardDef | undefined): Record<string, unknown> {
 
 export function WizardPanel(p: Props) {
   const tick = useSource(p.source);
-  const project: Project = p.source.project;
+  const project = p.source.outline.project;
   const w = project.schema.schema.wizards.find((x) => x.name === p.name);
   const [params, setParams] = useState<Record<string, unknown>>(() => defaults(w));
   const [busy, setBusy] = useState(false);
@@ -60,15 +60,17 @@ export function WizardPanel(p: Props) {
     const t = setTimeout(() => setChecked(params), 250);
     return () => clearTimeout(t);
   }, [params]);
-  const preview = useMemo(() => {
-    if (!w) return null;
-    try {
-      return { report: new Sapwood(project).previewWizard(w.name, checked, p.cursor ? { cursor: p.cursor } : {}), error: null };
-    } catch (e) {
-      if (!(e instanceof ApiError)) throw e;
-      return { report: null, error: e.message };
-    }
-  }, [project, tick, w, checked, p.cursor?.sheet, p.cursor?.row]);
+  // Read through the source (here, or on the server), again as the project changes; the last stays meanwhile.
+  const [preview, setPreview] = useState<{ report: WizardReport | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!w) return;
+    let gone = false;
+    p.source.reads.wizardPreview(w.name, checked, p.cursor).then(
+      (r) => !gone && setPreview("validating" in r ? { report: null, error: `Validating the project (${r.validating.done} of ${r.validating.total} sheets): the preview comes when it's done.` } : { report: r, error: null }),
+      (e: unknown) => !gone && setPreview({ report: null, error: (e as Error).message }),
+    );
+    return () => void (gone = true);
+  }, [p.source, tick, w?.name, checked, p.cursor?.sheet, p.cursor?.row, p.cursor?.pack]);
 
   if (!w)
     return (

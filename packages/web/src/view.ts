@@ -3,7 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type PlacingJson, type TypeRowsJson, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type MoveReview, type MoveSuggestion, type PlacingJson, type TypeRowsJson, type WizardCursor, type WizardReport, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server (to be measured). */
 export const LOCAL_MAX_ROWS = 200_000;
@@ -68,6 +68,12 @@ export interface Reads {
   typeRows(type: string, from: number, count: number): Promise<TypeRowsJson | Validating>;
   /** Where a new entity of a type goes in a pack. */
   placing(type: string, pack: PackId): Promise<PlacingJson | Validating>;
+  /** What running a wizard would make, changing nothing; refused (an error) if it can't run. */
+  wizardPreview(name: string, params: Record<string, unknown>, cursor?: WizardCursor): Promise<WizardReport | Validating>;
+  /** A move reviewed: what's offered to move along, and the preview (MoveReview). No pack: the first the entities aren't all in. */
+  moveReview(ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }): Promise<MoveReview | Validating>;
+  /** Entities that could move down the pack tree: in a pack and below, or anywhere. */
+  moveSuggestions(pack: string | null): Promise<MoveSuggestion[] | Validating>;
 }
 
 /** Reads answered from a project held here (validated in full at once: it's small). */
@@ -123,6 +129,15 @@ export class LocalReads implements Reads {
   }
   placing(type: string, pack: PackId): Promise<PlacingJson | Validating> {
     return Promise.resolve(this.api().placing(type, pack));
+  }
+  wizardPreview(name: string, params: Record<string, unknown>, cursor?: WizardCursor): Promise<WizardReport | Validating> {
+    return Promise.resolve().then(() => this.api().previewWizard(name, params, cursor ? { cursor } : {}));
+  }
+  moveReview(ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }): Promise<MoveReview | Validating> {
+    return Promise.resolve(this.api().reviewMove(ids, pack, opts));
+  }
+  moveSuggestions(pack: string | null): Promise<MoveSuggestion[] | Validating> {
+    return Promise.resolve(this.api().suggestMoves(pack === null ? {} : { pack }));
   }
 }
 

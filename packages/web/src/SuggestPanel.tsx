@@ -3,17 +3,19 @@
 // move (the move panel's preview, with that pack chosen); or mark one "don't suggest
 // moving", which takes it off the list for everyone.
 
-import { useMemo, useState } from "react";
-import { ApiError, Sapwood, type Op, type Project } from "@thek42/sapwood-core";
-import type { LocalSource } from "./head.ts";
+import { useEffect, useMemo, useState } from "react";
+import type { MoveSuggestion, Patch } from "@thek42/sapwood-core";
+import { refusal } from "./form.ts";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   /** A pack's name: suggestions for it and its sub-packs. Else the whole project. */
   pack: string | null;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   /** Review moving these to a pack, in the move panel. */
   review(ids: string[], pack: string): void;
   close(): void;
@@ -21,8 +23,17 @@ interface Props {
 
 export function SuggestPanel(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
-  const list = useMemo(() => new Sapwood(project).suggestMoves(p.pack === null ? {} : { pack: p.pack }), [project, tick, p.pack]);
+  // Read through the source (here, or on the server, where it reads every entity and cell), again as the project changes.
+  const [read, setRead] = useState<{ list: MoveSuggestion[] } | { note: string } | null>(null);
+  useEffect(() => {
+    let gone = false;
+    p.source.reads.moveSuggestions(p.pack).then(
+      (r) => !gone && setRead("validating" in r ? { note: `Validating the project (${r.validating.done} of ${r.validating.total} sheets): the suggestions come when it's done.` } : { list: r }),
+      (e: unknown) => !gone && setRead({ note: (e as Error).message }),
+    );
+    return () => void (gone = true);
+  }, [p.source, tick, p.pack]);
+  const list = useMemo(() => (read && "list" in read ? read.list : []), [read]);
   const groups = useMemo(() => {
     const m = new Map<string, typeof list>();
     for (const s of list) m.set(s.to, [...(m.get(s.to) ?? []), s]);
@@ -32,16 +43,10 @@ export function SuggestPanel(p: Props) {
   const [off, setOff] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const keep = (id: string) =>
-    p.edit((proj) => {
-      try {
-        setError(null);
-        return { ops: new Sapwood(proj).set(id, { $keepHere: true }).ops };
-      } catch (e) {
-        if (!(e instanceof ApiError)) throw e;
-        setError(e.message);
-        return { ops: [] };
-      }
-    });
+    void p.apply([{ op: "set", id, fields: { $keepHere: true } }]).then(
+      (why) => setError(why),
+      (x: unknown) => setError(refusal(x) ?? (x as Error).message),
+    );
 
   return (
     <aside className="issues value-panel suggest-panel" aria-label="Suggested moves">
@@ -57,7 +62,9 @@ export function SuggestPanel(p: Props) {
           Entities{p.pack ? ` in ${p.pack} and below` : ""} that only packs further down use, and the lowest pack all their users reach. Entities nothing uses, and ones marked "don't suggest moving", aren't listed.
         </p>
         {error && <p className="vf-bad small" role="alert">{error}</p>}
-        {groups.length === 0 && <p>No suggestions: nothing is used only from below where it is.</p>}
+        {read === null && <p className="muted small">Looking…</p>}
+        {read && "note" in read && <p className="muted small">{read.note}</p>}
+        {read && "list" in read && groups.length === 0 && <p>No suggestions: nothing is used only from below where it is.</p>}
         {groups.map(([to, items]) => {
           const ticked = items.filter((s) => !off.has(s.id)).map((s) => s.id);
           return (

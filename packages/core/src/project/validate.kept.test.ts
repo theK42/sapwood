@@ -3,6 +3,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { cloneDoc } from "../ops/doc.ts";
 import type { Op } from "../ops/ops.ts";
+import type { PackId, SheetId } from "../formula/model.ts";
 import { loadProject } from "./load.ts";
 import { Project } from "./project.ts";
 import { largeDoc } from "../testing/large.ts";
@@ -103,6 +104,29 @@ for (const from of ["kept between edits", "restored from saved checks, then kept
         (p) => p.apply([{ kind: "renameSheet", sheet: p.sheetId("Ammo"), name: "Bullets" }]),
         (p) => p.setRows(p.sheetId("Weapons"), [["Weapon", "w9", "1", "a9"]], 4), // a9 is out of reach
         (p) => p.apply([{ kind: "setSheetPack", sheet: p.sheetId("Extra", "dlc"), pack: p.wb.root }]), // and now in it
+      );
+    });
+
+    it("follows sheets and packs made and removed, reading again only what they held", () => {
+      const p = start();
+      const done: Op[][] = [];
+      const did = (inverse: Op[]) => void done.push(inverse);
+      const undo = (p: Project) => void p.apply(done.pop()!);
+      const pack = "pk-more" as PackId;
+      const sheet = "sh-late" as SheetId;
+      /** After the edit, before validating: no full validation due. */
+      const quick = (edit: (p: Project) => void) => (p: Project) => (edit(p), expect(fullValidationDue(p)).toBe(false));
+      steps(
+        p,
+        quick((p) => did(p.apply([{ kind: "createPack", pack, name: "more", parent: p.wb.sheet(p.sheetId("Extra", "dlc")).pack }]))),
+        quick((p) => did(p.apply([{ kind: "createSheet", sheet, name: "Late", pack, sheetKind: "data", after: null }]))),
+        quick((p) => did(p.setRows(sheet, [["Ammo", "a1", "5"], ["Weapon", "w8", "1", "a9"]], 1).inverse)), // a duplicate a1; a9 within reach
+        quick(undo),
+        (p) => p.set(p.sheetId("Weapons"), "C1", '=ENTITY("a2").speed - 25'), // w1's damage looks a2 up: -5, under its min
+        quick((p) => did(p.apply([{ kind: "removeSheet", sheet: p.sheetId("Ammo") }, { kind: "removeSheet", sheet: p.sheetId("Extra", "dlc") }]))), // w1..w3's ammo gone, and a2 with it: an error for w1's damage instead
+        quick(undo), // back, with their rows, where they were
+        quick(undo),
+        quick(undo),
       );
     });
   });

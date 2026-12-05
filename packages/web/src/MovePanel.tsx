@@ -4,86 +4,67 @@
 // would lose them is offered too, not ticked. The preview follows each choice. Then one
 // change moves them all, with formulas following their cells.
 
-import { useMemo, useState } from "react";
-import { ApiError, Sapwood, type MoveReport, type Op, type Project } from "@thek42/sapwood-core";
-import type { LocalSource } from "./head.ts";
+import { useEffect, useState } from "react";
+import type { MoveReview, Patch } from "@thek42/sapwood-core";
+import { refusal } from "./form.ts";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   /** The entities asked for, by ID. */
   ids: string[];
   /** The pack to start on (from a suggestion), by name. */
   pack?: string | undefined;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the reason, if it's refused. */
+  apply(patches: Patch[]): Promise<string | null>;
   close(): void;
-}
-
-/** Why an entity is offered to move along. */
-interface Offer {
-  id: string;
-  why: string;
-  /** Ticked unless untouched: refs out of the moved ones are, refs into them aren't. */
-  start: boolean;
 }
 
 export function MovePanel(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
+  const project = p.source.outline.project;
   const packs = [...project.wb.packs.values()];
-  const here = useMemo(() => new Set(p.ids.map((id) => project.project().entities.find((e) => e.id === id)?.pack)), [p.ids, project, tick]);
-  const [pack, setPack] = useState(() => p.pack ?? packs.find((x) => !here.has(x.id))?.name ?? packs[0]!.name);
+  // None picked yet: the review picks the first pack they aren't all in.
+  const [picked, setPack] = useState<string | null>(p.pack ?? null);
   const [sheet, setSheet] = useState("");
   // Choices on the offers: ticked or not, by ID; an ID not here is as offered.
   const [choice, setChoice] = useState<Map<string, boolean>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
-  // The preview, with what's ticked moving along; refs out of what moves along are followed in turn.
-  const view = useMemo(() => {
-    const api = new Sapwood(project);
-    const offers = new Map<string, Offer>();
-    const all = new Set(p.ids);
-    let r: MoveReport | null = null;
-    try {
-      for (let i = 0; i < 20; i++) {
-        r = api.previewMove([...all], pack, sheet ? { sheet } : {});
-        let more = false;
-        for (const n of r.needs)
-          if (!offers.has(n.to) && !all.has(n.to)) offers.set(n.to, { id: n.to, why: `${n.from}.${n.field} refers to it, and ${pack} can't reach where it is`, start: true });
-        for (const n of r.breaks)
-          if (!offers.has(n.from) && !all.has(n.from)) offers.set(n.from, { id: n.from, why: `its ${n.field} refers to ${n.to}, and won't reach it in ${pack}`, start: false });
-        for (const o of offers.values())
-          if ((choice.get(o.id) ?? o.start) && !all.has(o.id)) {
-            all.add(o.id);
-            more = true;
-          }
-        if (!more) break;
-      }
-      return { r, offers: [...offers.values()], all: [...all], error: null as string | null };
-    } catch (e) {
-      if (!(e instanceof ApiError)) throw e;
-      return { r: null, offers: [...offers.values()], all: [...all], error: e.message };
-    }
-  }, [project, tick, p.ids.join("\n"), pack, sheet, [...choice].join()]);
+  // The review (core's reviewMove, here or on the server): the offers, and the preview with the ticked ones moving along.
+  const [view, setView] = useState<MoveReview | null>(null);
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const choices = Object.fromEntries(choice);
+  const key = JSON.stringify([p.ids, picked, sheet, choices]);
+  useEffect(() => {
+    let gone = false;
+    p.source.reads.moveReview(p.ids, picked, { ...(sheet ? { sheet } : {}), choices }).then(
+      (r) => {
+        if (gone) return;
+        if ("validating" in r) return setWaiting(`Validating the project (${r.validating.done} of ${r.validating.total} sheets): the preview comes when it's done.`);
+        setWaiting(null);
+        setView(r);
+      },
+      (e: unknown) => !gone && setError((e as Error).message),
+    );
+    return () => void (gone = true);
+  }, [p.source, tick, key]);
 
+  const pack = picked ?? view?.pack ?? packs[0]!.name;
   const sheets = [...project.wb.sheets.values()].filter((s) => s.kind === "data" && project.wb.packName(s.pack) === pack);
-  const r = view.r;
+  const r = view && view.pack === pack ? view.report : null;
   const at = (c: { sheet: string; cell: string }) => `${c.sheet}!${c.cell}`;
-  const move = () =>
-    p.edit((proj) => {
-      try {
-        const c = new Sapwood(proj).moveEntities(view.all, pack, sheet ? { sheet } : {});
-        setError(null);
-        setDone(`Moved ${plural(c.report.moved.length, "entity", "entities")} to ${pack}.`);
-        return { ops: c.ops };
-      } catch (e) {
-        if (!(e instanceof ApiError)) throw e;
-        setError(e.message);
-        return { ops: [] };
-      }
-    });
+  const move = () => {
+    if (!view) return;
+    const n = r?.moved.length ?? 0;
+    void p.apply([{ op: "moveEntities", ids: view.all, pack, ...(sheet ? { sheet } : {}) }]).then(
+      (why) => (why ? setError(why) : (setError(null), setDone(`Moved ${plural(n, "entity", "entities")} to ${pack}.`))),
+      (x: unknown) => setError(refusal(x) ?? (x as Error).message),
+    );
+  };
 
   return (
     <aside className="issues value-panel move-panel" aria-label="Move to another pack">
@@ -123,7 +104,8 @@ export function MovePanel(p: Props) {
                 </select>
               </label>
             </div>
-            {view.error && <p className="vf-bad small">{view.error}</p>}
+            {waiting && <p className="muted small">{waiting}</p>}
+            {view?.error && <p className="vf-bad small">{view.error}</p>}
             {r && (
               <>
                 <h3 className="vf-h">Moving</h3>
@@ -135,11 +117,11 @@ export function MovePanel(p: Props) {
                     </li>
                   ))}
                 </ul>
-                {view.offers.length > 0 && (
+                {view!.offers.length > 0 && (
                   <>
                     <h3 className="vf-h">Move these too?</h3>
                     <ul className="move-list">
-                      {view.offers.map((o) => (
+                      {view!.offers.map((o) => (
                         <li key={o.id}>
                           <label>
                             <input type="checkbox" aria-label={`Move ${o.id} too`} checked={choice.get(o.id) ?? o.start} onChange={(e) => setChoice(new Map(choice).set(o.id, e.target.checked))} /> <code>{o.id}</code>

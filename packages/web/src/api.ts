@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { CellSearchJson, Conflict, DocDiff, DocJson, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -260,6 +260,19 @@ export class Api {
   };
   typeView = (at: Place, type: string) => this.call<TypeViewJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/view`);
   typeRows = (at: Place, type: string, from: number, count: number) => this.call<TypeRowsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/rows?from=${from}&count=${count}`);
+  wizardPreview = (at: Place, name: string, params: Record<string, unknown>, cursor?: WizardCursor) => {
+    const q = new URLSearchParams({ wizard: name, params: JSON.stringify(params) });
+    if (cursor) {
+      q.set("sheet", cursor.sheet);
+      q.set("row", String(cursor.row));
+      if (cursor.pack !== undefined) q.set("pack", cursor.pack);
+    }
+    return this.call<WizardReport | { validating: ValidationProgress }>("GET", `${placePath(at)}/wizard-preview?${q}`);
+  };
+  moveReview = (at: Place, ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) =>
+    this.call<MoveReview | { validating: ValidationProgress }>("POST", `${placePath(at)}/move-review`, { ids, pack, ...opts });
+  moveSuggestions = (at: Place, pack: string | null) =>
+    this.call<MoveSuggestion[] | { validating: ValidationProgress }>("GET", `${placePath(at)}/move-suggestions${pack === null ? "" : `?pack=${encodeURIComponent(pack)}`}`);
   placing = (at: Place, type: string, pack: string) => this.call<PlacingJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/placing?pack=${encodeURIComponent(pack)}`);
   idsAt = (at: Place, sheet: string, row: number, col: number) => this.call<IdsAtJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/ids-at?row=${row}&col=${col}`);
   rows = (at: Place, sheet: string, from: number, count: number) => this.call<RowsJson>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows?from=${from}&count=${count}`);

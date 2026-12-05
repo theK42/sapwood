@@ -15,7 +15,7 @@ import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
-type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing">;
+type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing" | "wizardPreview" | "moveReview" | "moveSuggestions">;
 type OutlineFrom = OutlineJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
@@ -74,6 +74,9 @@ export class ServerSource implements Source {
       typeView: (type) => api.typeView(at, type),
       typeRows: (type, from, count) => api.typeRows(at, type, from, count),
       placing: (type, pack) => api.placing(at, type, pack),
+      wizardPreview: (name, params, cursor) => api.wizardPreview(at, name, params, cursor),
+      moveReview: (ids, pack, opts) => api.moveReview(at, ids, pack, opts),
+      moveSuggestions: (pack) => api.moveSuggestions(at, pack),
     };
     this.outline = serverOutline(json);
     this.rev = json.task?.rev ?? null;

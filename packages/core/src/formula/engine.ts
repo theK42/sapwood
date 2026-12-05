@@ -831,19 +831,20 @@ export class Engine {
 
   /** Forget a sheet's layouts (the sheet is being removed; emptied first by clearSheet). */
   dropSheet(sheet: SheetId): void {
-    // Its entity rows go from the type index too: left there, sorting a type's rows would look the sheet up.
+    // Its entity rows go from the type index now (left there, sorting a type's rows would look
+    // the sheet up), and from the rest as rows that changed: so the index is patched, not built
+    // again, and formulas looking those entities up are told.
     for (const [row, rec] of this.rowEnt)
       if (rec.sheet === sheet) {
-        this.rowEnt.delete(row);
         this.typeRows.get(rec.type)?.delete(row);
         this.byType.delete(rec.type);
+        this.dirtyEntityRows.set(row, sheet);
       }
     this.layouts.delete(sheet);
     this.layoutCols.delete(sheet);
     this.grid.delete(sheet);
     this.stores.delete(sheet);
     this.rangeCache.delete(sheet);
-    this.entitiesDirty = true;
     if (this.batchDepth === 0) this.flush();
   }
 
@@ -2379,8 +2380,8 @@ export class Engine {
 
   /** The entity on a row, from columns A (type) and B (ID), or null. */
   private readEntityRow(sheet: SheetId, row: RowId): EntityRec | null {
-    const s = this.wb.sheet(sheet);
-    if (s.kind !== "data" || s.cols.length < 2 || s.rows.isDead(row)) return null;
+    const s = this.wb.sheets.get(sheet);
+    if (!s || s.kind !== "data" || s.cols.length < 2 || s.rows.isDead(row)) return null;
     const type = this.entryAt(sheet, row, s.cols.idAt(1)); // column A must be literal: a Cell there is no type
     const idCell = this.entryAt(sheet, row, s.cols.idAt(2));
     if (typeof type !== "string" || type === "" || !this.entityType(type)) return null;

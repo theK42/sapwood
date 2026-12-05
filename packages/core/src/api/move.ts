@@ -6,6 +6,7 @@ import type { Expr } from "../formula/bind.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "../formula/model.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { refsIn } from "../project/refs.ts";
+import { fullValidationDue, idCandidates } from "../project/validate.ts";
 
 /** A ref that a move would put out of reach: `from`'s `field` names `to`. */
 export interface ReachBreak {
@@ -20,29 +21,72 @@ function reaches(wb: Workbook, from: PackId, to: PackId, reach?: "descendants"):
 }
 
 /**
+ * The entities with exactly this ID, in document order: read from the rows validation holds
+ * for it (DESIGN §12.4 step 5), or, while a full validation is due, from every entity.
+ */
+export function entitiesWithId(project: Project, id: string): Entity[] {
+  const c = idCandidates(project, id);
+  if (!c) return project.project().entities.filter((e) => e.id === id);
+  const out: Entity[] = [];
+  for (const at of c.defining) {
+    const e = project.rowView(at.sheet, at.row)?.entity;
+    if (e && e.id === id) out.push(e);
+  }
+  return out;
+}
+
+/**
  * For entities about to move to `pack`: refs in them to entities the new pack can't reach
  * (`needs`: moving those along would mend them), and refs to them from entities that won't
- * reach them there (`breaks`: moving those along too would mend them).
+ * reach them there (`breaks`: moving those along too would mend them). The entities referring
+ * to them come from what validation holds when it can, so a large project isn't read through.
  */
 export function moveReach(project: Project, moving: readonly Entity[], pack: PackId): { needs: ReachBreak[]; breaks: ReachBreak[] } {
   const wb = project.wb;
-  const all = project.project().entities;
   const ids = new Set(moving.map((e) => e.id!));
-  const byId = new Map<string, Entity>();
-  for (const e of all) if (e.id !== null && e.active && !byId.has(e.id)) byId.set(e.id, e);
+  const here = new Set(moving.map((e) => `${e.at.sheet}|${e.at.row}`));
+  const inMove = (e: Entity) => here.has(`${e.at.sheet}|${e.at.row}`);
+  // The entity a ref goes to: the first active one with its ID.
+  const known = new Map<string, Entity | null>();
+  const target = (id: string): Entity | null => {
+    let t = known.get(id);
+    if (t === undefined) known.set(id, (t = entitiesWithId(project, id).find((e) => e.active) ?? null));
+    return t;
+  };
+  // Who may refer to them, in document order: those validation knows refer to their IDs, or everyone.
+  const order = new Map([...wb.sheets.keys()].map((s, n) => [s, n]));
+  const pos = (e: Entity) => order.get(e.at.sheet)! * 2 ** 32 + (wb.sheet(e.at.sheet).rows.posOf(e.at.row) ?? 0);
+  let users: Entity[];
+  if (fullValidationDue(project)) users = project.project().entities.filter((e) => !inMove(e));
+  else {
+    const seen = new Set<string>();
+    users = [];
+    for (const id of ids)
+      for (const at of idCandidates(project, id)!.referring) {
+        const k = `${at.sheet}|${at.row}`;
+        if (seen.has(k) || here.has(k)) continue;
+        seen.add(k);
+        const e = project.rowView(at.sheet, at.row)?.entity;
+        if (e) users.push(e);
+      }
+    users.sort((a, b) => pos(a) - pos(b));
+  }
   const needs: ReachBreak[] = [];
   const breaks: ReachBreak[] = [];
-  for (const e of all) {
-    const inMove = moving.includes(e);
-    for (const [name, entry] of e.fields) {
+  for (const e of [...moving].sort((a, b) => pos(a) - pos(b)))
+    for (const [name, entry] of e.fields)
       for (const id of refsIn(entry.value)) {
-        const t = byId.get(id);
-        if (!t) continue; // missing already: validation says so
-        if (inMove && !ids.has(id) && !reaches(wb, pack, t.pack, entry.field.reach)) needs.push({ from: e.id ?? "", field: name, to: id });
-        if (!inMove && e.active && ids.has(id) && reaches(wb, e.pack, t.pack, entry.field.reach) && !reaches(wb, e.pack, pack, entry.field.reach))
-          breaks.push({ from: e.id ?? "", field: name, to: id });
+        const t = target(id);
+        if (t && !ids.has(id) && !reaches(wb, pack, t.pack, entry.field.reach)) needs.push({ from: e.id ?? "", field: name, to: id });
       }
-    }
+  for (const e of users) {
+    if (!e.active) continue;
+    for (const [name, entry] of e.fields)
+      for (const id of refsIn(entry.value)) {
+        if (!ids.has(id)) continue;
+        const t = target(id);
+        if (t && reaches(wb, e.pack, t.pack, entry.field.reach) && !reaches(wb, e.pack, pack, entry.field.reach)) breaks.push({ from: e.id ?? "", field: name, to: id });
+      }
   }
   return { needs, breaks };
 }
@@ -52,6 +96,32 @@ export interface Moved {
   sheet: SheetId;
   row: RowId;
   col: ColId;
+}
+
+/**
+ * Whether followMove could change a formula that stays where it is, or find a problem in it:
+ * it reads a cell of a moved row (`rows`, "sheet|row"), or names another sheet without saying
+ * so. A walk that makes nothing, so every formula in a large project can be looked over quickly
+ * and only these followed.
+ */
+export function readsMoved(e: Expr, host: SheetId, rows: ReadonlySet<string>): boolean {
+  switch (e.k) {
+    case "ref":
+      return (e.p.row !== null && rows.has(`${e.sheet}|${e.p.row}`)) || (!e.explicit && e.sheet !== host);
+    case "range":
+      return (e.a.row !== null && rows.has(`${e.sheet}|${e.a.row}`)) || (e.b.row !== null && rows.has(`${e.sheet}|${e.b.row}`)) || (!e.explicit && e.sheet !== host);
+    case "call":
+      for (const a of e.args) if (readsMoved(a, host, rows)) return true;
+      return false;
+    case "bin":
+      return readsMoved(e.l, host, rows) || readsMoved(e.r, host, rows);
+    case "neg":
+    case "pct":
+    case "field":
+      return readsMoved(e.e, host, rows);
+    default:
+      return false;
+  }
 }
 
 /**

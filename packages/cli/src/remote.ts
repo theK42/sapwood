@@ -264,11 +264,12 @@ export class RemoteBackend implements Backend {
     for (const id of ids) params.append("ids", id);
     params.set("pack", pack);
     if (sheet !== undefined) params.set("sheet", sheet);
+    params.set("wait", "1"); // its issues wait on a full validation that's due
     return this.client.json("GET", `${await this.readPlace()}/move-preview?${params}`);
   }
 
   async previewWizard(name: string, params: Record<string, unknown>, cursor?: WizardCursor): Promise<WizardReport> {
-    const q = new URLSearchParams({ wizard: name, params: JSON.stringify(params) });
+    const q = new URLSearchParams({ wizard: name, params: JSON.stringify(params), wait: "1" });
     if (cursor) {
       q.set("sheet", cursor.sheet);
       q.set("row", String(cursor.row));
@@ -278,7 +279,7 @@ export class RemoteBackend implements Backend {
   }
 
   async suggestMoves(pack?: string): Promise<MoveSuggestion[]> {
-    return this.client.json("GET", `${await this.readPlace()}/move-suggestions${pack === undefined ? "" : `?pack=${enc(pack)}`}`);
+    return this.client.json("GET", `${await this.readPlace()}/move-suggestions?wait=1${pack === undefined ? "" : `&pack=${enc(pack)}`}`);
   }
 
   async export(allowInvalid: boolean): Promise<ExportFile[]> {

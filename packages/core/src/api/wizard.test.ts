@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { canonDoc, cloneDoc } from "../ops/doc.ts";
+import { canonDoc, cloneDoc, docToJson } from "../ops/doc.ts";
 import { resolveSchema } from "../schema/resolve.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
 import { ApiError, Sapwood } from "./sapwood.ts";
@@ -147,6 +147,17 @@ describe("wizards (DESIGN §9.3)", () => {
       - { type: Note, id: "here_{key}" }
 `;
     const s = Sapwood.load(schema, { sheets: [{ name: "Other", rows: [["Note", "n0", "hi"], ["Note", "n1", "yo"]] }] });
+    // A preview makes them on the project itself and takes them back at once: the document, and the undo history, as they were.
+    s.set("n0", { text: "hey" });
+    s.validate();
+    const before = JSON.stringify(docToJson(s.doc));
+    expect(s.previewWizard("Event", { key: "spring" })).toMatchObject({ packs: ["event_spring"], sheets: ["Notes"], made: [{ id: "intro_spring" }] });
+    expect(JSON.stringify(docToJson(s.doc))).toBe(before);
+    expect(s.validationDue()).toBe(false); // the pack and sheet it made and took back leave no full validation due
+    expect(() => s.get("intro_spring")).toThrow();
+    expect(s.undo()).toBe(true); // the set, not the preview
+    expect(s.get("n0").text).toBe("hi");
+    expect(s.undo()).toBe(false);
     const r = s.runWizard("Event", { key: "spring" }).report;
     expect([r.packs, r.sheets]).toEqual([["event_spring"], ["Notes"]]);
     expect(s.get("intro_spring")).toMatchObject({ $pack: "event_spring", $sheet: "Notes", text: "About spring" });

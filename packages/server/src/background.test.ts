@@ -219,6 +219,23 @@ describe("a server with a full validation under way", () => {
     expect((await get(`${t}/entities?limit=x`)).status).toBe(400);
   });
 
+  it("has the wizard and move previews say how far validation has got, unless asked to wait", async () => {
+    const { repo, get, post } = setup();
+    const b = "/api/branches/main";
+    expect((await get(`${b}/wizard-preview?wizard=Nope`)).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await get(`${b}/move-suggestions`)).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await get(`${b}/move-preview?ids=i5&pack=root`)).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await post(`${b}/move-review`, { ids: ["i5"] })).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await post(`${b}/move-review`, { ids: "i5" })).status).toBe(400);
+    expect((await post(`${b}/move-review`, { ids: ["i5"], choices: { i6: "yes" } })).status).toBe(400);
+    // Asked to wait: the answer itself.
+    expect((await get(`${b}/move-suggestions?wait=1`)).json).toEqual([]);
+    await repo.background.idle();
+    expect((await post(`${b}/move-review`, { ids: ["i5"], pack: "root" })).json).toMatchObject({ pack: "root", all: ["i5"], offers: [], error: null, report: { moved: [{ id: "i5" }] } });
+    // Previews leave no full validation due (they take back what they make, sheets too).
+    expect((await get(`${b}/wizard-preview?wizard=Nope`)).status).toBe(404);
+  });
+
   it("waits for it when asked", async () => {
     const { get } = setup();
     expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);

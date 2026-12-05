@@ -805,7 +805,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     want(p);
     return c.json(v, 202);
   });
-  /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). */
+  /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). While a full validation is due, how far it has got, unless `&wait=1` (then it waits for it); so too the move routes below. */
   app.get(`${prefix}/wizard-preview`, (c) => {
     let params: unknown;
     try {
@@ -816,17 +816,44 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const sheet = c.req.query("sheet");
     const pack = c.req.query("pack");
     const cursor = sheet ? { sheet, row: Number(c.req.query("row") ?? 1), ...(pack ? { pack } : {}) } : undefined;
-    return c.json(place(c).s.previewWizard(c.req.query("wizard") ?? "", (params ?? {}) as Record<string, unknown>, cursor ? { cursor } : {}));
+    const p = place(c);
+    // Its issues need the validation: while a full one is due, how far it has got.
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.previewWizard(c.req.query("wizard") ?? "", (params ?? {}) as Record<string, unknown>, cursor ? { cursor } : {}));
   });
   /** Entities that could move down the pack tree (DESIGN §7.4): `?pack=` for one pack and below. */
   app.get(`${prefix}/move-suggestions`, (c) => {
     const pack = c.req.query("pack");
-    return c.json(place(c).s.suggestMoves(pack ? { pack } : {}));
+    const p = place(c);
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.suggestMoves(pack ? { pack } : {}));
+  });
+  /**
+   * A move reviewed, as the move panel shows it (DESIGN §7.4): a body of `{ ids, pack?,
+   * sheet?, choices? }` (no pack: the first the entities aren't all in; choices tick or
+   * untick offers by ID). Changes nothing.
+   */
+  app.post(`${prefix}/move-review`, async (c) => {
+    const b = (await c.req.json().catch(() => null)) as { ids?: unknown; pack?: unknown; sheet?: unknown; choices?: unknown } | null;
+    if (!b || !Array.isArray(b.ids) || !b.ids.every((x) => typeof x === "string")) throw new ApiError("bad-value", "ids must be a list of entity IDs");
+    if (b.pack !== undefined && b.pack !== null && typeof b.pack !== "string") throw new ApiError("bad-value", "pack is a pack's name");
+    if (b.sheet !== undefined && typeof b.sheet !== "string") throw new ApiError("bad-value", "sheet is a sheet's name");
+    const choices = b.choices ?? {};
+    if (typeof choices !== "object" || choices === null || Array.isArray(choices) || !Object.values(choices).every((x) => typeof x === "boolean")) throw new ApiError("bad-value", "choices maps IDs to true or false");
+    const p = place(c);
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.reviewMove(b.ids as string[], (b.pack as string | undefined) ?? null, { ...(b.sheet ? { sheet: b.sheet } : {}), choices: choices as Record<string, boolean> }));
   });
   /** What moving entities would do (DESIGN §7.4), changing nothing: `?ids=a&ids=b&pack=dlc&sheet=`. */
   app.get(`${prefix}/move-preview`, (c) => {
     const sheet = c.req.query("sheet");
-    return c.json(place(c).s.previewMove(c.req.queries("ids") ?? [], c.req.query("pack") ?? "", sheet ? { sheet } : {}));
+    const p = place(c);
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.previewMove(c.req.queries("ids") ?? [], c.req.query("pack") ?? "", sheet ? { sheet } : {}));
   });
   /** The export's files (§10), each with the ETag its download will carry. */
   app.get(`${prefix}/export`, (c) => {
