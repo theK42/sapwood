@@ -9,11 +9,11 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  formatType, parseJson, validate,
-  type ColId, type PackId, type FieldDef, type FieldType, type Issue, type Op, type Project, type ResolvedSchema, type RowId, type SheetId,
+  formatType, parseJson,
+  type ColId, type PackId, type FieldDef, type FieldType, type Issue, type Patch, type ResolvedSchema, type RowId, type SheetId,
 } from "@thek42/sapwood-core";
 import { SheetGrid } from "./grid.ts";
-import type { LocalSource } from "./head.ts";
+import type { Source } from "./head.ts";
 import { useSource } from "./hooks.ts";
 import { blank, cellText, issuesByPath, pathIn, summary, switchVariant } from "./panel.ts";
 import { useSuggest } from "./Suggest.tsx";
@@ -31,10 +31,12 @@ export interface PanelCell {
 }
 
 interface Props {
-  source: LocalSource;
+  /** Where the cell is read from: the project held here, or the server (DESIGN §12.4 step 5). */
+  source: Source;
   at: PanelCell;
   canEdit: boolean;
-  edit(fn: (p: Project) => { ops: Op[] }): void;
+  /** Make a change, as patches: the cell written as the grid writes it. */
+  apply(patches: Patch[]): void;
   /** Show the cell on its sheet. */
   goTo(sheet: SheetId, row: number, col: number): void;
   close(): void;
@@ -43,25 +45,33 @@ interface Props {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Where the cell is now, 0-based, or null if its row or column is gone. */
-function place(p: Project, at: PanelCell): { row: number; col: number } | null {
-  const s = p.wb.sheets.get(at.sheet);
-  const r = s?.rows.posOf(at.row);
-  const c = s?.cols.posOf(at.col);
-  return r == null || c == null ? null : { row: r - 1, col: c - 1 };
-}
-
 export function ValuePanel(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
+  const outline = p.source.outline;
+  const project = outline.project;
+  // Where the cell's row is now, asked of the source again as the project changes.
+  const [rowAt, setRowAt] = useState<{ row: number | null } | null>(null);
+  useEffect(() => {
+    let gone = false;
+    p.source.reads.rowPos(p.at.sheet, p.at.row).then(
+      (row) => !gone && setRowAt({ row }),
+      () => !gone && setRowAt({ row: null }),
+    );
+    return () => void (gone = true);
+  }, [p.source, tick, p.at.sheet, p.at.row]);
+  // The cell as the sheet shows it, from the source's rows; "loading" until its row is here.
   const view = useMemo(() => {
-    const pos = place(project, p.at);
-    if (!pos) return null;
-    const g = new SheetGrid(project, p.at.sheet);
+    if (!rowAt) return "loading" as const;
+    const s = project.wb.sheets.get(p.at.sheet);
+    const c = s?.cols.posOf(p.at.col);
+    if (!s || rowAt.row === null || c == null) return null;
+    const pos = { row: rowAt.row, col: c - 1 };
+    const g = new SheetGrid(project, p.at.sheet, { rows: p.source.sheetRows(p.at.sheet), counts: null, whole: p.source.project });
+    if (g.rowId(pos.row) !== p.at.row) return "loading" as const; // on its way, or the position is a step behind
     const field = g.fieldAt(pos.row, pos.col);
     const cell = g.cell(pos.row, pos.col);
     const row = g.rowClass(pos.row);
-    const issues = validate(project).issues.filter((i) => i.at?.sheet === p.at.sheet && i.at.row === p.at.row && i.at.col === p.at.col);
+    const issues = g.cellIssues(pos.row, pos.col);
     let value: unknown;
     let bad = false;
     if (cell.input !== "" && !cell.formula)
@@ -72,11 +82,12 @@ export function ValuePanel(p: Props) {
       }
     const id = row.kind === "entity" ? g.cell(pos.row, 1).text : null;
     return { pos, g, field, cell, issues, value, bad, id };
-  }, [project, p.at.sheet, p.at.row, p.at.col, tick]);
+  }, [p.source, project, rowAt, p.at.sheet, p.at.row, p.at.col, tick]);
   const [tab, setTab] = useState<"form" | "json">("form");
+  const bad = view !== null && view !== "loading" && view.bad;
   useEffect(() => {
-    if (view?.bad) setTab("json");
-  }, [view?.bad]);
+    if (bad) setTab("json");
+  }, [bad]);
 
   const head = (title: string) => (
     <div className="issues-head">
@@ -87,11 +98,11 @@ export function ValuePanel(p: Props) {
       </button>
     </div>
   );
-  if (!view || !view.field)
+  if (view === "loading" || !view || !view.field)
     return (
       <aside className="issues value-panel" aria-label="Value">
         {head("Value")}
-        <p className="muted small pad">{view ? "This cell isn't a struct, union, list or JSON field." : "This cell is gone: its row or column was deleted."}</p>
+        <p className="muted small pad">{view === "loading" ? "Loading…" : view ? "This cell isn't a struct, union, list or JSON field." : "This cell is gone: its row or column was deleted."}</p>
       </aside>
     );
 
@@ -99,19 +110,13 @@ export function ValuePanel(p: Props) {
   const schema = project.schema;
   const readOnly = !p.canEdit || cell.formula;
   const byPath = issuesByPath(view.issues, field.label);
-  const write = (v: unknown) =>
-    p.edit((proj) => {
-      const at = place(proj, p.at);
-      if (!at) return { ops: [] };
-      return new SheetGrid(proj, p.at.sheet).edit([{ row: at.row, col: at.col, input: cellText(proj.schema, field.type, v) }]);
-    });
-
-  // JSON that doesn't read is written as typed, so validation says what's wrong.
-  const writeText = (t: string) =>
-    p.edit((proj) => {
-      const at = place(proj, p.at);
-      return at ? new SheetGrid(proj, p.at.sheet).edit([{ row: at.row, col: at.col, input: t }]) : { ops: [] };
-    });
+  // Written as the grid writes a cell, by its position now: run here, or by the server.
+  const writeText = (input: string) => {
+    const s = project.wb.sheet(p.at.sheet);
+    p.apply([{ op: "sheet", sheet: s.name, pack: project.wb.packName(s.pack), edit: { kind: "cells", cells: [{ row: pos.row, col: pos.col, input }] } }]);
+  };
+  const write = (v: unknown) => writeText(cellText(schema, field.type, v));
+  // JSON that doesn't read is written as typed (writeText), so validation says what's wrong.
 
   return (
     <aside className="issues value-panel" aria-label={`${field.label}, as a form`}>

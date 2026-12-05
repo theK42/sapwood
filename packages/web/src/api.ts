@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -271,6 +271,9 @@ export class Api {
   };
   moveReview = (at: Place, ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) =>
     this.call<MoveReview | { validating: ValidationProgress }>("POST", `${placePath(at)}/move-review`, { ids, pack, ...opts });
+  schemaPreview = (at: Place, yaml: string, issues: boolean) => this.call<SchemaPreview | { validating: ValidationProgress }>("POST", `${placePath(at)}/schema-preview`, { yaml, issues });
+  ruleCheck = (at: Place, rule: RuleDef, yaml?: string) => this.call<RuleCheckJson>("POST", `${placePath(at)}/rule-check`, yaml === undefined ? { rule } : { rule, yaml });
+  rowPos = (at: Place, sheet: string, row: string) => this.call<{ row: number | null }>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows/${seg(row)}/pos`).then((r) => r.row);
   moveSuggestions = (at: Place, pack: string | null) =>
     this.call<MoveSuggestion[] | { validating: ValidationProgress }>("GET", `${placePath(at)}/move-suggestions${pack === null ? "" : `?pack=${encodeURIComponent(pack)}`}`);
   placing = (at: Place, type: string, pack: string) => this.call<PlacingJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/types/${seg(type)}/placing?pack=${encodeURIComponent(pack)}`);

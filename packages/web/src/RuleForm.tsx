@@ -3,8 +3,8 @@
 // typed, it's checked against the project as the schema being edited would leave it: whether
 // it reads, how many entities it checks, and which it flags, each a link to its form.
 
-import { useEffect, useMemo, useState } from "react";
-import { checkRule, type Project, type RuleDef, type Schema } from "@thek42/sapwood-core";
+import { useEffect, useRef, useState } from "react";
+import type { RuleCheckJson, RuleDef, Schema } from "@thek42/sapwood-core";
 import { plural } from "./hooks.ts";
 import { removeRule, setRule } from "./schemaEdit.ts";
 
@@ -13,8 +13,10 @@ interface Props {
   rule: RuleDef;
   canEdit: boolean;
   change(next: Schema): void;
-  /** The project to check the rule on: as applying the draft would leave it. */
-  checkOn: Project;
+  /** The rule checked on the project as applying the draft would leave it (here, or on the server): a new function when that changes. */
+  checkRule(rule: RuleDef): Promise<RuleCheckJson>;
+  /** Checked as it's typed; else when asked (a large project, read through the server). */
+  checkAsTyped: boolean;
   openEntity(type: string, id: string): void;
   close(): void;
 }
@@ -32,10 +34,25 @@ export function RuleForm(p: Props) {
     const t = setTimeout(() => setChecked(typed), 250);
     return () => clearTimeout(t);
   }, [typed]);
-  const result = useMemo(() => checkRule(p.checkOn, { ...rule, expr: checked }), [p.checkOn, rule.type, rule.severity, rule.message, checked]);
-  const invalid = result.issues.find((i) => i.code === "rule.invalid");
-  const flagged = result.issues.map((i, n) => ({ i, e: result.entities[n] ?? null })).filter((x) => x.i.code === "rule");
-  const unchecked = result.issues.map((i, n) => ({ i, e: result.entities[n] ?? null })).filter((x) => x.i.code === "rule.error");
+  // The last result stays while the next is on its way. Checked as typed, or (asTyped false)
+  // when asked: the expression then, against the project and draft then.
+  const [result, setResult] = useState<{ expr: string; r: RuleCheckJson } | null>(null);
+  const [asked, setAsked] = useState<{ expr: string; n: number } | null>(null);
+  const checkRule = useRef(p.checkRule);
+  checkRule.current = p.checkRule;
+  const want = p.checkAsTyped ? checked : (asked?.expr ?? null);
+  useEffect(() => {
+    if (want === null) return;
+    let gone = false;
+    checkRule.current({ ...rule, expr: want }).then(
+      (r) => !gone && setResult({ expr: want, r }),
+      (e: unknown) => !gone && setResult({ expr: want, r: { invalid: (e as Error).message, checked: 0, flagged: [], failed: 0, unchecked: 0, why: null } }),
+    );
+    return () => void (gone = true);
+  }, [p.checkAsTyped ? p.checkRule : asked?.n, rule.id, rule.type, rule.severity, rule.message, want]);
+  useEffect(() => setResult(null), [rule.id]);
+  useEffect(() => setAsked(null), [rule.id]);
+  const waiting = want !== null && result?.expr !== want;
   const what = rule.type ?? null;
   const commit = () => {
     if (expr !== null && expr.trim() !== rule.expr) set({ expr: expr.trim() });
@@ -97,37 +114,47 @@ export function RuleForm(p: Props) {
         </label>
       </div>
 
-      <h3 className="vf-h">Now{checked !== typed ? "…" : ""}</h3>
+      <h3 className="vf-h">Now{(p.checkAsTyped ? checked !== typed : false) || waiting ? "…" : ""}</h3>
+      {!p.checkAsTyped && (
+        <p className="small">
+          <button className="button quiet small" onClick={() => setAsked({ expr: typed, n: (asked?.n ?? 0) + 1 })} disabled={waiting}>
+            {waiting ? "Checking…" : result ? "Check it again" : "Check it"}
+          </button>{" "}
+          <span className="muted">{result && result.expr !== typed ? "The result is for the expression as it was." : "On a project this large, it takes a while."}</span>
+        </p>
+      )}
       <div className="rule-results" aria-live="polite">
-        {invalid ? (
-          <p className="vf-bad small">The expression doesn't work: {strip(invalid.message)}</p>
+        {result === null ? (
+          p.checkAsTyped ? <p className="muted small">Checking…</p> : null
+        ) : result.r.invalid !== null ? (
+          <p className="vf-bad small">The expression doesn't work: {strip(result.r.invalid)}</p>
         ) : what === null ? (
-          flagged.length ? <p className="small">It fails: “{rule.message}” would show as {rule.severity === "error" ? "an error" : "a warning"}.</p> : unchecked.length ? <p className="vf-bad small">It can't be checked: {strip(unchecked[0]!.i.message)}</p> : <p className="small">It passes.</p>
+          result.r.failed ? <p className="small">It fails: “{rule.message}” would show as {rule.severity === "error" ? "an error" : "a warning"}.</p> : result.r.unchecked ? <p className="vf-bad small">It can't be checked: {strip(result.r.why ?? "")}</p> : <p className="small">It passes.</p>
         ) : (
           <>
             <p className="small">
-              It checks {plural(result.checked, `active ${what}`, `active ${what}s`)}: {flagged.length === 0 ? "none flagged." : `${plural(flagged.length, "flagged", "flagged")}, each as ${rule.severity === "error" ? "an error" : "a warning"}.`}
+              It checks {plural(result.r.checked, `active ${what}`, `active ${what}s`)}: {result.r.failed === 0 ? "none flagged." : `${plural(result.r.failed, "flagged", "flagged")}, each as ${rule.severity === "error" ? "an error" : "a warning"}.`}
             </p>
-            {flagged.length > 0 && (
+            {result.r.failed > 0 && (
               <ul className="move-list small">
-                {flagged.slice(0, 20).map(({ e }, n) => (
+                {result.r.flagged.slice(0, 20).map((e, n) => (
                   <li key={n}>
-                    {e?.id ? (
+                    {e.id ? (
                       <button className="link" onClick={() => p.openEntity(e.type, e.id!)}>
                         {e.id}
                       </button>
                     ) : (
                       "(no ID)"
                     )}{" "}
-                    <span className="muted">{e?.type}</span>
+                    <span className="muted">{e.type}</span>
                   </li>
                 ))}
-                {flagged.length > 20 && <li className="muted">…and {flagged.length - 20} more</li>}
+                {result.r.failed > 20 && <li className="muted">…and {result.r.failed - 20} more</li>}
               </ul>
             )}
-            {unchecked.length > 0 && (
+            {result.r.unchecked > 0 && (
               <p className="vf-bad small">
-                {plural(unchecked.length, "entity", "entities")} couldn't be checked: {strip(unchecked[0]!.i.message)}
+                {plural(result.r.unchecked, "entity", "entities")} couldn't be checked: {strip(result.r.why ?? "")}
               </p>
             )}
           </>

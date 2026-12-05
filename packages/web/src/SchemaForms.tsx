@@ -6,7 +6,7 @@
 // Alt+↑↓ (reorder.tsx); like any change, it's applied with the rest.
 
 import { useEffect, useState } from "react";
-import { formatType, type EnumDef, type FieldDef, type FieldType, type Project, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
+import { formatType, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
 import { RuleForm } from "./RuleForm.tsx";
 import { useReorder } from "./reorder.tsx";
 import type { WizardDef } from "@thek42/sapwood-core";
@@ -30,8 +30,10 @@ interface Props {
   change(next: Schema, select?: { section: Section | "rules"; name: string }): void;
   selected: Selected | null;
   select(s: Selected | null): void;
-  /** Rules are checked on this: the project as applying the draft would leave it. */
-  checkOn: Project;
+  /** A rule checked on the project as applying the draft would leave it: a new function when that changes. */
+  checkRule(rule: RuleDef): Promise<RuleCheckJson>;
+  /** Rules are checked as they're typed (a project held here); else when asked (on the server, where it takes a while). */
+  checkAsTyped: boolean;
   openEntity(type: string, id: string): void;
   /** Wizards are edited as YAML: switch to the YAML tab. */
   openYaml(): void;
@@ -135,7 +137,7 @@ export function SchemaForms(p: Props) {
         {!sel ? (
           <p className="muted pad">Pick a definition on the left{p.canEdit ? ", or add one" : ""}.</p>
         ) : rule ? (
-          <RuleForm schema={p.schema} rule={rule} canEdit={p.canEdit} change={(n) => p.change(n)} checkOn={p.checkOn} openEntity={p.openEntity} close={() => p.select(null)} />
+          <RuleForm schema={p.schema} rule={rule} canEdit={p.canEdit} change={(n) => p.change(n)} checkRule={p.checkRule} checkAsTyped={p.checkAsTyped} openEntity={p.openEntity} close={() => p.select(null)} />
         ) : wizard ? (
           <WizardView w={wizard} canEdit={p.canEdit} openYaml={p.openYaml} />
         ) : sel.section === "rules" || sel.section === "wizards" ? null : (

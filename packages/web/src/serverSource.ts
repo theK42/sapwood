@@ -16,7 +16,7 @@ import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
-type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing" | "wizardPreview" | "moveReview" | "moveSuggestions">;
+type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "applySchema" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing" | "wizardPreview" | "moveReview" | "moveSuggestions" | "schemaPreview" | "ruleCheck" | "rowPos">;
 type OutlineFrom = OutlineSentJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
@@ -107,6 +107,9 @@ export class ServerSource implements Source {
       wizardPreview: (name, params, cursor) => api.wizardPreview(at, name, params, cursor),
       moveReview: (ids, pack, opts) => api.moveReview(at, ids, pack, opts),
       moveSuggestions: (pack) => api.moveSuggestions(at, pack),
+      schemaPreview: (yaml, issues) => api.schemaPreview(at, yaml, issues),
+      ruleCheck: (rule, yaml) => api.ruleCheck(at, rule, yaml),
+      rowPos: (sheet, row) => api.rowPos(at, sheet, row),
     };
     this.outline = outline;
     this.rev = json.task?.rev ?? null;
@@ -177,6 +180,11 @@ export class ServerSource implements Source {
         throw e;
       }
     });
+  }
+
+  /** A schema change, as YAML (DESIGN §5.8), applied by the server in the task. */
+  applySchema(yaml: string, force: boolean): Promise<TaskInfo> {
+    return this.queue(async (task) => (await this.api.applySchema(task, yaml, force)).task);
   }
 
   /** Undo (redo) the task's last change, yours or anyone's, as the server has it. */

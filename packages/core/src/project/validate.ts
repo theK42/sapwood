@@ -227,6 +227,24 @@ function advance(project: Project, job: Job, until: number): boolean {
   }
 }
 
+/** What validation holds for a project, kept across a trial that changes the schema and changes it back (Project.trialTakenBack). */
+export interface KeptValidation {
+  readonly held: Held | undefined;
+  readonly job: Job | undefined;
+}
+
+export function keepValidation(project: Project): KeptValidation {
+  return { held: held.get(project), job: jobs.get(project) };
+}
+
+/** Put back what validation held before such a trial: the project's content, and its schema object, are as they were. */
+export function putBackValidation(project: Project, k: KeptValidation): void {
+  if (k.held) held.set(project, k.held);
+  else held.delete(project);
+  if (k.job) jobs.set(project, k.job);
+  else jobs.delete(project);
+}
+
 /**
  * Whether validating the project now would read all of it (it hasn't been validated, its
  * schema changed, or a change had everything read again): a full validation, which

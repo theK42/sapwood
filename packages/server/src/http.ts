@@ -17,6 +17,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
   ApiError, checkOps, docToJson, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter, type SearchLimits,
   type ApiErrorCode, type ExportFile, type JsonValue, type Patch, type QueryOptions,
+  type RuleDef,
 } from "@thek42/sapwood-core";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
 import { Events } from "./events.ts";
@@ -860,6 +861,36 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (wait) return (want(p), c.json(wait));
     return c.json(p.s.previewMove(c.req.queries("ids") ?? [], c.req.query("pack") ?? "", sheet ? { sheet } : {}));
   });
+  /**
+   * What applying an edited schema would do (DESIGN §5.8), as the schema page shows it: a body
+   * of `{ yaml, issues? }`; `issues: false` for the plan alone, without the issues it adds or
+   * clears (which apply it as a trial: seconds on a large project). Changes nothing.
+   */
+  app.post(`${prefix}/schema-preview`, async (c) => {
+    const b = (await c.req.json().catch(() => null)) as { yaml?: unknown; issues?: unknown } | null;
+    if (typeof b?.yaml !== "string") throw new ApiError("bad-value", "yaml is the schema's text");
+    if (b.issues !== undefined && typeof b.issues !== "boolean") throw new ApiError("bad-value", "issues is true or false");
+    const p = place(c);
+    if (b.issues === false) return c.json(p.s.previewSchema(b.yaml, { issues: false }));
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.previewSchema(b.yaml));
+  });
+  /**
+   * A rule checked (DESIGN §5.7), as the rule form shows it: a body of `{ rule, yaml? }`, on the
+   * project as the edited schema `yaml` would leave it. Changes nothing.
+   */
+  app.post(`${prefix}/rule-check`, async (c) => {
+    const b = (await c.req.json().catch(() => null)) as { rule?: Record<string, unknown>; yaml?: unknown } | null;
+    const r = b?.rule;
+    if (!r || typeof r !== "object" || typeof r.expr !== "string" || typeof r.message !== "string" || (r.severity !== "error" && r.severity !== "warning") || (r.type !== undefined && typeof r.type !== "string"))
+      throw new ApiError("bad-value", "rule is a rule: { type?, severity, expr, message }");
+    if (b.yaml !== undefined && typeof b.yaml !== "string") throw new ApiError("bad-value", "yaml is the schema's text");
+    const rule = { id: typeof r.id === "string" ? r.id : "r", severity: r.severity, expr: r.expr, message: r.message, ...(r.type !== undefined ? { type: r.type as string } : {}) } as RuleDef;
+    return c.json(place(c).s.checkRule(rule, b.yaml as string | undefined));
+  });
+  /** Where a row is now, 0-based, by its ID: `{ row }`, null once it's gone. */
+  app.get(`${prefix}/sheets/:sheet/rows/:row/pos`, (c) => c.json({ row: place(c).s.rowPos(c.req.param("sheet")!, c.req.param("row")!) }));
   /** The export's files (§10), each with the ETag its download will carry. */
   app.get(`${prefix}/export`, (c) => {
     const files = place(c).files(c.req.query("allowInvalid") === "1");

@@ -6,6 +6,7 @@ export * from "./api/where.ts";
 export * from "./api/move.ts";
 export * from "./api/suggest.ts";
 export * from "./api/wizard.ts";
+export * from "./api/schemaPreview.ts";
 export * from "./api/view.ts";
 export * from "./api/search.ts";
 export * from "./api/form.ts";

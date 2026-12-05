@@ -3,10 +3,10 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type MoveReview, type MoveSuggestion, type PlacingJson, type TypeRowsJson, type WizardCursor, type WizardReport, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type MoveReview, type MoveSuggestion, type RuleCheckJson, type RuleDef, type SchemaPreview, type PlacingJson, type TypeRowsJson, type WizardCursor, type WizardReport, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
-/** Projects with more rows than this are read through the server. Measured (DESIGN §12.4 step 5): the local source pays for itself only to about 25k rows; kept at 200k until the schema page and value panel read through the server. */
-export const LOCAL_MAX_ROWS = 200_000;
+/** Projects with more rows than this are read through the server. Measured (DESIGN §12.4 step 5): the local source pays for itself only to about 25k rows. */
+export const LOCAL_MAX_ROWS = 25_000;
 
 /** Rows read at a time. */
 export const ROWS_CHUNK = 200;
@@ -74,6 +74,12 @@ export interface Reads {
   moveReview(ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }): Promise<MoveReview | Validating>;
   /** Entities that could move down the pack tree: in a pack and below, or anywhere. */
   moveSuggestions(pack: string | null): Promise<MoveSuggestion[] | Validating>;
+  /** What applying an edited schema would do, changing nothing (the schema page); `issues`: the issues it adds and clears too, seconds on a large project. */
+  schemaPreview(yaml: string, issues: boolean): Promise<SchemaPreview | Validating>;
+  /** A rule checked on the project as an edited schema (`yaml`) would leave it (the rule form). */
+  ruleCheck(rule: RuleDef, yaml?: string): Promise<RuleCheckJson>;
+  /** Where a row is now, 0-based, by its ID; null once it's gone. */
+  rowPos(sheet: SheetId, row: RowId): Promise<number | null>;
 }
 
 /** Reads answered from a project held here (validated in full at once: it's small). */
@@ -138,6 +144,15 @@ export class LocalReads implements Reads {
   }
   moveSuggestions(pack: string | null): Promise<MoveSuggestion[] | Validating> {
     return Promise.resolve(this.api().suggestMoves(pack === null ? {} : { pack }));
+  }
+  schemaPreview(yaml: string, issues: boolean): Promise<SchemaPreview | Validating> {
+    return Promise.resolve().then(() => (issues ? this.api().previewSchema(yaml) : new Sapwood(this.project()).previewSchema(yaml, { issues })));
+  }
+  ruleCheck(rule: RuleDef, yaml?: string): Promise<RuleCheckJson> {
+    return Promise.resolve().then(() => new Sapwood(this.project()).checkRule(rule, yaml));
+  }
+  rowPos(sheet: SheetId, row: RowId): Promise<number | null> {
+    return Promise.resolve(new Sapwood(this.project()).rowPos(sheet, row));
   }
 }
 

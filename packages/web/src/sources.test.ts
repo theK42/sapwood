@@ -3,7 +3,7 @@
 // The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { cloneDoc, docToJson, loadProject, Sapwood, type IdTarget, type Patch, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { cloneDoc, docToJson, loadProject, Sapwood, type IdTarget, type Patch, type RuleDef, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
 import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
 import { Api, ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
@@ -47,6 +47,9 @@ function server(p: Project) {
     wizardPreview: async (_at: Place, name: string, params: Record<string, unknown>, cursor?: WizardCursor) => s.previewWizard(name, params, cursor ? { cursor } : {}),
     moveReview: async (_at: Place, ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) => s.reviewMove(ids, pack, opts),
     moveSuggestions: async (_at: Place, pack: string | null) => s.suggestMoves(pack === null ? {} : { pack }),
+    schemaPreview: async (_at: Place, yaml: string, issues: boolean) => s.previewSchema(yaml, { issues }),
+    ruleCheck: async (_at: Place, rule: RuleDef, yaml?: string) => s.checkRule(rule, yaml),
+    rowPos: async (_at: Place, sheet: string, row: string) => s.rowPos(sheet, row),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
@@ -91,7 +94,7 @@ function shown(g: SheetGrid) {
   for (let r = 0; r < g.liveRows; r++) {
     const type = g.rowType(r);
     out.push({ r, id: g.rowId(r), class: g.rowClass(r), level: g.rowLevel(r), kept: g.keptHere(r) });
-    for (let c = 0; c < g.cols; c++) out.push({ r, c, cell: g.cell(r, c), spill: g.spillAt(r, c), name: g.columnName(type, c), field: g.fieldAt(r, c)?.label ?? null, ref: g.refAt(r, c) });
+    for (let c = 0; c < g.cols; c++) out.push({ r, c, cell: g.cell(r, c), spill: g.spillAt(r, c), name: g.columnName(type, c), field: g.fieldAt(r, c)?.label ?? null, ref: g.refAt(r, c), issues: g.cellIssues(r, c) });
   }
   return { out, counts: g.counts, issues: g.issueCells(), rows: g.rows, cols: g.cols, name: g.name, kind: g.kind };
 }
@@ -184,7 +187,7 @@ describe("the grid, from either source", () => {
 describe("the grid, through the real server", () => {
   it("shows the same, cell by cell, as the project held here", async () => {
     const p = krbsg();
-    new SheetGrid(p, p.sheetId("Weapons")).edit([{ row: 1, col: 6, input: "=F2/E2" }, { row: 2, col: 4, input: "lots" }]);
+    new SheetGrid(p, p.sheetId("Weapons")).edit([{ row: 1, col: 6, input: "=F2/E2" }, { row: 2, col: 4, input: "lots" }, { row: 3, col: 2, input: "[1," }]);
     new Sapwood(p).validate();
     const local = new LocalView(() => p);
     const src = await ServerSource.open(await realServer(p), { branch: "main" });
@@ -432,6 +435,34 @@ for (const [via, open] of opens)
         expect(await src.reads.moveReview(ids, pack, {})).toEqual(a);
       }
       expect(await src.reads.moveSuggestions(null)).toEqual(await here.moveSuggestions(null));
+    });
+  });
+
+for (const [via, open] of opens)
+  describe(`the schema page's preview and rule check, and a row's position, from either source, ${via}`, () => {
+    it("are the same", async () => {
+      const p = krbsg();
+      const here = new LocalReads(() => p);
+      const src = await open(p);
+      const yaml = new Sapwood(p).schemaYaml();
+      const edited = [
+        yaml,
+        yaml.replace('type: "ref<Shader>"', 'type: "ref<Nope>"'),
+        yaml.replace(/\n\s*cooldown:[^\n]*/, "").replace(/, cooldown: "\{cooldown\}"/, ""),
+        yaml.replace(/(\n(\s*)height:[^\n]*)/, "$1\n$2frames: { type: int }"),
+      ];
+      for (const y of edited) for (const issues of [false, true]) expect(await src.reads.schemaPreview(y, issues)).toEqual(await here.schemaPreview(y, issues));
+      expect(await here.schemaPreview(edited[2]!, true)).toMatchObject({ problems: [], scratch: [expect.objectContaining({ sheet: "Weapons" })] });
+      const rule = { id: "r9", type: "Sprite", severity: "warning" as const, expr: "=frames < 64", message: "Small" };
+      for (const y of [undefined, edited[3]]) expect(await src.reads.ruleCheck(rule, y)).toEqual(await here.ruleCheck(rule, y));
+      expect(await here.ruleCheck(rule, edited[3])).toMatchObject({ invalid: null, unchecked: 0 });
+      const w = p.sheetId("Weapons");
+      const rows = p.wb.sheet(w).rows.liveIds();
+      for (const r of [rows[0]!, rows.at(-1)!]) expect(await src.reads.rowPos(w, r)).toBe(await here.rowPos(w, r));
+      expect(await here.rowPos(w, rows.at(-1)!)).toBe(rows.length - 1);
+      expect(await src.reads.rowPos(w, "nope")).toBeNull();
+      // Nothing was changed by them.
+      expect(new Sapwood(p).schemaYaml()).toBe(yaml);
     });
   });
 

@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { formatSchema, loadProject, parseSchema, type Schema } from "@thek42/sapwood-core";
-import { previewSchema } from "./schema.ts";
+import { formatSchema, loadProject, parseSchema, Sapwood, type Schema } from "@thek42/sapwood-core";
 import { addDef, addField, addRule, constraintsFor, defOf, moveDef, moveField, removeField, removeRule, renameDef, renameMember, setDef, setField, setRule } from "./schemaEdit.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
@@ -10,7 +9,7 @@ const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml"))
 const through = (p: ReturnType<typeof krbsg>, s: Schema) => {
   const text = formatSchema(s);
   const back = parseSchema(text, { existing: p.doc.schema });
-  return { text, schema: back.schema, issues: back.issues, preview: previewSchema(p, text) };
+  return { text, schema: back.schema, issues: back.issues, preview: new Sapwood(p).previewSchema(text) };
 };
 
 describe("the schema editor's forms", () => {

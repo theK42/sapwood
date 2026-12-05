@@ -8,7 +8,7 @@
 // they made and their inverse, for a task to record and undo.
 
 import { bind, BindError, render, type Host } from "../formula/bind.ts";
-import type { Content } from "../formula/content.ts";
+import { stableJson, type Content } from "../formula/content.ts";
 import { Engine, parseInput, type SavedValue } from "../formula/engine.ts";
 import { Workbook, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import { colToNumber, FormulaSyntaxError, parseFormula } from "../formula/parse.ts";
@@ -177,6 +177,12 @@ type RowRead =
  * Rows whose reading may have changed since validation last asked (Project.takeReadChanges):
  * everything, whole sheets, or rows (with their sheets).
  */
+/** What a trial leaves to be put back (Project.trialMark). */
+export interface TrialMark {
+  readonly schema: Doc["schema"];
+  readonly log: ReadChanges;
+}
+
 export interface ReadChanges {
   all: boolean;
   sheets: Set<SheetId>;
@@ -1007,6 +1013,33 @@ export class Project {
       }
       for (const [sheet, rows] of bySheet) this.forgetReads(sheet, rows);
     }
+  }
+
+  /**
+   * Before a trial (Sapwood's previews: a change made and taken back at once), what validation
+   * relies on: the schema and the rows still to be read again. See trialTakenBack.
+   */
+  trialMark(): TrialMark {
+    this.refreshReads();
+    const log = this.readLog;
+    return { schema: this.doc.schema, log: { all: log.all, sheets: new Set(log.sheets), rows: new Map(log.rows) } };
+  }
+
+  /**
+   * After a trial taken back: if it changed the schema and changed it back, the schema as it
+   * was (the same object, so validation's index holds) and only the rows that were to be read
+   * again before it. A schema change has every row read again, and so would its undoing:
+   * seconds on a large project, for each preview. Content is as it was, so what validation
+   * holds is still true: put it back too (putBackValidation). Whether it did.
+   */
+  trialTakenBack(mark: TrialMark): boolean {
+    if (this.doc.schema === mark.schema || stableJson(this.doc.schema) !== stableJson(mark.schema)) return false;
+    this.doc.schema = mark.schema;
+    this.engine.takeChangedRows(); // the recalculations of the change and its undoing: values as they were
+    this.reads.clear();
+    this.shapes.clear();
+    this.readLog = mark.log;
+    return true;
   }
 
   /** Whether takeReadChanges would say everything is to be read again, without taking the changes. */

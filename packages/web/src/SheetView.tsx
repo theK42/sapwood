@@ -710,8 +710,7 @@ function SheetMenu(p: {
   const type = rowType && !g.project.schema.types.get(rowType)?.def.singleton ? rowType : null;
   const quote = (id: string) => `“${id.length > 24 ? id.slice(0, 23) + "…" : id}”`;
   const about = [
-    // The panels and forms read the whole project: not yet for one read through the server.
-    ...(c && g.whole && g.cell(c.row, c.col).panel ? [item(p.canEdit ? "Edit in the panel" : "Show in the panel", true, p.openPanel)] : []),
+    ...(c && g.cell(c.row, c.col).panel ? [item(p.canEdit ? "Edit in the panel" : "Show in the panel", true, p.openPanel)] : []),
     ...(ids.defines ? [item(`Find references to ${quote(ids.defines)}`, true, () => p.navigate((s) => s.findRefs(ids.defines!)))] : []),
     ...ids.names.slice(0, 3).flatMap((id) => [
       item(`Go to ${quote(id)}`, true, () => p.navigate((s) => s.goToDefinition(id))),

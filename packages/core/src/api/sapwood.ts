@@ -18,19 +18,20 @@ import type { SavedValue } from "../formula/engine.ts";
 import { entitiesWithId, followMove, moveReach, readsMoved, type Moved, type ReachBreak } from "./move.ts";
 import { suggestMoves, type MoveSuggestion } from "./suggest.ts";
 import { planWizard } from "./wizard.ts";
+import { describeSchemaOps, issuesMinus, NO_PREVIEW, PREVIEW_ISSUES, ruleCheckJson, type RuleCheckJson, type SchemaPreview } from "./schemaPreview.ts";
 import { applyOp, undoAll, type Op } from "../ops/ops.ts";
 import { renameFieldMentions, renameIdFormulas, renameMemberMentions, renameTypeMentions, type Mention } from "../ops/rename.ts";
 import { isSection, schemaNodes } from "../ops/schema.ts";
 import { schemaChanges, schemaRemovals, schemaRenames } from "../ops/schemaDiff.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
-import type { FieldDef, FieldType, Schema } from "../schema/model.ts";
+import type { FieldDef, FieldType, RuleDef, Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
 import { canSplit, canSpread, fieldColumns, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify } from "../project/rows.ts";
-import { fullValidationDue, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
+import { checkRule as checkRuleOn, fullValidationDue, keepValidation, putBackValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -309,6 +310,12 @@ const badSchema = (bad: SchemaIssue[]): ApiError =>
 /** The most rows one read of a sheet gives (Sapwood.rows). */
 export const ROWS_PAGE = 1000;
 
+/** A schema text refused, as the preview says it: "The schema has problems:\n- a\n- b", or one message. */
+function problemsOf(e: ApiError): SchemaPreview {
+  const lines = e.message.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+  return { ...NO_PREVIEW, problems: lines.length ? lines : [e.message] };
+}
+
 export class Sapwood {
   readonly project: Project;
   private done: Change[] = [];
@@ -524,6 +531,14 @@ export class Sapwood {
   /** `searchCells` a slice at a time: it yields where it can pause (`cellSearch`). */
   cellSearch(query: string, limit?: number): Generator<void, CellSearchJson> {
     return cellSearch(this.project, query, limit);
+  }
+
+  /** Where a row is now, 0-based, by its ID; null once it's gone. */
+  rowPos(sheet: SheetId, row: RowId): number | null {
+    const s = this.project.wb.sheets.get(sheet);
+    if (!s) throw new ApiError("not-found", `No sheet ${sheet}`);
+    const at = s.rows.posOf(row);
+    return at === null ? null : at - 1;
   }
 
   /** The form of the entity on a row, by the row's ID (`formAt`); null when the row isn't an entity's. */
@@ -957,6 +972,76 @@ export class Sapwood {
   }
 
   /**
+   * What applying an edited schema would do (the schema page's preview, DESIGN §5.8), changing
+   * nothing: applied (with force) as a trial, and its issues compared with validation's now.
+   */
+  previewSchema(yaml: string, opts: { issues?: boolean } = {}): SchemaPreview {
+    const old = this.project.doc.schema;
+    if (opts.issues === false)
+      try {
+        // The plan alone: nothing applied, so no formula recalculated nor row read again.
+        const extra = { rules: [] as string[], scratch: [] as CellAddress[], notes: [] as string[] };
+        const planned = this.schemaPlan(yaml, true, extra);
+        if (planned.ops.length === 0) return { ...NO_PREVIEW, same: true, notes: extra.notes };
+        const next = checkSchemaText(yaml, old).schema;
+        return { ...NO_PREVIEW, changes: describeSchemaOps(old, next, planned.ops), scratch: extra.scratch, formulas: planned.formulas ?? [], rules: extra.rules, notes: extra.notes, checked: false };
+      } catch (e) {
+        if (e instanceof OpError) return problemsOf(new ApiError("bad-schema", e.message));
+        if (!(e instanceof ApiError)) throw e;
+        return problemsOf(e);
+      }
+    const before = [...validate(this.project).issues];
+    try {
+      return this.trial(() => {
+        const c = this.applySchema(yaml, { force: true });
+        if (c.ops.length === 0) return { ...c, report: { ...NO_PREVIEW, same: true, notes: c.notes } };
+        const after = validate(this.project).issues;
+        const added = issuesMinus(after, before);
+        const report: SchemaPreview = {
+          ...NO_PREVIEW,
+          changes: describeSchemaOps(old, this.project.doc.schema, c.ops),
+          scratch: c.scratch,
+          formulas: c.formulas,
+          rules: c.rules,
+          notes: c.notes,
+          issues: added.slice(0, PREVIEW_ISSUES).map((i) => this.issueJson(i)),
+          added: added.length,
+          fixed: issuesMinus(before, after).length,
+        };
+        return { ...c, report };
+      });
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      return problemsOf(e);
+    }
+  }
+
+  /**
+   * A rule checked (the rule form, DESIGN §5.7): on the project as an edited schema would leave
+   * it, as a trial, when `yaml` changes more than rules and wizards (which change no data);
+   * else, or if the text doesn't apply, on the project as it is.
+   */
+  checkRule(rule: RuleDef, yaml?: string): RuleCheckJson {
+    const run = () => ruleCheckJson(checkRuleOn(this.project, rule));
+    if (yaml === undefined || !this.changesData(yaml)) return run();
+    try {
+      return this.trial(() => ({ ...this.applySchema(yaml, { force: true }), report: run() }));
+    } catch (e) {
+      if (e instanceof ApiError) return run();
+      throw e;
+    }
+  }
+
+  /** Whether an edited schema changes more than rules and wizards; false if it doesn't read. */
+  private changesData(yaml: string): boolean {
+    const now = this.project.doc.schema;
+    const { schema, issues } = parseSchema(yaml, { existing: now });
+    if (issues.length > 0) return false;
+    const data = (s: Schema) => JSON.stringify({ ...s, rules: [], wizards: [] });
+    return data(schema) !== data(now);
+  }
+
+  /**
    * A change's report, the change taken back at once: made on the project itself and undone
    * before anything else runs, rather than on a copy, which a large project would take
    * seconds to build (DESIGN §12.4 step 5). The undo history is left as it was.
@@ -964,8 +1049,11 @@ export class Sapwood {
   private trial<R>(run: () => Change & { report: R }): R {
     const done = this.done.length;
     const undone = this.undone;
+    const mark = this.project.trialMark();
+    const kept = keepValidation(this.project);
     const r = run();
     this.project.apply(r.inverse);
+    if (this.project.trialTakenBack(mark)) putBackValidation(this.project, kept);
     this.done.length = done;
     this.undone = undone;
     return r.report;

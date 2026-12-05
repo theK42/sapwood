@@ -1,19 +1,19 @@
 // The schema editor (DESIGN §5.8): the schema as YAML, edited as a working copy. Beside it,
-// what applying it would do, worked out on a copy of the project as it's typed: problems
+// what applying it would do, worked out as it's typed through the source (here, or on the
+// server, as a trial on the project: applied and taken back): problems
 // with the text, data cells that would become scratch, formulas and rules a rename leaves
 // alone, and issues added or cleared. Applying sends the YAML to the server, as the CLI's
 // `schema apply` does, into your task. Editing needs the Developer role (§11.2); anyone can read.
 
-import { useEffect, useMemo, useState } from "react";
-import { formatSchema, parseSchema, Sapwood, type CellAddress, type Schema } from "@thek42/sapwood-core";
-import type { LocalSource } from "./head.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatSchema, parseSchema, type CellAddress, type RuleDef, type Schema, type SchemaPreview } from "@thek42/sapwood-core";
+import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
-import { previewSchema } from "./schema.ts";
 import { SchemaForms, type Selected } from "./SchemaForms.tsx";
 import type { Section } from "./schemaEdit.ts";
 
 interface Props {
-  source: LocalSource;
+  source: Source;
   /** A Developer, in a task that can be edited (or one to be made). */
   canEdit: boolean;
   /** Send the YAML; the reason if it's refused. */
@@ -25,8 +25,8 @@ interface Props {
 
 export function SchemaPage(p: Props) {
   const tick = useSource(p.source);
-  const project = p.source.project;
-  const current = useMemo(() => new Sapwood(project).schemaYaml(), [project, tick]);
+  const project = p.source.outline.project;
+  const current = useMemo(() => formatSchema(project.doc.schema), [project, tick]);
   const [draft, setDraft] = useState<string | null>(null);
   const text = draft ?? current;
   // The preview follows the typing, a moment behind.
@@ -35,7 +35,27 @@ export function SchemaPage(p: Props) {
     const t = setTimeout(() => setChecked(text), 300);
     return () => clearTimeout(t);
   }, [text]);
-  const preview = useMemo(() => (draft === null || checked === current ? null : previewSchema(project, checked)), [project, tick, checked, current, draft === null]);
+  // Asked of the source, again as the project changes; the last stays meanwhile, and counts once it's for the text checked.
+  // Held here, the issues it adds are worked out as it's typed; through the server (a large
+  // project, where that takes seconds), the plan alone, and the issues when asked for.
+  const held = p.source.project !== null;
+  const [issuesFor, setIssuesFor] = useState<string | null>(null);
+  const withIssues = held || issuesFor === checked;
+  const [asked, setAsked] = useState<{ text: string; preview: SchemaPreview | null; waiting: string | null } | null>(null);
+  const changed = draft !== null && checked !== current;
+  useEffect(() => {
+    if (!changed) return setAsked(null);
+    let gone = false;
+    p.source.reads.schemaPreview(checked, withIssues).then(
+      (r) => !gone && setAsked("validating" in r ? { text: checked, preview: null, waiting: `Validating the project (${r.validating.done} of ${r.validating.total} sheets): the preview comes when it's done.` } : { text: checked, preview: r, waiting: null }),
+      (e: unknown) => !gone && setAsked({ text: checked, preview: null, waiting: (e as Error).message }),
+    );
+    return () => void (gone = true);
+  }, [p.source, tick, checked, changed, withIssues]);
+  const preview = changed && asked?.text === checked ? asked.preview : null;
+  const waiting = changed ? (asked?.text === checked ? asked.waiting : "Working it out…") : null;
+  // Rules are checked on the project as the text checked would leave it.
+  const checkRule = useCallback((rule: RuleDef) => p.source.reads.ruleCheck(rule, draft === null ? undefined : checked), [p.source, tick, checked, draft === null]);
   const [scratchOk, setScratchOk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -114,7 +134,8 @@ export function SchemaPage(p: Props) {
               change={change}
               selected={selected}
               select={setSelected}
-              checkOn={preview?.project ?? project}
+              checkRule={checkRule}
+              checkAsTyped={held}
               openEntity={p.openEntity}
               openYaml={() => setTab("yaml")}
             />
@@ -142,7 +163,9 @@ export function SchemaPage(p: Props) {
         <aside className="schema-preview" aria-label="What applying it would do">
           <h2>What applying it would do</h2>
           {result && <p className={result.startsWith("Applied") ? "small" : "vf-bad small"} role="status">{result}</p>}
-          {preview === null || preview.same ? (
+          {waiting !== null ? (
+            <p className="muted small">{waiting}</p>
+          ) : preview === null || preview.same ? (
             <p className="muted small">{draft === null ? "Nothing yet: edit the text, and this says what it would change." : "No change from the schema as it is."}</p>
           ) : preview.problems.length > 0 ? (
             <>
@@ -180,16 +203,27 @@ export function SchemaPage(p: Props) {
                   {n}
                 </p>
               ))}
-              {preview.issues.length > 0 ? (
+              {!preview.checked ? (
+                withIssues ? (
+                  <p className="small muted">Working out the issues it adds and clears: on a project this large, it takes a while…</p>
+                ) : (
+                  <p className="small">
+                    <button className="button quiet small" onClick={() => setIssuesFor(checked)}>
+                      Work out the issues it adds
+                    </button>{" "}
+                    <span className="muted">On a project this large, it takes a while.</span>
+                  </p>
+                )
+              ) : preview.issues.length > 0 ? (
                 <>
-                  <h3 className="vf-h">{plural(preview.issues.length, "new issue")}</h3>
+                  <h3 className="vf-h">{plural(preview.added, "new issue")}</h3>
                   <ul className="vf-issues move-issues">
                     {preview.issues.slice(0, 12).map((i, n) => (
                       <li key={n} className={i.level}>
                         {i.sheet && i.cell ? at({ sheet: i.sheet, cell: i.cell }) : null} {i.message}
                       </li>
                     ))}
-                    {preview.issues.length > 12 && <li className="muted">…and {preview.issues.length - 12} more</li>}
+                    {preview.added > 12 && <li className="muted">…and {preview.added - 12} more</li>}
                   </ul>
                 </>
               ) : (

@@ -113,6 +113,11 @@ export class SheetGrid {
     return out;
   }
 
+  /** A cell's issues, all of them (the value panel lists them). */
+  cellIssues(row: number, col: number): Issue[] {
+    return (this.data.row(row)?.issues ?? []).filter((i) => i.col === col).map(issueOf);
+  }
+
   /**
    * Each cell that shows an issue, the worst one, among the rows read so far; a row's own
    * issue shows on column A. The key names the cell by ID, so it holds as rows move.

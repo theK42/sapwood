@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type OutlineSentJson, type PackId, type Patch, type Project, type WizardCursor } from "@thek42/sapwood-core";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";
-import { HeadView, isLocal, type Source } from "./head.ts";
+import { HeadView, type Source } from "./head.ts";
 import { knownShape, ServerSource, serverOutline, totalRows } from "./serverSource.ts";
 import { LOCAL_MAX_ROWS } from "./view.ts";
 import { ChangesPage, CommitPage, HistoryPage } from "./History.tsx";
@@ -325,11 +325,6 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     })();
     return starting.current;
   };
-  const edit = (fn: (p: Project) => { ops: Op[] }) => {
-    if (remote) return setNotice("Not yet for a project this large.");
-    if (session) return void session.edit(fn);
-    void ensureSession().then((s) => s.edit(fn), (e: unknown) => alert((e as Error).message));
-  };
   /**
    * A change, as patches (DESIGN §12.4 step 5): run by core on your task's project here and
    * sent, as any edit is; or, for a project read through the server, sent for the server to
@@ -360,20 +355,22 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   // the task is read (so it shows); edits made meanwhile follow it in order.
   const startingTask = useRef<{ branch: string; task: Promise<TaskInfo> } | null>(null);
   const headWrites = useRef<Promise<unknown>>(Promise.resolve());
-  const applyThere = async (r: ServerSource, patches: Patch[]): Promise<string | null> => {
+  const applyThere = (r: ServerSource, patches: Patch[]): Promise<string | null> =>
+    sendThere(r, () => r.write(patches), async (id) => (await api.patches(id, patches)).task);
+  /** A write through the server: into the task read, or (at the head) into your task, started by the first. The reason, if refused. */
+  const sendThere = async (r: ServerSource, inTask: () => Promise<unknown>, toTask: (id: number) => Promise<TaskInfo>): Promise<string | null> => {
     try {
-      if (r.task !== null) await r.write(patches);
+      if (r.task !== null) await inTask();
       else {
         const job = headWrites.current.then(async () => {
-          if (current) return void (await api.patches(current.id, patches));
+          if (current) return void (await toTask(current.id));
           if (startingTask.current?.branch !== branch) {
             const task = api.newTask(branch);
             startingTask.current = { branch, task };
             task.catch(() => (startingTask.current = null));
           }
           const t = await startingTask.current!.task;
-          const w = await api.patches(t.id, patches);
-          setCurrent(w.task);
+          setCurrent(await toTask(t.id));
           loadTasks();
         });
         headWrites.current = job.catch(() => {});
@@ -397,8 +394,6 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   const mine = tasks.filter((t) => t.owner === me.login);
   const others = tasks.filter((t) => t.owner !== me.login);
   const source: Source | null = remote ?? session ?? head;
-  /** The source holding the whole project: what the features not yet read through the server need. */
-  const local = isLocal(source) ? source : null;
   const editHere = canEdit && (remote ? !current || current.state === "open" : session ? session.editable : true);
   // For Admins: how many are asking for access, on the Admin tab; looked at every minute.
   const [asking, setAsking] = useState(0);
@@ -567,7 +562,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
       />
       {remote && (
         <p className="large-note small muted" role="note">
-          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. An edit shows once the server has it. The schema page and the value panel aren't offered yet.
+          A large project ({totalLabel(remote)} rows): read through the server, the rows in view at a time. An edit shows once the server has it.
         </p>
       )}
       {notice && (
@@ -575,7 +570,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           {notice}
         </p>
       )}
-      <div className={side && (local || side.kind !== "value") ? "work with-issues" : "work"}>
+      <div className={side ? "work with-issues" : "work"}>
       {!source ? (
         <main className="body">
           <p className="muted">Loading…</p>
@@ -603,10 +598,6 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           history={showHistory}
           runWizard={runWizard}
         />
-      ) : !local && route.kind === "schema" ? (
-        <main className="body">
-          <p className="muted">Not yet for a project this large: open its sheets from the home page.</p>
-        </main>
       ) : route.kind === "type" && source ? (
         <TypeView
           key={route.name}
@@ -643,11 +634,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           history={(id) => showHistory({ kind: "entity", id })}
           runWizard={(name) => runWizard(name)}
         />
-      ) : route.kind === "schema" && local ? (
+      ) : route.kind === "schema" ? (
         <SchemaPage
-          source={local}
+          source={source}
           canEdit={editHere && (me.role === "developer" || me.role === "admin")}
           apply={async (yaml, force) => {
+            if (remote) return sendThere(remote, () => remote.applySchema(yaml, force), async (id) => (await api.applySchema(id, yaml, force)).task);
             try {
               return await (session ?? (await ensureSession())).applySchema(yaml, force);
             } catch (e) {
@@ -657,7 +649,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           back={() => go(branch)}
           openEntity={(type, id) => go(branch, { kind: "entities", type, id })}
           goTo={(sheetName, cell) => {
-            const s = [...local.project.wb.sheets.values()].find((x) => x.name === sheetName);
+            const s = [...source.outline.project.wb.sheets.values()].find((x) => x.name === sheetName);
             const m = /^([A-Z]+)(\d+)$/.exec(cell);
             if (s && m) goTo(s.id, Number(m[2]) - 1, colToNumber(m[1]!) - 1);
           }}
@@ -708,12 +700,12 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           }}
         />
       )}
-      {side?.kind === "value" && local && (
+      {side?.kind === "value" && source && (
         <ValuePanel
-          source={local}
+          source={source}
           at={side.at}
           canEdit={editHere}
-          edit={edit}
+          apply={applyOrSay}
           goTo={goTo}
           close={() => setSide(null)}
         />

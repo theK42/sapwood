@@ -236,6 +236,21 @@ describe("a server with a full validation under way", () => {
     expect((await get(`${b}/wizard-preview?wizard=Nope`)).status).toBe(404);
   });
 
+  it("has the schema preview say so too; it and the rule check leave no full validation due", async () => {
+    const { repo, get, post } = setup();
+    const b = "/api/branches/main";
+    const yaml = `${SCHEMA}  Extra: { fields: { a: int } }\n`;
+    expect((await post(`${b}/schema-preview`, { yaml })).json).toMatchObject({ validating: expect.any(Object) });
+    expect((await post(`${b}/schema-preview`, { yaml: 3 })).status).toBe(400);
+    expect((await post(`${b}/rule-check`, { rule: { expr: "=value >= 0" } })).status).toBe(400);
+    await repo.background.idle();
+    expect((await post(`${b}/schema-preview`, { yaml })).json).toMatchObject({ problems: [], changes: ["type Extra added"], added: 0 });
+    const rule = { type: "Item", severity: "warning", expr: "=value < 5990", message: "Big" };
+    expect((await post(`${b}/rule-check`, { rule, yaml })).json).toMatchObject({ invalid: null, checked: 30_000, failed: 50, flagged: expect.arrayContaining([{ type: "Item", id: "i5995" }]) });
+    // A schema changed and changed back keeps validation as it was: no full one is due.
+    expect((await get(`${b}/wizard-preview?wizard=Nope`)).status).toBe(404);
+  });
+
   it("waits for it when asked", async () => {
     const { get } = setup();
     expect((await get("/api/branches/main/validate?wait=1&limit=0")).status).toBe(200);
