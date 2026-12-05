@@ -3,8 +3,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc } from "../ops/doc.ts";
 import { loadProject } from "../project/load.ts";
 import { largeDoc } from "../testing/large.ts";
-import { longValidationDue, validationTuning } from "../project/validate.ts";
+import { keepValidation, longValidationDue, releaseValidation, validationTuning } from "../project/validate.ts";
 import { Sapwood } from "./sapwood.ts";
+import { issuesMinus } from "./schemaPreview.ts";
+import type { Issue } from "../project/project.ts";
+import fc from "fast-check";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => new Sapwood(loadProject(fixture("schema.yaml"), fixture("project.yaml")).project);
@@ -164,9 +167,10 @@ describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)",
   // A project large enough for validation and the rule to pause more than once (validation
   // by what changed pauses past validationTuning.slicedFrom rows to read again).
   const large = () => Sapwood.fromDoc(largeDoc({ rows: 12_000, formulas: 0.2 }));
-  const slicedFrom = validationTuning.slicedFrom;
-  beforeAll(() => void (validationTuning.slicedFrom = 1000));
-  afterAll(() => void (validationTuning.slicedFrom = slicedFrom));
+  // And what's held is copied for a schema's trial a few hundred entries at a time.
+  const tuning = { ...validationTuning };
+  beforeAll(() => void Object.assign(validationTuning, { slicedFrom: 1000, copySlice: 500 }));
+  afterAll(() => void Object.assign(validationTuning, tuning));
   // A required field for every type: every row is read again, and every entity has an issue.
   const grade = (s: Sapwood) => s.schemaYaml().replace(/(\n(\s*)fields:\n)/g, "$1$2  grade: { type: int, required: true }\n");
   const entities = (s: Sapwood) => ["Character", "Item", "Line", "Event", "Str"].reduce((n, t) => n + s.query(t).length, 0);
@@ -195,6 +199,30 @@ describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)",
     expect(check.value.checked).toBe(s.query("Item").length);
   }, 60_000);
 
+  it("pause to copy what's held, though few rows are read again", () => {
+    const s = large();
+    s.validate();
+    const yaml = s.schemaYaml().replace(/(\n  Character:\n    id: \w+\n    fields:\n)/, "$1      grade: { type: int, required: true }\n");
+    expect(yaml).not.toBe(s.schemaYaml());
+    const characters = s.query("Character").length;
+    expect(characters).toBeLessThan(validationTuning.slicedFrom);
+    // As a trial (what's held kept as it is), it's a long validation: the copy is.
+    const kept = keepValidation(s.project, true);
+    s.applySchema(yaml, { force: true });
+    expect(longValidationDue(s.project)).toBe(true);
+    const copySlice = validationTuning.copySlice;
+    validationTuning.copySlice = 1e9; // a project too small for the copy to count
+    expect(longValidationDue(s.project)).toBe(false);
+    validationTuning.copySlice = copySlice;
+    releaseValidation(kept);
+    expect(s.undo()).toBe(true);
+    s.validate();
+    const preview = steps(s.previewSchemaSteps(yaml));
+    expect(preview.value.added).toBe(characters);
+    expect(preview.value).toEqual(s.previewSchema(yaml));
+    expect(longValidationDue(s.project)).toBe(false);
+  }, 60_000);
+
   it("stopped part way, leave the project, its undo and its validation as they were", () => {
     const s = large();
     const item = s.query("Item")[0]!.$id;
@@ -217,4 +245,34 @@ describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)",
     expect(s.undo()).toBe(true);
     expect(s.undo()).toBe(false);
   }, 60_000);
+});
+
+describe("issues one side has that the other hasn't", () => {
+  // As counted afresh: an issue matches one in the other list with the same code, message and
+  // place, as many times as it's there (issuesMinus only makes the keys of messages on both sides).
+  const naive = (a: readonly Issue[], b: readonly Issue[]): Issue[] => {
+    const key = (i: Issue) => JSON.stringify([i.code, i.message, i.at?.sheet ?? "", i.at?.row ?? "", i.at?.col ?? ""]);
+    const left = b.map(key);
+    return a.filter((i) => {
+      const at = left.indexOf(key(i));
+      if (at >= 0) left.splice(at, 1);
+      return at < 0;
+    });
+  };
+  const issue = fc.record({
+    level: fc.constant("error" as const),
+    code: fc.constantFrom("a", "b"),
+    message: fc.constantFrom("m1", "m2", "m3", "m4"),
+    at: fc.record({ sheet: fc.constantFrom("s1", "s2"), row: fc.constantFrom("r1", "r2"), col: fc.constantFrom("c1", "c2") }),
+  }, { requiredKeys: ["level", "code", "message"] });
+
+  it("are as counted afresh, whichever side is longer", () => {
+    fc.assert(
+      fc.property(fc.array(issue, { maxLength: 12 }), fc.array(issue, { maxLength: 12 }), (a, b) => {
+        expect(issuesMinus(a, b)).toEqual(naive(a, b));
+        expect(issuesMinus(b, a)).toEqual(naive(b, a));
+      }),
+      { numRuns: 2000 },
+    );
+  });
 });

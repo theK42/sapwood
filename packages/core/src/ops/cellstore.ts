@@ -132,15 +132,43 @@ export class CellStore implements Map<string, Content> {
     return this.cols.get(col);
   }
 
-  /** The rows with a cell in a column. */
-  eachInColumn(col: ColId, fn: (row: RowId) => void): void {
+  /** The rows with a cell in a column (with `which`, those whose slot it takes). */
+  eachInColumn(col: ColId, fn: (row: RowId) => void, which?: (s: Exclude<Slot, undefined>) => boolean): void {
     const chunks = this.cols.get(col);
     if (!chunks) return;
     const ids = this.rows.ids;
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
-      if (chunk) for (let j = 0; j < chunk.length; j++) if (chunk[j] !== undefined) fn(ids[(i << SHIFT) + j]!);
+      if (chunk)
+        for (let j = 0; j < chunk.length; j++) {
+          const s = chunk[j];
+          if (s !== undefined && (!which || which(s))) fn(ids[(i << SHIFT) + j]!);
+        }
     }
+  }
+
+  /**
+   * A cell on any of these rows (side 0) or columns (side 1), as its `row|col` key, or undefined
+   * if they're all empty: by the columns and row numbers, not every cell's key.
+   */
+  cellOn(side: 0 | 1, ids: ReadonlySet<string>): string | undefined {
+    if (side === 1) {
+      for (const col of ids) {
+        const chunks = this.cols.get(col);
+        if (!chunks) continue;
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i];
+          if (chunk) for (let j = 0; j < chunk.length; j++) if (chunk[j] !== undefined) return `${this.rows.ids[(i << SHIFT) + j]}|${col}`;
+        }
+      }
+      return undefined;
+    }
+    for (const row of ids) {
+      const n = this.rows.of.get(row);
+      if (n === undefined) continue;
+      for (const [col, c] of this.cols) if (slotIn(c, n) !== undefined) return `${row}|${col}`;
+    }
+    return undefined;
   }
 
   /** The columns with cells, or that had some. */

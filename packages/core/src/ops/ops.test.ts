@@ -113,11 +113,19 @@ describe("edits are ops, and every op has an exact inverse", () => {
     expect(text(p, "Sprites", "E2")).toBe("40");
   });
 
-  it("purging rows needs them empty", () => {
+  it("purging rows or columns needs them empty", () => {
     const p = krbsg();
     const s = p.sheetId("Sprites");
     const row = p.wb.sheet(s).rows.liveIds()[1]!;
-    expect(() => p.apply([{ kind: "purge", sheet: s, axis: "row", ids: [row] }])).toThrow(/not empty/);
+    expect(() => p.apply([{ kind: "purge", sheet: s, axis: "row", ids: [row] }])).toThrow(new RegExp(`${row}\|.* is not empty`));
+    const col = p.wb.sheet(s).cols.liveIds()[2]!;
+    expect(() => p.apply([{ kind: "purge", sheet: s, axis: "col", ids: [col] }])).toThrow(new RegExp(`\|${col} is not empty`));
+    // A column emptied (its cells cleared) can go; so can one just added.
+    const before = cloneDoc(p.doc);
+    const [fresh] = p.wb.sheet(s).cols.freshIds(1);
+    p.apply([{ kind: "insert", sheet: s, axis: "col", after: p.wb.sheet(s).cols.liveIds().at(-1)!, ids: [fresh!] }]);
+    expect(() => p.apply([{ kind: "purge", sheet: s, axis: "col", ids: [fresh!] }])).not.toThrow();
+    expect(docsEqual(p.doc, before)).toBe(true);
   });
 
   it("formats are per cell, never validated, and undo exactly", () => {

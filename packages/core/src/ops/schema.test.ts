@@ -431,6 +431,27 @@ describe("a layout that moves a date field (DESIGN §12.4 step 5)", () => {
     expect(row()).toEqual([true, false, 4, "2024-04-01"]);
     expect(row()).toEqual(afresh());
   });
+
+  // With no formula naming a field, only the moved columns' cells are looked at (not every row).
+  it("has them read again with no formula naming a field", () => {
+    const schema = "types:\n  Ev: { fields: { when: datetime, note: string, n: int } }\n";
+    const p = loadProject(schema, {
+      sheets: [
+        { name: "S", rows: [["Ev", "e1", "2024-03-01", "2024-04-01", "3"], ["Other", "o1", "2024-05-01"], ["Ev", "e2", "x", "2024-06-01", "4"]] },
+        { name: "N", kind: "scratch", rows: [["=ISNUMBER(S!C1)", "=ISNUMBER(S!D1)", "=ISNUMBER(S!C3)", "=ISNUMBER(S!D3)", "=ISNUMBER(S!C2)"]] },
+      ],
+    }).project;
+    const cells = ["A1", "B1", "C1", "D1", "E1"];
+    const row = (q: Project = p) => cells.map((a) => cell(q, a, "N"));
+    const afresh = () => row(Project.fromDoc(cloneDoc(p.doc)));
+    expect(row()).toEqual([true, false, false, false, true]);
+    const edit = p.setLayout(p.sheetId("S"), "Ev", ["note", "when", "n"]);
+    expect(row()).toEqual([false, true, false, true, true]);
+    expect(row()).toEqual(afresh());
+    p.apply(edit.inverse);
+    expect(row()).toEqual([true, false, false, false, true]);
+    expect(row()).toEqual(afresh());
+  });
 });
 
 describe("a schema edit wakes only the readers of fields that changed (DESIGN §12.4 step 5)", () => {
@@ -461,5 +482,30 @@ describe("a schema edit that changes which entity an ID's duplicate reads", () =
     expect(cell(p, "A1", "N")).toBe(7);
     p.apply(removed.inverse); // and the weapon's again, first in the document
     expect(cell(p, "A1", "N")).toEqual(afresh());
+  });
+});
+
+describe("an edit to one type leaves other types' layouts alone", () => {
+  // A sheet narrower than its type's fields (trailing empty fields left off, as in an
+  // import): its default layout gives them no column. An edit to another type shifts nothing
+  // there, so nothing is pinned and no column is added.
+  it("a narrow sheet of an unchanged type isn't pinned", () => {
+    const p = loadProject(SCHEMA, {
+      sheets: [
+        { name: "S", rows: ROWS },
+        { name: "P", rows: [["Projectile", "dart"]] },
+      ],
+    }).project;
+    const start = cloneDoc(p.doc);
+    const P = p.sheetId("P");
+    const e = p.addField("Weapon", { name: "range", type: "float" }, "damage");
+    expect(e.ops.filter((o) => "sheet" in o && o.sheet === P)).toEqual([]);
+    expect(p.doc.sheets.get(P)!.cols.order.length).toBe(start.sheets.get(P)!.cols.order.length);
+    // A field appended to the narrow type itself shifts nothing either.
+    const e2 = p.addField("Projectile", { name: "mass", type: "float" });
+    expect(e2.ops.filter((o) => "sheet" in o && o.sheet === P)).toEqual([]);
+    expect(p.doc.sheets.get(P)!.cols.order.length).toBe(start.sheets.get(P)!.cols.order.length);
+    for (const x of [e2, e]) p.apply(x.inverse);
+    expect(docsEqual(p.doc, start)).toBe(true);
   });
 });

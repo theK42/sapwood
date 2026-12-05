@@ -127,11 +127,22 @@ const issueKey = (i: Issue) => `${i.code}|${i.message}|${i.at?.sheet ?? ""}|${i.
 
 /** Issues in `a` that `b` hasn't (as many times). */
 export function issuesMinus(a: readonly Issue[], b: readonly Issue[]): Issue[] {
+  // Only issues whose message is on both sides can match: their keys alone are made (a schema
+  // change may add hundreds of thousands of issues to a few, or take them away).
+  const small = a.length < b.length ? a : b;
+  const messages = new Set<string>();
+  for (const i of small) messages.add(i.message);
   const n = new Map<string, number>();
-  for (const i of b) n.set(issueKey(i), (n.get(issueKey(i)) ?? 0) + 1);
+  for (const i of b)
+    if (messages.has(i.message)) {
+      const k = issueKey(i);
+      n.set(k, (n.get(k) ?? 0) + 1);
+    }
   return a.filter((i) => {
-    const k = n.get(issueKey(i)) ?? 0;
-    if (k > 0) n.set(issueKey(i), k - 1);
+    if (!n.size || !messages.has(i.message)) return true;
+    const key = issueKey(i);
+    const k = n.get(key) ?? 0;
+    if (k > 0) n.set(key, k - 1);
     return k === 0;
   });
 }

@@ -171,8 +171,10 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
         if (a.dead.has(id)) throw new OpError(`purge: ${id} is deleted; restore it first`);
       }
       const side = op.axis === "row" ? 0 : 1;
-      for (const m of [s.cells, s.formats])
-        for (const k of m.keys()) if (ids.has(splitCellKey(k)[side])) throw new OpError(`purge: ${k} is not empty`);
+      // By the cells' columns and rows, not every cell (a column added to every sheet of a large type, and taken back).
+      const full = s.cells.cellOn(side, ids);
+      if (full !== undefined) throw new OpError(`purge: ${full} is not empty`);
+      for (const k of s.formats.keys()) if (ids.has(splitCellKey(k)[side])) throw new OpError(`purge: ${k} is not empty`);
       if (op.axis === "col")
         for (const [type, l] of s.layouts) if (l.some((c) => ids.has(c.col))) throw new OpError(`purge: the ${type} layout uses a column being removed`);
       // The purged IDs need not be contiguous (a rebase may have put rows between them),

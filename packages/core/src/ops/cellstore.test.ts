@@ -28,6 +28,23 @@ describe("CellStore", () => {
     expect(each.sort()).toEqual(["r1|a", "r1|b"]);
   });
 
+  it("finds a cell on given rows or columns", () => {
+    const s = new CellStore([["r1|a", v(1)], ["r2|b", v(2)], ["r3|c", null]]);
+    expect(s.cellOn(1, new Set(["a"]))).toBe("r1|a");
+    expect(s.cellOn(1, new Set(["x", "c"]))).toBe("r3|c"); // an empty-content cell is a cell
+    expect(s.cellOn(1, new Set(["x"]))).toBeUndefined();
+    expect(s.cellOn(0, new Set(["r2"]))).toBe("r2|b");
+    expect(s.cellOn(0, new Set(["r9", "r3"]))).toBe("r3|c");
+    s.delete("r1|a");
+    expect(s.cellOn(1, new Set(["a"]))).toBeUndefined();
+    expect(s.cellOn(0, new Set(["r1"]))).toBeUndefined();
+    // On a copy, by what the copy holds.
+    const c = s.fork();
+    c.set("r1|a", v(5));
+    expect(c.cellOn(0, new Set(["r1"]))).toBe("r1|a");
+    expect(s.cellOn(0, new Set(["r1"]))).toBeUndefined();
+  });
+
   it("copies write apart, both ways", () => {
     const a = new CellStore([["r1|a", v(1)], ["r2|a", v(2)]]);
     const b = a.fork();

@@ -174,7 +174,7 @@ const CHECK_SLICE = 5000;
  * one is, rather than at once (DESIGN §12.4 step 5): a schema change has every row of the types
  * it touches read again, which may be most of the rows of a large project.
  */
-export const validationTuning = { slicedFrom: 20_000 }; // tests lower it
+export const validationTuning = { slicedFrom: 20_000, copySlice: 50_000 }; // tests lower them
 
 /** A validation of what's changed since the last: in full if nothing is kept or everything is to be read again. */
 function startJob(project: Project): Job {
@@ -295,11 +295,17 @@ export function releaseValidation(k: KeptValidation): void {
  * Whether a long validation is due: bringing validation up to date would read many rows (it
  * hasn't been validated, a change had everything read again, or more than
  * validationTuning.slicedFrom rows are to be read again, as after a schema change touching a
- * type with many), so validationSlice should do it a slice at a time; or one is under way.
+ * type with many, or a schema's trial would copy what's held of a large project first), so
+ * validationSlice should do it a slice at a time; or one is under way.
  */
 export function longValidationDue(project: Project): boolean {
   if (jobs.has(project) || !held.has(project)) return true;
-  return project.pendingReads() > validationTuning.slicedFrom;
+  const n = project.pendingReads();
+  // During a schema's trial, what's held is copied first (copyHeld): on the largest projects
+  // that alone is about a second, so it's done a slice at a time too.
+  const h = held.get(project)!;
+  if (n > 0 && frozen.has(h) && h.byId.size > validationTuning.copySlice) return true;
+  return n > validationTuning.slicedFrom;
 }
 
 /**
@@ -448,24 +454,50 @@ function readSingletons(project: Project, h: Held, sheet: SheetId): void {
  * What it changes in place is copied: the indexes, and the rows' maps of the sheets whose rows
  * (rather than all of them) it reads again; a sheet read again in full gets new maps anyway.
  */
-function copyHeld(h: Held, changes: ReadChanges): Held {
+function* copyHeld(h: Held, changes: ReadChanges): Generator<void, Held, void> {
   const rowSheets = new Set(changes.rows.values());
-  const bySheet = <V>(m: Map<SheetId, V>, copy: (v: V) => V): Map<SheetId, V> => {
+  const bySheet = function* <V>(m: Map<SheetId, V>, copy: (v: V) => Generator<void, V, void>): Generator<void, Map<SheetId, V>, void> {
     const out = new Map(m);
     for (const s of rowSheets) {
       const v = m.get(s);
-      if (v !== undefined) out.set(s, copy(v));
+      if (v !== undefined) out.set(s, yield* copy(v));
     }
     return out;
   };
-  const byId = new Map<string, Rec | Rec[]>();
-  for (const [k, v] of h.byId) byId.set(k, Array.isArray(v) ? [...v] : v);
-  const refsTo = new Map<string, Rec | Set<Rec>>();
-  for (const [k, v] of h.refsTo) refsTo.set(k, v instanceof Set ? new Set(v) : v);
-  return {
-    recs: bySheet(h.recs, (m) => new Map(m)), rowIssues: bySheet(h.rowIssues, (m) => new Map(m)), singletonRows: bySheet(h.singletonRows, (s) => new Set(s)),
-    byId, refsTo, own: new Set(h.own), idIssues: new Map(h.idIssues), refIssues: new Map(h.refIssues), singletons: new Map(h.singletons), epochs: new Map(h.epochs),
-  };
+  // A slice at a time: on the largest projects there are millions of IDs, about a second to copy.
+  const recs = yield* bySheet(h.recs, (m) => copyMap(m));
+  const rowIssues = yield* bySheet(h.rowIssues, (m) => copyMap(m));
+  const singletonRows = yield* bySheet(h.singletonRows, (s) => copySet(s));
+  const byId = yield* copyMap(h.byId, (v) => (Array.isArray(v) ? [...v] : v));
+  const refsTo = yield* copyMap(h.refsTo, (v) => (v instanceof Set ? new Set(v) : v));
+  const own = yield* copySet(h.own);
+  const idIssues = yield* copyMap(h.idIssues);
+  const refIssues = yield* copyMap(h.refIssues);
+  return { recs, rowIssues, singletonRows, byId, refsTo, own, idIssues, refIssues, singletons: new Map(h.singletons), epochs: new Map(h.epochs) };
+}
+
+/** A copy of a map (its values copied with `copy`), validationTuning.copySlice entries between pauses. */
+function* copyMap<K, V>(m: ReadonlyMap<K, V>, copy?: (v: V) => V): Generator<void, Map<K, V>, void> {
+  if (m.size <= validationTuning.copySlice && !copy) return new Map(m);
+  const out = new Map<K, V>();
+  let n = 0;
+  for (const [k, v] of m) {
+    out.set(k, copy ? copy(v) : v);
+    if (++n % validationTuning.copySlice === 0) yield;
+  }
+  return out;
+}
+
+/** A copy of a set, as copyMap. */
+function* copySet<T>(s: ReadonlySet<T>): Generator<void, Set<T>, void> {
+  if (s.size <= validationTuning.copySlice) return new Set(s);
+  const out = new Set<T>();
+  let n = 0;
+  for (const x of s) {
+    out.add(x);
+    if (++n % validationTuning.copySlice === 0) yield;
+  }
+  return out;
 }
 
 /**
@@ -474,7 +506,7 @@ function copyHeld(h: Held, changes: ReadChanges): Held {
  */
 function* updateSteps(project: Project, was: Held, changes: ReadChanges, progress: ValidationProgress): Generator<void, Held, void> {
   if (!changes.sheets.size && !changes.rows.size) return was;
-  const h = frozen.has(was) ? copyHeld(was, changes) : was;
+  const h = frozen.has(was) ? yield* copyHeld(was, changes) : was;
   const removed: Rec[] = [];
   const added: Rec[] = [];
   // An entity read again as what others see of it (its ID, type, pack and whether it's active)

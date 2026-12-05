@@ -1009,8 +1009,12 @@ export class Sapwood {
       return yield* this.trialSteps(() => this.applySchema(yaml, { force: true }), function* (c) {
         if (c.ops.length === 0) return { ...NO_PREVIEW, same: true, notes: c.notes };
         yield* self.validationSteps();
+        // Comparing the issues is a step or two of its own: there may be hundreds of thousands.
         const after = validate(self.project).issues;
+        yield;
         const added = issuesMinus(after, before);
+        yield;
+        const fixed = issuesMinus(before, after).length;
         const report: SchemaPreview = {
           ...NO_PREVIEW,
           changes: describeSchemaOps(old, self.project.doc.schema, c.ops),
@@ -1020,7 +1024,7 @@ export class Sapwood {
           notes: c.notes,
           issues: added.slice(0, PREVIEW_ISSUES).map((i) => self.issueJson(i)),
           added: added.length,
-          fixed: issuesMinus(before, after).length,
+          fixed,
         };
         return report;
       });

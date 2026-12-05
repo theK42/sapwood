@@ -362,6 +362,8 @@ export class Engine {
   private byType = new Map<string, EntityRec[]>(); // cache of typeRecs()
   private typeRows = new Map<string, Set<RowId>>();
   private rowEnt = new Map<RowId, EntityRec>();
+  /** How many rows of each type each sheet holds (what a layout's change on a sheet can touch). */
+  private sheetTypes = new Map<SheetId, Map<string, number>>();
   /** sheet -> type -> field -> column; null for a field the sheet has no column for (reads as blank). */
   private layouts = new Map<SheetId, Map<string, Map<string, ColId | null>>>();
   /** The same, the other way: sheet -> type -> column -> fields held there. */
@@ -876,6 +878,14 @@ export class Engine {
     });
   }
 
+  private countType(sheet: SheetId, type: string, by: number): void {
+    let m = this.sheetTypes.get(sheet);
+    if (!m) this.sheetTypes.set(sheet, (m = new Map()));
+    const n = (m.get(type) ?? 0) + by;
+    if (n > 0) m.set(type, n);
+    else m.delete(type);
+  }
+
   /** Forget a sheet's layouts (the sheet is being removed; emptied first by clearSheet). */
   dropSheet(sheet: SheetId): void {
     // Its entity rows go from the type index now (left there, sorting a type's rows would look
@@ -887,6 +897,7 @@ export class Engine {
         this.byType.delete(rec.type);
         this.dirtyEntityRows.set(row, sheet);
       }
+    this.sheetTypes.delete(sheet);
     this.layouts.delete(sheet);
     this.layoutCols.delete(sheet);
     this.grid.delete(sheet);
@@ -1040,14 +1051,29 @@ export class Engine {
     // The sheet's own rows, not every row of the type: a type across many sheets would be read
     // once for each.
     const wake = this.fieldsMaybeRead(changed);
-    if (wake === "all" || wake.size > 0 || moved === null || moved.size > 0)
-      for (const row of this.wb.sheet(sheet).rows.liveIds()) {
-        const rec = this.rowEnt.get(row);
-        if (rec?.type === type && rec.sheet === sheet) {
-          this.wakeReaders(rec.id.toLowerCase(), wake);
-          if (moved === null || moved.size) pushAll(this.pending, this.timeLiterals(sheet, row, moved));
-        }
+    const rows = this.wb.sheet(sheet).rows;
+    const ours = (row: RowId): boolean => {
+      const rec = this.rowEnt.get(row);
+      return rec?.type === type && rec.sheet === sheet;
+    };
+    // A sheet with no rows of the type (every type has a layout on every sheet) has none to tell.
+    const here = (this.sheetTypes.get(sheet)?.get(type) ?? 0) > 0;
+    if (here && (wake === "all" || wake.size > 0 || moved === null))
+      for (const row of rows.liveIds()) {
+        if (!ours(row)) continue;
+        this.wakeReaders(this.rowEnt.get(row)!.id.toLowerCase(), wake);
+        if (moved === null || moved.size) pushAll(this.pending, this.timeLiterals(sheet, row, moved));
       }
+    else if (here && moved?.size) {
+      // Only literals that may read as times, in the columns moved: those columns' cells, not
+      // every row (a column a new field takes is empty), and few of them.
+      const st = this.store(sheet);
+      const mayBeTime = (s: unknown): boolean => typeof s === "string" && MAY_BE_TIME.test(s);
+      for (const col of moved)
+        st?.eachInColumn(col, (row) => {
+          if (rows.posOf(row) !== null && ours(row)) this.pending.push(keyOf(sheet, row, col));
+        }, mayBeTime);
+    }
     pushAll(this.pending, this.typeWatch.get(type) ?? []);
     if (this.batchDepth === 0) this.flush();
   }
@@ -2619,6 +2645,7 @@ export class Engine {
         if (list.length > 0) shared(list);
         this.typeRows.get(old.type)?.delete(row);
         this.rowEnt.delete(row);
+        this.countType(old.sheet, old.type, -1);
         touch(old);
       }
       if (now) {
@@ -2633,6 +2660,7 @@ export class Engine {
         if (!t) this.typeRows.set(now.type, (t = new Set()));
         t.add(row);
         this.rowEnt.set(row, now);
+        this.countType(now.sheet, now.type, 1);
         touch(now);
       }
     }
@@ -2657,6 +2685,7 @@ export class Engine {
     this.dupIds = new Set();
     this.rowEnt = new Map();
     this.typeRows = new Map();
+    this.sheetTypes = new Map();
     this.byType = new Map();
     const all: [RowId, SheetId][] = [];
     this.systemCols = new Map();
