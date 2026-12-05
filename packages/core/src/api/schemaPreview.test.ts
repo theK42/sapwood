@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc } from "../ops/doc.ts";
 import { loadProject } from "../project/load.ts";
+import { largeDoc } from "../testing/large.ts";
 import { fullValidationDue } from "../project/validate.ts";
 import { Sapwood } from "./sapwood.ts";
 
@@ -157,4 +158,57 @@ describe("the schema preview's plan alone (issues not worked out: no trial)", ()
     for (const y of edits) s.previewSchema(y, { issues: false });
     expect(s.project.changes).toBe(at);
   });
+});
+
+describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)", () => {
+  // A project large enough for validation and the rule to pause more than once.
+  const large = () => Sapwood.fromDoc(largeDoc({ rows: 12_000, formulas: 0.2 }));
+  const grade = (s: Sapwood) => s.schemaYaml().replace(/(\n(\s*)weight: +\{ id: f8[^\n]*)/, "$1\n$2grade: { type: int, required: true }");
+  const rule = { id: "r", type: "Item", severity: "warning" as const, expr: "=value < 50", message: "Cheap" };
+  const steps = <R,>(g: Generator<void, R, void>) => {
+    let n = 0;
+    for (;;) {
+      const r = g.next();
+      if (r.done) return { n, value: r.value };
+      n++;
+    }
+  };
+
+  it("pause, and come to what the whole does", () => {
+    const s = large();
+    s.validate();
+    const yaml = grade(s);
+    expect(yaml).not.toBe(s.schemaYaml());
+    const preview = steps(s.previewSchemaSteps(yaml));
+    expect(preview.n).toBeGreaterThan(1);
+    expect(preview.value.added).toBe(s.query("Item").length);
+    expect(preview.value).toEqual(s.previewSchema(yaml));
+    const check = steps(s.checkRuleSteps(rule, yaml));
+    expect(check.n).toBeGreaterThan(1);
+    expect(check.value).toEqual(s.checkRule(rule, yaml));
+    expect(check.value.checked).toBe(s.query("Item").length);
+  }, 60_000);
+
+  it("stopped part way, leave the project, its undo and its validation as they were", () => {
+    const s = large();
+    const item = s.query("Item")[0]!.$id;
+    s.set(item, { value: 7 });
+    const v = s.validate({ limit: 10_000 });
+    const doc = canonDoc(cloneDoc(s.doc));
+    const yaml = grade(s);
+    const runs: (() => Generator<void, unknown, void>)[] = [() => s.previewSchemaSteps(yaml), () => s.checkRuleSteps(rule, yaml), () => s.checkRuleSteps(rule)];
+    for (const run of runs)
+      for (const at of [1, 3]) {
+        const g = run();
+        // (Validation's steps are timed, so how many there are varies: stopped at the end, if it comes first.)
+        expect(g.next().done).toBe(false);
+        for (let i = 1; i < at; i++) if (g.next().done) break;
+        g.return(undefined);
+        expect(canonDoc(s.doc)).toEqual(doc);
+        expect(fullValidationDue(s.project)).toBe(false);
+        expect(s.validate({ limit: 10_000 })).toEqual(v);
+      }
+    expect(s.undo()).toBe(true);
+    expect(s.undo()).toBe(false);
+  }, 60_000);
 });

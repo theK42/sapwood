@@ -13,13 +13,13 @@ import { Engine, parseInput, type SavedValue } from "../formula/engine.ts";
 import { Workbook, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import { colToNumber, FormulaSyntaxError, parseFormula } from "../formula/parse.ts";
 import { formatNumber, isErr, type Scalar } from "../formula/values.ts";
-import { cellKey, cloneDoc, emptyDoc, primeResolved, resolvedSchema, rootPack, splitCellKey, type Axis, type Doc, type Format } from "../ops/doc.ts";
+import { cellKey, cloneDoc, emptyDoc, primeResolved, resolvedOf, resolvedSchema, rootPack, splitCellKey, type Axis, type Doc, type Format } from "../ops/doc.ts";
 import { applyOp, applyPlain, expand, undoAll, type Op } from "../ops/ops.ts";
 import {
   renameFieldMentions, renameIdFormulas, renameMemberMentions, renameTypeMentions, type RenameReport,
 } from "../ops/rename.ts";
 import { defByName, schemaNodes, siblings, type SchemaDef, type Section } from "../ops/schema.ts";
-import { parseType, type FieldDef, type FieldType, type Id } from "../schema/model.ts";
+import { parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
 import type { ResolvedField, ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
 import { buildLayout, sheetLayout, type Layout, type LayoutColumn } from "./layout.ts";
 import { classify, type RowClass } from "./rows.ts";
@@ -222,6 +222,26 @@ export interface Edit {
 /** A field as given to the schema edits: the type may be written as text (`list<ref<Projectile>>`). */
 export type FieldInput = Omit<FieldDef, "id" | "type"> & { id?: Id; type: string | FieldType };
 
+const formulaViews = new WeakMap<ResolvedSchema, Map<string, string>>();
+/**
+ * What formulas see of each type in a schema, as text to compare: whether it's an entity type
+ * (`e`; a singleton isn't) and how each field's literals read (Project's setFieldKinds).
+ */
+function formulaView(schema: ResolvedSchema): Map<string, string> {
+  let v = formulaViews.get(schema);
+  if (v) return v;
+  v = new Map();
+  for (const [name, t] of schema.types) v.set(name, `${t.def.singleton ? "s" : "e"}|${t.fields.map((f) => `${f.def.name}:${fieldKindOf(f.def.type.kind)}`).join(",")}`);
+  formulaViews.set(schema, v);
+  return v;
+}
+
+/** How a field's literals read in formulas (DESIGN §5.3): dates and durations as numbers, text-like fields as typed. */
+function fieldKindOf(k: FieldType["kind"] | undefined): "datetime" | "duration" | "text" | "other" {
+  if (k === "datetime" || k === "duration") return k;
+  return k === "string" || k === "enum" || k === "ref" || k === "list" || k === "struct" || k === "union" || k === "json" ? "text" : "other";
+}
+
 export class Project {
   /** The truth: every change is an op applied here, then mirrored into the workbook and engine. */
   readonly doc: Doc;
@@ -250,11 +270,7 @@ export class Project {
     });
     // How a field's literals read in formulas (DESIGN §5.3): dates and durations as numbers,
     // text-like fields as typed. Read from the schema as it is, so schema edits need only a recalc.
-    this.engine.setFieldKinds((type, field) => {
-      const k = this.schema.types.get(type)?.fieldByName.get(field)?.def.type.kind;
-      if (k === "datetime" || k === "duration") return k;
-      return k === "string" || k === "enum" || k === "ref" || k === "list" || k === "struct" || k === "union" || k === "json" ? "text" : "other";
-    });
+    this.engine.setFieldKinds((type, field) => fieldKindOf(this.schema.types.get(type)?.fieldByName.get(field)?.def.type.kind));
   }
 
   /** A project showing a document. The engine is built from it, and everything recalculates. */
@@ -356,7 +372,7 @@ export class Project {
           undo();
           throw e;
         } finally {
-          if (this.doc.schema !== schema) this.schemaChanged();
+          if (this.doc.schema !== schema) this.schemaChanged(schema);
         }
       });
     } catch (e) {
@@ -366,7 +382,7 @@ export class Project {
         this.engine.batch(() => {
           const now = this.doc.schema;
           undo();
-          if (this.doc.schema !== now) this.schemaChanged();
+          if (this.doc.schema !== now) this.schemaChanged(now);
         });
       throw e;
     }
@@ -486,19 +502,27 @@ export class Project {
   }
 
   /**
-   * The schema changed: cells are read under the new one (§5.9). Default layouts follow
-   * the fields, column A may name different types, and formulas reading fields by name
-   * may see different columns, so everything recalculates.
+   * The schema changed from `before`: cells are read under the new one (§5.9). Default layouts
+   * follow the fields, column A may name different types, formulas reading fields by name may
+   * see different columns, and a field's literals may read differently (a date now). What
+   * reads a type that changed in any of these ways recalculates (DESIGN §12.4 step 5: on the
+   * largest projects, every formula is tens of seconds), and the rows' entities are read
+   * again only if the entity types changed.
    */
-  private schemaChanged(): void {
+  private schemaChanged(before: Schema): void {
     for (const id of schemaNodes(this.doc.schema).keys()) this.heldSchemaIds.add(id);
     this.forgetReads();
+    const was = formulaView(resolvedOf(before)), now = formulaView(this.schema);
+    const changed = new Set<string>();
+    for (const t of new Set([...was.keys(), ...now.keys()])) if (was.get(t) !== now.get(t)) changed.add(t);
+    const entityTypes = [...changed].some((t) => was.get(t)?.startsWith("e") !== now.get(t)?.startsWith("e"));
+    const types = new Set([...now].filter(([, v]) => v.startsWith("e")).map(([t]) => t));
     for (const s of this.wb.sheets.values()) {
       if (s.kind !== "data") continue;
-      this.engine.clearLayouts(s.id);
+      this.engine.keepLayouts(s.id, types);
       this.syncLayouts(s.id);
     }
-    this.engine.recalcAll();
+    this.engine.schemaTypesChanged(changed, entityTypes);
   }
 
   /**
@@ -671,8 +695,10 @@ export class Project {
       // name), its new name, as the rows' layout is found once the edit is done.
       const types = new Map<string, string>(); // layout key → the type's name now
       const colA = s.cols.idAt(1);
-      for (const row of s.rows.liveIds()) {
-        const text = String(this.engine.cellById(s.id, row, colA).value ?? "");
+      // What follows depends only on column A's text: each different one once.
+      const texts = new Set<string>();
+      for (const row of s.rows.liveIds()) texts.add(String(this.engine.cellById(s.id, row, colA).value ?? ""));
+      for (const text of texts) {
         const rc = classify(now, text);
         if (rc.kind === "entity") types.set(rc.type, rc.type);
         const rn = classify(next, text);

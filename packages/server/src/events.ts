@@ -111,6 +111,11 @@ export class Events {
   }
 
   private validateDue(): void {
+    // Not while exclusive work holds the projects (Background.exclusive): once it's done.
+    if (this.repo.background.held) {
+      this.timer = setTimeout(() => this.validateDue(), this.validateAfter);
+      return;
+    }
     this.timer = null;
     const due = [...this.due];
     this.due.clear();

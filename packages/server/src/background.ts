@@ -3,6 +3,11 @@
 // each project due one is validated a slice at a time (Sapwood.validateSlice), with requests
 // answered in between. Edits between slices are fine: validation reads again what they changed.
 // A land, a merge or an export still waits for validation, finishing it there.
+//
+// Some work holds a project in a state nothing else may see while it runs: a schema preview
+// applies the schema, validates, and takes it back (DESIGN §12.4 step 5). That runs as steps too
+// (`exclusive`), one such at a time, with everything else that reads or changes a project held
+// at the gate (`free`) meanwhile; the server goes on answering what doesn't.
 
 import type { Sapwood, ValidationProgress } from "@thek42/sapwood-core";
 
@@ -26,6 +31,8 @@ export class Background {
   private readonly sliceMs: number;
   private readonly progressEvery: number;
   private idleWaiters: (() => void)[] = [];
+  /** While work runs exclusive: settled once it's done. */
+  private holding: Promise<void> | null = null;
 
   constructor(opts: BackgroundOptions = {}) {
     this.sliceMs = opts.sliceMs ?? 50;
@@ -42,6 +49,47 @@ export class Background {
     if (r) r.waiters.push(w);
     else this.running.set(s, { waiters: [w], told: 0 });
     this.schedule();
+  }
+
+  /** Whether exclusive work is running: nothing else may read or change a project until it's done (`free`). */
+  get held(): boolean {
+    return this.holding !== null;
+  }
+
+  /** Resolves once no exclusive work is running: what reads or changes a project waits here first. */
+  async free(): Promise<void> {
+    while (this.holding) await this.holding;
+  }
+
+  /**
+   * Run steps with every project to themselves: a slice at a time, other requests answered in
+   * between but none that reads or changes a project (they wait at `free`), nor background
+   * validation. `start` makes the steps once it's their turn. Undefined if `signal` aborts first
+   * (the client went), the steps returned early.
+   */
+  async exclusive<R>(start: () => Generator<void, R, void>, signal?: AbortSignal): Promise<R | undefined> {
+    await this.free();
+    let done!: () => void;
+    this.holding = new Promise((r) => (done = r));
+    try {
+      const steps = start();
+      let from = performance.now();
+      for (;;) {
+        const r = steps.next();
+        if (r.done) return r.value;
+        if (performance.now() - from < this.sliceMs) continue;
+        await new Promise((go) => setImmediate(go));
+        if (signal?.aborted) {
+          steps.return(undefined as never);
+          return undefined;
+        }
+        from = performance.now();
+      }
+    } finally {
+      this.holding = null;
+      done();
+      this.schedule();
+    }
   }
 
   /** Projects being validated. */
@@ -64,6 +112,7 @@ export class Background {
   /** A slice of each project's validation, then a turn for everything else. */
   private tick(): void {
     this.scheduled = false;
+    if (this.holding) return; // scheduled again once it's done
     for (const [s, r] of [...this.running]) {
       let at: ValidationProgress | null;
       try {

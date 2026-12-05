@@ -26,7 +26,7 @@ import type { GitHub } from "./github.ts";
 import type { Background } from "./background.ts";
 import { DIFF_LIMIT, RepoError, type Repo, type Resolutions, type TaskInfo, type TaskState } from "./repo.ts";
 
-type Env = { Variables: { me: Principal; token: string; byCookie: boolean } };
+type Env = { Variables: { me: Principal; token: string; byCookie: boolean; free: () => Promise<void> } };
 type C = Context<Env>;
 
 interface Place {
@@ -232,6 +232,11 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     c.set("me", me);
     c.set("token", token);
     c.set("byCookie", !m);
+    // What reads or changes a project (a branch's, a task's, a commit's) waits while exclusive
+    // work holds them (Background.exclusive): here, and again after reading a body, which yields.
+    const free = /^\/api\/(branches|tasks|commits)(\/|$)/.test(c.req.path) ? () => repo.background.free() : () => Promise.resolve();
+    c.set("free", free);
+    await free();
     await next();
   });
 
@@ -713,6 +718,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
       if (r.done) return c.json(r.value);
       if (performance.now() - from < SEARCH_SLICE_MS) continue;
       await new Promise((go) => setImmediate(go));
+      await background.free();
       if (c.req.raw.signal.aborted) return c.body(null, 204);
       place(c);
       from = performance.now();
@@ -747,7 +753,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   });
   /** Several rows' forms: a body of `{ rows: [{ sheet, row }] }`, by IDs. */
   app.post(`${prefix}/forms`, async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { rows?: unknown } | null;
+    const body = await jsonBody<{ rows?: unknown }>(c);
     const rows = body?.rows;
     if (!Array.isArray(rows) || !rows.every((r) => r && typeof r === "object" && typeof (r as { sheet?: unknown }).sheet === "string" && typeof (r as { row?: unknown }).row === "string"))
       throw new ApiError("bad-value", "rows must be a list of { sheet, row }");
@@ -874,7 +880,10 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (b.issues === false) return c.json(p.s.previewSchema(b.yaml, { issues: false }));
     const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
     if (wait) return (want(p), c.json(wait));
-    return c.json(p.s.previewSchema(b.yaml));
+    // Seconds on a large project: a step at a time, the project to itself (Background.exclusive).
+    const yaml = b.yaml;
+    const r = await background.exclusive(() => place(c).s.previewSchemaSteps(yaml), c.req.raw.signal);
+    return r === undefined ? c.body(null, 204) : c.json(r);
   });
   /**
    * A rule checked (DESIGN §5.7), as the rule form shows it: a body of `{ rule, yaml? }`, on the
@@ -887,7 +896,9 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
       throw new ApiError("bad-value", "rule is a rule: { type?, severity, expr, message }");
     if (b.yaml !== undefined && typeof b.yaml !== "string") throw new ApiError("bad-value", "yaml is the schema's text");
     const rule = { id: typeof r.id === "string" ? r.id : "r", severity: r.severity, expr: r.expr, message: r.message, ...(r.type !== undefined ? { type: r.type as string } : {}) } as RuleDef;
-    return c.json(place(c).s.checkRule(rule, b.yaml as string | undefined));
+    const yaml = b.yaml as string | undefined;
+    const out = await background.exclusive(() => place(c).s.checkRuleSteps(rule, yaml), c.req.raw.signal);
+    return out === undefined ? c.body(null, 204) : c.json(out);
   });
   /** Where a row is now, 0-based, by its ID: `{ row }`, null once it's gone. */
   app.get(`${prefix}/sheets/:sheet/rows/:row/pos`, (c) => c.json({ row: place(c).s.rowPos(c.req.param("sheet")!, c.req.param("row")!) }));
@@ -983,8 +994,16 @@ const matches = (header: string | undefined, tag: string): boolean => header !==
 
 const roleRank = (r: Role): number => ["viewer", "editor", "developer", "admin"].indexOf(r);
 
+/** A JSON body, null if it isn't one; once projects are free (reading it yields: see the /api middleware). */
+async function jsonBody<T>(c: C): Promise<T | null> {
+  const b = (await c.req.json().catch(() => null)) as T | null;
+  await c.get("free")?.();
+  return b;
+}
+
 async function body(c: C, optional = false): Promise<Record<string, JsonValue> & { patches?: JsonValue }> {
   const text = await c.req.text();
+  await c.get("free")?.();
   if (text.trim() === "") {
     if (optional) return {};
     throw new RepoError("bad-request", "Expected a JSON body");

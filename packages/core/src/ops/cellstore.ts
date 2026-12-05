@@ -15,6 +15,7 @@
 // keys it has written since it and its copies parted (`touched`), so two of them can say
 // where they may differ (differingKeys) without comparing every cell.
 
+import type { Expr } from "../formula/bind.ts";
 import type { Content, Literal } from "../formula/content.ts";
 import type { ColId, RowId } from "../formula/model.ts";
 
@@ -176,6 +177,20 @@ export class CellStore implements Map<string, Content> {
         for (let j = 0; j < chunk.length; j++) {
           const s = chunk[j];
           if (s !== undefined) fn(ids[(i << SHIFT) + j]!, col, fromSlot(s));
+        }
+      }
+  }
+
+  /** Every formula cell (`{f}`), skipping constants without looking at them further: a large sheet's cells are mostly constants. */
+  forEachFormula(fn: (row: RowId, col: ColId, f: Expr) => void): void {
+    const ids = this.rows.ids;
+    for (const [col, chunks] of this.cols)
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
+        if (!chunk) continue;
+        for (let j = 0; j < chunk.length; j++) {
+          const s = chunk[j];
+          if (typeof s === "object" && s !== null && "f" in s) fn(ids[(i << SHIFT) + j]!, col, s.f);
         }
       }
   }

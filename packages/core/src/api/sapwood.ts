@@ -12,7 +12,7 @@ import type { ColId, PackId, RowId, SheetId, SheetKind } from "../formula/model.
 import { numberToCol } from "../formula/parse.ts";
 import { exportJson, valueJson, type ExportFile, type ExportOptions, type JsonOut } from "../export/json.ts";
 import type { Doc } from "../ops/doc.ts";
-import { cellKey, cloneDoc, isLive, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
+import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
 import type { Expr } from "../formula/bind.ts";
 import type { SavedValue } from "../formula/engine.ts";
 import { entitiesWithId, followMove, moveReach, readsMoved, type Moved, type ReachBreak } from "./move.ts";
@@ -27,11 +27,11 @@ import { formatSchema, parseSchema } from "../schema/yaml.ts";
 import type { FieldDef, FieldType, RuleDef, Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
-import { canSplit, canSpread, fieldColumns, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
+import { canSplit, canSpread, fieldColumns, sheetLayout, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
-import { classify } from "../project/rows.ts";
-import { checkRule as checkRuleOn, fullValidationDue, keepValidation, putBackValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
+import { classify, type RowClass } from "../project/rows.ts";
+import { checkRuleSteps as checkRuleOn, drain, fullValidationDue, keepValidation, putBackValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -297,6 +297,8 @@ export interface QueryOptions {
 }
 
 const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere"]);
+/** How long each step of a full validation runs in previewSchemaSteps and checkRuleSteps. */
+const VALIDATION_STEP_MS = 20;
 
 /** Schema text, and its problems: what doesn't read, or, when it all reads, what doesn't hold together. */
 function checkSchemaText(yaml: string, existing?: Schema): { schema: Schema; bad: SchemaIssue[] } {
@@ -976,6 +978,16 @@ export class Sapwood {
    * nothing: applied (with force) as a trial, and its issues compared with validation's now.
    */
   previewSchema(yaml: string, opts: { issues?: boolean } = {}): SchemaPreview {
+    return drain(this.previewSchemaSteps(yaml, opts));
+  }
+
+  /**
+   * previewSchema a step at a time (DESIGN §12.4 step 5): each step is short but for applying
+   * the schema and taking it back, so a server can answer other requests between them, but
+   * not with this project, which is mid-trial between steps. Returned early (`return()`), it
+   * takes the trial back.
+   */
+  *previewSchemaSteps(yaml: string, opts: { issues?: boolean } = {}): Generator<void, SchemaPreview, void> {
     const old = this.project.doc.schema;
     if (opts.issues === false)
       try {
@@ -990,25 +1002,27 @@ export class Sapwood {
         if (!(e instanceof ApiError)) throw e;
         return problemsOf(e);
       }
+    yield* this.validationSteps();
     const before = [...validate(this.project).issues];
+    const self = this;
     try {
-      return this.trial(() => {
-        const c = this.applySchema(yaml, { force: true });
-        if (c.ops.length === 0) return { ...c, report: { ...NO_PREVIEW, same: true, notes: c.notes } };
-        const after = validate(this.project).issues;
+      return yield* this.trialSteps(() => this.applySchema(yaml, { force: true }), function* (c) {
+        if (c.ops.length === 0) return { ...NO_PREVIEW, same: true, notes: c.notes };
+        yield* self.validationSteps();
+        const after = validate(self.project).issues;
         const added = issuesMinus(after, before);
         const report: SchemaPreview = {
           ...NO_PREVIEW,
-          changes: describeSchemaOps(old, this.project.doc.schema, c.ops),
+          changes: describeSchemaOps(old, self.project.doc.schema, c.ops),
           scratch: c.scratch,
           formulas: c.formulas,
           rules: c.rules,
           notes: c.notes,
-          issues: added.slice(0, PREVIEW_ISSUES).map((i) => this.issueJson(i)),
+          issues: added.slice(0, PREVIEW_ISSUES).map((i) => self.issueJson(i)),
           added: added.length,
           fixed: issuesMinus(before, after).length,
         };
-        return { ...c, report };
+        return report;
       });
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
@@ -1022,14 +1036,29 @@ export class Sapwood {
    * else, or if the text doesn't apply, on the project as it is.
    */
   checkRule(rule: RuleDef, yaml?: string): RuleCheckJson {
-    const run = () => ruleCheckJson(checkRuleOn(this.project, rule));
-    if (yaml === undefined || !this.changesData(yaml)) return run();
+    return drain(this.checkRuleSteps(rule, yaml));
+  }
+
+  /** checkRule a step at a time, as previewSchemaSteps: nothing else may use the project until it's done. */
+  *checkRuleSteps(rule: RuleDef, yaml?: string): Generator<void, RuleCheckJson, void> {
+    const self = this;
+    // On entities as validation holds them: validated first, a slice at a time.
+    const run = function* () {
+      yield* self.validationSteps();
+      return ruleCheckJson(yield* checkRuleOn(self.project, rule));
+    };
+    if (yaml === undefined || !this.changesData(yaml)) return yield* run();
     try {
-      return this.trial(() => ({ ...this.applySchema(yaml, { force: true }), report: run() }));
+      return yield* this.trialSteps(() => this.applySchema(yaml, { force: true }), run);
     } catch (e) {
-      if (e instanceof ApiError) return run();
+      if (e instanceof ApiError) return yield* run();
       throw e;
     }
+  }
+
+  /** A full validation that's due, a slice at a time (validationSlice). */
+  private *validationSteps(): Generator<void, void, void> {
+    while (validationSlice(this.project, VALIDATION_STEP_MS) !== null) yield;
   }
 
   /** Whether an edited schema changes more than rules and wizards; false if it doesn't read. */
@@ -1046,6 +1075,28 @@ export class Sapwood {
    * before anything else runs, rather than on a copy, which a large project would take
    * seconds to build (DESIGN §12.4 step 5). The undo history is left as it was.
    */
+  /**
+   * trial a step at a time: `apply` makes the change, `then` works out the report from it,
+   * pausing as it goes; however it ends (returned early too), the change is taken back.
+   */
+  private *trialSteps<C extends Change, R>(apply: () => C, then: (c: C) => Generator<void, R, void>): Generator<void, R, void> {
+    const done = this.done.length;
+    const undone = this.undone;
+    const mark = this.project.trialMark();
+    const kept = keepValidation(this.project);
+    const c = apply();
+    try {
+      const report = yield* then(c);
+      yield; // taking it back is a step of its own
+      return report;
+    } finally {
+      this.project.apply(c.inverse);
+      if (this.project.trialTakenBack(mark)) putBackValidation(this.project, kept);
+      this.done.length = done;
+      this.undone = undone;
+    }
+  }
+
   private trial<R>(run: () => Change & { report: R }): R {
     const done = this.done.length;
     const undone = this.undone;
@@ -1472,16 +1523,7 @@ export class Sapwood {
     // Removed fields' cells become scratch: with data in them, that needs confirming.
     const nodes = schemaNodes(cur);
     const gone = new Set(removals.map((op) => (op as { id: string }).id).filter((id) => !isSection(nodes.get(id)!.parent)));
-    const cells: { sheet: SheetId; row: RowId; col: ColId }[] = [];
-    const p = this.project.project();
-    for (const e of p.entities)
-      for (const entry of e.fields.values())
-        if (gone.has(entry.field.id) && (entry.value !== undefined || entry.formula || entry.invalid)) for (const c of entry.cells) if (c.col) cells.push({ sheet: c.sheet, row: c.row, col: c.col });
-    for (const s of p.singletons)
-      if (gone.has(s.field.id)) {
-        const sh = this.project.wb.sheet(s.at.sheet);
-        if (sh.cols.length >= 2) cells.push({ sheet: s.at.sheet, row: s.at.row, col: sh.cols.idAt(2) });
-      }
+    const cells = gone.size ? this.goneCells(gone) : [];
     extra.scratch = cells.map((c) => this.address(c.sheet, c.row, c.col));
     if (cells.length && !force) {
       const names = [...gone].map((id) => `${nodes.get(nodes.get(id)!.parent)!.def.name as string}.${nodes.get(id)!.def.name as string}`);
@@ -1494,6 +1536,51 @@ export class Sapwood {
       ops: this.project.withPinnedLayouts([...removals, ...renames, ...rest.ops]),
       formulas: [...mentions.values()].map((m) => this.address(m.sheet, m.row, m.col)),
     };
+  }
+
+  /**
+   * The cells holding data of fields a schema edit removes (`gone`, field IDs): each entity's
+   * cells for such a field, if any holds something. Found through the sheets' layouts and
+   * column A, rather than by reading every entity (seconds on the largest projects).
+   */
+  private goneCells(gone: ReadonlySet<string>): { sheet: SheetId; row: RowId; col: ColId }[] {
+    const doc = this.project.doc;
+    const schema = this.project.schema;
+    const out: { sheet: SheetId; row: RowId; col: ColId }[] = [];
+    const hasData = (c: Content | undefined) => c !== undefined && c !== null && !("v" in c && (c.v === null || c.v === ""));
+    for (const s of doc.sheets.values()) {
+      if (s.kind !== "data") continue;
+      const cols = liveIds(s.cols);
+      if (cols.length < 2) continue;
+      // Each type's gone fields here: each one's columns (several for a split field), in the type's field order.
+      const byType = new Map<string, ColId[][]>();
+      const goneOf = (type: string) => {
+        let l = byType.get(type);
+        if (!l) {
+          const layout = sheetLayout(schema, s, type);
+          l = (schema.types.get(type)?.fields ?? []).filter((f) => gone.has(f.def.id)).map((f) => layout.filter((c) => c.field === f.def.id).map((c) => c.col));
+          byType.set(type, l.filter((x) => x.length > 0));
+        }
+        return byType.get(type)!;
+      };
+      const classes = new Map<string, RowClass>();
+      for (const row of liveIds(s.rows)) {
+        const a = s.cells.literalAt(row, cols[0]!);
+        const text = a === undefined || a === null ? "" : String(a);
+        let rc = classes.get(text);
+        if (!rc) classes.set(text, (rc = classify(schema, text)));
+        if (rc.kind !== "entity") continue;
+        for (const fieldCols of goneOf(rc.type)) if (fieldCols.some((col) => hasData(s.cells.at(row, col)))) for (const col of fieldCols) out.push({ sheet: s.id, row, col });
+      }
+    }
+    // Singletons' field rows (few): read as the project reads them, if a singleton loses a field.
+    if ([...schema.types.values()].some((t) => t.def.singleton && t.fields.some((f) => gone.has(f.def.id))))
+      for (const sg of this.project.project().singletons)
+        if (gone.has(sg.field.id)) {
+          const sh = this.project.wb.sheet(sg.at.sheet);
+          if (sh.cols.length >= 2) out.push({ sheet: sg.at.sheet, row: sg.at.row, col: sh.cols.idAt(2) });
+        }
+    return out;
   }
 
   private setOps(id: string, fields: Record<string, JsonValue>, force: boolean): { ops: Op[]; renamed?: string } {

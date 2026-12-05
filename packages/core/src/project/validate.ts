@@ -326,9 +326,8 @@ export function validate(project: Project): Validation {
   // ---- custom rules (§5.7)
   const rules = project.schema.schema.rules;
   if (rules.length) {
-    const active = project.project().entities.filter((e) => e.active);
-    const unique = (e: Entity) => e.id !== null && idList(h, e.id.toLowerCase()).filter((x) => x.active).length === 1;
-    for (const r of rules) issues.push(...runRule(project, r, active, unique).issues);
+    const active = heldActive(project, h);
+    for (const r of rules) issues.push(...runRule(project, r, active, uniqueIn(h)).issues);
   }
 
   let errors = 0;
@@ -965,29 +964,77 @@ function formulaText(project: Project, at: Location): string | null {
  * global rule). `active` are the active entities; a per-entity rule runs on those of its type
  * or trait with a unique ID. `checked` is how many times it ran.
  */
-function runRule(project: Project, r: RuleDef, active: readonly Entity[], unique: (e: Entity) => boolean): { issues: Issue[]; checked: number } {
+/** An entity as a rule reads it. */
+export interface RuleTarget {
+  at: Location;
+  type: string;
+  id: string | null;
+}
+
+/** The active entities, sheets and rows in order, as validation holds them: not read again. */
+function heldActive(project: Project, h: Held): Rec[] {
+  const out: Rec[] = [];
+  for (const [sheet, s] of project.wb.sheets) {
+    const recs = h.recs.get(sheet);
+    if (!recs?.size) continue;
+    for (const row of s.rows.liveIds()) {
+      const e = recs.get(row);
+      if (e?.active) out.push(e);
+    }
+  }
+  return out;
+}
+
+/** Whether an entity's ID is the only active one: a rule checks only those. */
+const uniqueIn = (h: Held) => (e: RuleTarget) => e.id !== null && idList(h, e.id.toLowerCase()).filter((x) => x.active).length === 1;
+
+function runRule(project: Project, r: RuleDef, active: readonly RuleTarget[], unique: (e: RuleTarget) => boolean): { issues: Issue[]; checked: number; entities: (RuleTarget | null)[] } {
+  return drain(ruleSteps(project, r, active, unique));
+}
+
+/** Run steps to the end. */
+export function drain<R>(steps: Generator<void, R, void>): R {
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** Entities a rule checks between pauses (ruleSteps). */
+const RULE_STEP = 2000;
+
+/** runRule, pausing (yielding) every RULE_STEP entities: on the largest projects, a rule over every entity takes seconds. */
+function* ruleSteps(project: Project, r: RuleDef, active: readonly RuleTarget[], unique: (e: RuleTarget) => boolean): Generator<void, { issues: Issue[]; checked: number; entities: (RuleTarget | null)[] }, void> {
   const issues: Issue[] = [];
+  /** The entity each issue is about (null for a global rule's). */
+  const entities: (RuleTarget | null)[] = [];
+  const say = (i: Issue, entity: RuleTarget | null) => (issues.push(i), entities.push(entity));
   let checked = 0;
-  const run = (entity: Entity | null) => {
+  let evaluate: ((entity: string | null) => Value) | null = null;
+  const run = (entity: RuleTarget | null) => {
     checked++;
     let v: Value;
     try {
-      v = project.engine.evalRule(r.expr, entity?.id ?? null);
+      evaluate ??= project.engine.ruleEvaluator(r.expr);
+      v = evaluate(entity?.id ?? null);
     } catch (err) {
-      issues.push({ level: "error", code: "rule.invalid", message: `Rule ${r.id}: ${(err as Error).message}`, ...(entity ? { at: entity.at } : {}) });
+      say({ level: "error", code: "rule.invalid", message: `Rule ${r.id}: ${(err as Error).message}`, ...(entity ? { at: entity.at } : {}) }, entity);
       return;
     }
     const b = toBool(scalar(v));
     if (isErr(b)) {
       const why = isErr(v) ? `${v.code}${v.detail ? " " + v.detail : ""}` : `got ${display(v)}`;
-      issues.push({ level: "error", code: "rule.error", message: `Rule ${r.id} couldn't be checked: ${why}`, ...(entity ? { at: entity.at } : {}) });
-    } else if (!b) issues.push({ level: r.severity, code: "rule", message: r.message, ...(entity ? { at: entity.at } : {}) });
+      say({ level: "error", code: "rule.error", message: `Rule ${r.id} couldn't be checked: ${why}`, ...(entity ? { at: entity.at } : {}) }, entity);
+    } else if (!b) say({ level: r.severity, code: "rule", message: r.message, ...(entity ? { at: entity.at } : {}) }, entity);
   };
   if (r.type === undefined) run(null);
   else
-    for (const e of active)
+    for (let i = 0; i < active.length; i++) {
+      const e = active[i]!;
       if ((e.type === r.type || project.schema.types.get(e.type)?.traits.has(r.type)) && unique(e)) run(e);
-  return { issues, checked };
+      if (i % RULE_STEP === RULE_STEP - 1) yield;
+    }
+  return { issues, checked, entities };
 }
 
 /**
@@ -995,12 +1042,26 @@ function runRule(project: Project, r: RuleDef, active: readonly Entity[], unique
  * rule editor, to show a rule's effect before it's saved. The rule needn't be in the schema.
  * `entities` are the entities each issue is about (null for a global rule's).
  */
-export function checkRule(project: Project, r: RuleDef): { issues: Issue[]; checked: number; entities: (Entity | null)[] } {
-  const all = project.project().entities;
-  const active = all.filter((e) => e.active);
-  const count = new Map<string, number>();
-  for (const e of active) if (e.id !== null) count.set(e.id.toLowerCase(), (count.get(e.id.toLowerCase()) ?? 0) + 1);
-  const res = runRule(project, r, active, (e) => e.id !== null && count.get(e.id.toLowerCase()) === 1);
-  const byRow = new Map(active.map((e) => [`${e.at.sheet}|${e.at.row}`, e]));
-  return { ...res, entities: res.issues.map((i) => (i.at ? (byRow.get(`${i.at.sheet}|${i.at.row}`) ?? null) : null)) };
+export function checkRule(project: Project, r: RuleDef): { issues: Issue[]; checked: number; entities: (RuleTarget | null)[] } {
+  return drain(checkRuleSteps(project, r));
+}
+
+/**
+ * checkRule, pausing (yielding) as it goes. Nothing may change the project until it's done:
+ * what it checks is listed at the start.
+ */
+export function* checkRuleSteps(project: Project, r: RuleDef): Generator<void, { issues: Issue[]; checked: number; entities: (RuleTarget | null)[] }, void> {
+  // As validation holds them, if it's up to date (rather than every entity's fields read).
+  let active: readonly RuleTarget[], unique: (e: RuleTarget) => boolean;
+  if (!fullValidationDue(project)) {
+    const h = current(project);
+    active = heldActive(project, h);
+    unique = uniqueIn(h);
+  } else {
+    active = project.project().entities.filter((e) => e.active);
+    const count = new Map<string, number>();
+    for (const e of active) if (e.id !== null) count.set(e.id.toLowerCase(), (count.get(e.id.toLowerCase()) ?? 0) + 1);
+    unique = (e) => e.id !== null && count.get(e.id.toLowerCase()) === 1;
+  }
+  return yield* ruleSteps(project, r, active, unique);
 }

@@ -14,7 +14,7 @@ import { exportJson } from "../export/json.ts";
 import { loadProject } from "../project/load.ts";
 import { Project, type Edit } from "../project/project.ts";
 import { validate } from "../project/validate.ts";
-import { canonDoc, cloneDoc, type Doc } from "./doc.ts";
+import { canonDoc, cloneDoc, splitCellKey, type Doc } from "./doc.ts";
 import { applyOp, OpError, type Op } from "./ops.ts";
 import { conflictId, rebase, type Conflict, type Side } from "./rebase.ts";
 import { reconcile } from "./reconcile.ts";
@@ -74,7 +74,7 @@ const RENAMED = ["blaze", "frost"];
 const TYPES = ["float", "int", "string", "enum<Element>", "ref<Projectile>", "list<ref<Projectile>>"];
 
 /** One random edit through the project API, or null when it doesn't apply here. */
-function genEdit(g: Gen, p: Project): Edit | null {
+function genEdit(g: Gen, p: Project, types: readonly string[] = TYPES): Edit | null {
   const s = p.doc.schema;
   const owners = [...s.types, ...s.traits, ...s.structs];
   // Half the time, Projectile: so both sides often touch the same fields and conflict.
@@ -85,11 +85,11 @@ function genEdit(g: Gen, p: Project): Edit | null {
   try {
     switch (pick(g, ["addField", "removeField", "setField", "setField", "renameField", "renameType", "members", "renameMember", "removeDef", "addDef", "cell", "cell"] as const)) {
       case "addField":
-        return p.addField(owner.name, { name: pick(g, NAMES), type: pick(g, TYPES) }, field && int(g, 1) ? field.name : undefined);
+        return p.addField(owner.name, { name: pick(g, NAMES), type: pick(g, types) }, field && int(g, 1) ? field.name : undefined);
       case "removeField":
         return field && p.removeField(owner.name, field.name);
       case "setField":
-        return field && p.setField(owner.name, field.name, pick(g, [{ min: int(g, 3) }, { min: null }, { type: pick(g, TYPES) }, { description: pick(g, ["a", "b"]) }]));
+        return field && p.setField(owner.name, field.name, pick(g, [{ min: int(g, 3) }, { min: null }, { type: pick(g, types) }, { description: pick(g, ["a", "b"]) }]));
       case "renameField":
         return field && p.renameField(owner.name, field.name, pick(g, NAMES));
       case "renameType":
@@ -137,6 +137,18 @@ function genOps(g: Gen, doc: Doc, salt: string, max = 5): { p: Project; edits: E
   }
   return { p, edits, ops: edits.flatMap((e) => e.ops) };
 }
+
+/** Every formula's value, for comparing an engine kept up to date with one built afresh. */
+const formulaValues = (p: Project): string[] => {
+  const out: string[] = [];
+  for (const s of p.doc.sheets.values())
+    for (const [k, c] of s.cells)
+      if (c && "f" in c) {
+        const [row, col] = splitCellKey(k);
+        out.push(`${s.id} ${k} ${JSON.stringify(p.engine.cellById(s.id, row, col).value)}`);
+      }
+  return out.sort();
+};
 
 const observe = (p: Project) => ({
   issues: validate(p).issues.map((i) => `${i.code} ${i.message} ${JSON.stringify(i.at ?? null)}`).sort(),
@@ -221,6 +233,35 @@ describe("schema ops (properties)", () => {
     for (const e of [...edits].reverse()) p.apply(e.inverse);
     expect(canonDoc(p.doc)).toEqual(canonDoc(start));
     expect(observe(p)).toEqual(observe(Project.fromDoc(cloneDoc(start))));
+  });
+
+  // A schema edit recalculates only what reads the types it changes (DESIGN §12.4 step 5):
+  // formulas reading fields by name, entities of a type, and literals that may read as dates.
+  const withFormulas = (() => {
+    const rows = [
+      ...ROWS,
+      ["Projectile", "when", "2024-03-01"],
+      ["Weapon", "calc", "c.png", '=ENTITY("when").speed + 1'],
+      ["Projectile", "count", '=COUNTA(ENTITIES("Weapon"))'],
+      ["Projectile", "sum", '=SUM(ENTITIES("Projectile", "speed"))'],
+      ["Alpha", "a1", "3"],
+    ];
+    const scratch = ['=ENTITY("bolt").speed', '=ENTITY("blaster").damage', '=ENTITY("when").speed', '=ENTITY("calc").damage * 2', '=ENTITY("a1").hp', '=COUNTA(ENTITIES("Alpha"))', '=ENTITY("blaster").sprite', '=E1+1'];
+    const p = loadProject(SCHEMA, { sheets: [{ name: "S", rows }, { name: "N", kind: "scratch", rows: scratch.map((f) => [f]) }] }).project;
+    return cloneDoc(p.doc);
+  })();
+  prop("formulas after schema edits are as worked out afresh", (g) => {
+    const p = task(withFormulas, "");
+    const edits: Edit[] = [];
+    for (let i = int(g, 8); i >= 0; i--) {
+      const e = genEdit(g, p, [...TYPES, "datetime", "duration"]);
+      if (e) edits.push(e);
+      expect(formulaValues(p)).toEqual(formulaValues(Project.fromDoc(cloneDoc(p.doc))));
+    }
+    for (const e of [...edits].reverse()) {
+      p.apply(e.inverse);
+      expect(formulaValues(p)).toEqual(formulaValues(Project.fromDoc(cloneDoc(p.doc))));
+    }
   });
 
   prop("rebase agrees with a three-way merge of the schema's properties", (g) => {

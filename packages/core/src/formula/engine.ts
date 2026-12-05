@@ -848,11 +848,28 @@ export class Engine {
     if (this.batchDepth === 0) this.flush();
   }
 
-  /** Forget a sheet's entity layouts (set them again with setLayoutColumns). */
-  clearLayouts(sheet: SheetId): void {
-    this.layouts.delete(sheet);
-    this.layoutCols.delete(sheet);
-    this.entitiesDirty = true;
+  /** Forget a sheet's entity layouts for types not in `types` (no longer entity types). */
+  keepLayouts(sheet: SheetId, types: ReadonlySet<string>): void {
+    for (const m of [this.layouts.get(sheet), this.layoutCols.get(sheet)]) for (const t of [...(m?.keys() ?? [])]) if (!types.has(t)) m!.delete(t);
+  }
+
+  /**
+   * The schema changed in what formulas see of these types: how their fields' literals read
+   * (setFieldKinds' function now says otherwise), or, with `entityTypes`, which names in
+   * column A are entity types (setEntityTypes' function). What reads them recalculates, not
+   * every formula; a layout that changed wakes its readers itself (setLayoutColumns).
+   */
+  schemaTypesChanged(types: ReadonlySet<string>, entityTypes: boolean): void {
+    if (entityTypes) this.entitiesDirty = true;
+    for (const type of types) {
+      for (const row of this.typeRows.get(type) ?? []) {
+        const rec = this.rowEnt.get(row)!;
+        pushAll(this.pending, this.entWatch.get(rec.lower) ?? []);
+        pushAll(this.pending, this.timeLiterals(rec.sheet, row));
+      }
+      pushAll(this.pending, this.typeWatch.get(type) ?? []);
+    }
+    if (this.batchDepth === 0) this.flush();
   }
 
   /** Sheets or packs were added, removed, renamed or reordered: SHEET and SHEETS read again. */
@@ -915,10 +932,11 @@ export class Engine {
     for (const [f, c] of fields) if (c !== null) byCol.set(c, [...(byCol.get(c) ?? []), f]);
     cols.set(type, byCol);
     // Formulas reading these entities' fields must re-resolve their columns; and their
-    // literals may read differently (a date column moved).
-    for (const row of this.typeRows.get(type) ?? []) {
-      const rec = this.rowEnt.get(row)!;
-      if (rec.sheet === sheet) {
+    // literals may read differently (a date column moved). The sheet's own rows, not every row
+    // of the type: a type across many sheets would be read once for each.
+    for (const row of this.wb.sheet(sheet).rows.liveIds()) {
+      const rec = this.rowEnt.get(row);
+      if (rec?.type === type && rec.sheet === sheet) {
         pushAll(this.pending, this.entWatch.get(rec.id.toLowerCase()) ?? []);
         pushAll(this.pending, this.timeLiterals(sheet, row));
       }
@@ -929,10 +947,23 @@ export class Engine {
 
   /** Evaluate a validation rule (§5.7) for one entity, or globally when `entity` is null. */
   evalRule(text: string, entity: string | null = null): Value {
+    return this.ruleEvaluator(text)(entity);
+  }
+
+  /**
+   * A validation rule (§5.7), parsed once, to evaluate for entity after entity (or globally,
+   * for null) while nothing is edited: parsing it for each is most of the time on a large project.
+   */
+  ruleEvaluator(text: string): (entity: string | null) => Value {
     this.flush();
     const raw = parseFormula(text, { mode: "rule" });
     // Rules contain no cell references, so binding needs no real host.
     const expr = bind(raw, { wb: this.wb, sheet: "" });
+    return (entity) => this.evalBound(expr, entity);
+  }
+
+  private evalBound(expr: Expr, entity: string | null): Value {
+    this.flush();
     const saved = this.scope;
     this.scope = { owner: null, hostSheet: null, reachFrom: null, ruleEntity: entity, collect: null };
     try {

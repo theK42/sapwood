@@ -74,7 +74,7 @@ describe("a server with a full validation under way", () => {
       const res = await app.request(path, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
       return { status: res.status, json: (await res.json()) as unknown };
     };
-    return { repo, auth, token, get, post };
+    return { repo, auth, token, app, get, post };
   }
 
   it("answers validate with how far it has got, then with the counts", async () => {
@@ -249,6 +249,40 @@ describe("a server with a full validation under way", () => {
     expect((await post(`${b}/rule-check`, { rule, yaml })).json).toMatchObject({ invalid: null, checked: 30_000, failed: 50, flagged: expect.arrayContaining([{ type: "Item", id: "i5995" }]) });
     // A schema changed and changed back keeps validation as it was: no full one is due.
     expect((await get(`${b}/wizard-preview?wizard=Nope`)).status).toBe(404);
+  });
+
+  it("works a schema preview and a rule check out a step at a time, with the project to themselves", async () => {
+    const { repo, token, app, get, post } = setup();
+    const b = "/api/branches/main";
+    await get(`${b}/validate?wait=1&limit=0`);
+    // Every Item lacks the field: 30,000 issues, worked out over many slices.
+    const yaml = SCHEMA.replace('next: "ref<Item>"', 'next: "ref<Item>", grade: { type: int, required: true }');
+    const order: string[] = [];
+    const preview = post(`${b}/schema-preview`, { yaml }).then((r) => (order.push("preview"), r));
+    await new Promise((go) => setImmediate(go));
+    expect(repo.background.held).toBe(true);
+    // Meanwhile: a project's reads and writes wait, and don't see the schema it's trying; the rest is answered.
+    const outline = get(`${b}/outline`).then((r) => (order.push("outline"), r));
+    const write = post(`${b}/tasks`, {}).then((r) => (order.push("task"), r));
+    const me = get("/api/me").then((r) => (order.push("me"), r));
+    expect((await preview).json).toMatchObject({ problems: [], added: 30_000, fixed: 0, checked: true });
+    expect((await outline).json.validation).toMatchObject({ errors: 1, warnings: 0 });
+    expect((await write).status).toBe(201);
+    await me;
+    expect(order).toEqual(["me", "preview", "outline", "task"]);
+    expect(repo.background.held).toBe(false);
+    // A rule on the project as the draft leaves it, the same way.
+    const rule = { type: "Item", severity: "warning", expr: "=ISBLANK(grade)", message: "Graded" };
+    expect((await post(`${b}/rule-check`, { rule, yaml })).json).toMatchObject({ invalid: null, checked: 30_000, failed: 0, unchecked: 0 });
+    // The client gone part way: taken back, and a 204.
+    const stop = new AbortController();
+    const gone = app.request(`${b}/schema-preview`, { method: "POST", signal: stop.signal, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ yaml }) });
+    await new Promise((go) => setImmediate(go));
+    stop.abort();
+    expect((await gone).status).toBe(204);
+    expect(repo.background.held).toBe(false);
+    expect(repo.head("main").schemaYaml()).not.toContain("grade");
+    expect((await get(`${b}/outline`)).json.validation).toMatchObject({ errors: 1, warnings: 0 });
   });
 
   it("waits for it when asked", async () => {

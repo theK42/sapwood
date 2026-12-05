@@ -6,7 +6,7 @@
 import { isSection, schemaNodes } from "../ops/schema.ts";
 import type { Op } from "../ops/ops.ts";
 import { formatType, type FieldType, type Schema } from "../schema/model.ts";
-import type { Entity, Issue } from "../project/project.ts";
+import type { Issue } from "../project/project.ts";
 import type { CellAddress, IssueJson } from "./sapwood.ts";
 
 /** Added issues given at most: the count says how many in all. */
@@ -108,7 +108,7 @@ export function describeSchemaOps(old: Schema, now: Schema, ops: readonly Op[]):
 }
 
 /** A rule check's result (validate's checkRule), as the rule form shows it. */
-export function ruleCheckJson(r: { issues: readonly Issue[]; checked: number; entities: readonly (Entity | null)[] }): RuleCheckJson {
+export function ruleCheckJson(r: { issues: readonly Issue[]; checked: number; entities: readonly ({ type: string; id: string | null } | null)[] }): RuleCheckJson {
   const invalid = r.issues.find((i) => i.code === "rule.invalid");
   const of = (code: string) => r.issues.flatMap((i, n) => (i.code === code ? [{ i, e: r.entities[n] ?? null }] : []));
   const flagged = of("rule");

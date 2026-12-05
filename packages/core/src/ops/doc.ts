@@ -274,8 +274,13 @@ function sameEntries<V>(a: Map<string, V>, b: Map<string, V>, same: (x: V, y: V)
 const resolved = new WeakMap<Schema, ResolvedSchema>();
 /** The resolved form of a doc's schema, cached per schema object (schemas are replaced, never mutated). */
 export function resolvedSchema(doc: Doc): ResolvedSchema {
-  let r = resolved.get(doc.schema);
-  if (!r) resolved.set(doc.schema, (r = resolveSchema(doc.schema)));
+  return resolvedOf(doc.schema);
+}
+
+/** The resolved form of a schema, cached per schema object. */
+export function resolvedOf(schema: Schema): ResolvedSchema {
+  let r = resolved.get(schema);
+  if (!r) resolved.set(schema, (r = resolveSchema(schema)));
   return r;
 }
 

@@ -50,8 +50,12 @@ type Slot = { sheet: SheetDoc; row: RowId; col: ColId; text: string } & (
   | { at: "value"; type: FieldType }
 );
 
-/** Cell writes for every text cell `fn` changes. Commented-out rows count, so they stay right if they come back. */
-function rewriteCells(doc: Doc, fn: (slot: Slot) => string | null): CellWrite[] {
+/**
+ * Cell writes for every text cell `fn` changes. Commented-out rows count, so they stay right if
+ * they come back. `reads` says which slots `fn` can change, for the rest not to be read: on the
+ * largest projects, reading every value is seconds.
+ */
+function rewriteCells(doc: Doc, fn: (slot: Slot) => string | null, reads: { a?: boolean; id?: boolean; value?: boolean } = { a: true, id: true, value: true }): CellWrite[] {
   const schema = resolvedSchema(doc);
   const out: CellWrite[] = [];
   for (const s of doc.sheets.values()) {
@@ -61,30 +65,51 @@ function rewriteCells(doc: Doc, fn: (slot: Slot) => string | null): CellWrite[] 
     const [colA, colB] = cols as [ColId, ColId];
     let block: string | null = null;
     const text = (row: RowId, col: ColId): string | null => {
-      const c = s.cells.get(cellKey(row, col));
-      return c && "v" in c && typeof c.v === "string" ? c.v : null;
+      const v = s.cells.literalAt(row, col);
+      return typeof v === "string" ? v : null;
+    };
+    // Column A's text classified once for each different text, rather than for each row.
+    const classes = new Map<string, RowClass>();
+    const classifyOf = (text: string) => {
+      let rc = classes.get(text);
+      if (!rc) classes.set(text, (rc = classify(schema, text)));
+      return rc;
+    };
+    // A type's layout on this sheet, worked out once rather than for each row.
+    const layouts = new Map<string, { col: ColId; type: FieldType }[]>();
+    const layoutOf = (type: string) => {
+      let l = layouts.get(type);
+      if (!l) {
+        l = [];
+        for (const lc of sheetLayout(schema, s, type)) {
+          const t = layoutType(schema, type, lc);
+          if (t) l.push({ col: lc.col, type: t });
+        }
+        layouts.set(type, l);
+      }
+      return l;
     };
     const visit = (slot: Slot) => {
       const next = fn(slot);
       if (next !== null && next !== slot.text) out.push({ sheet: s.id, row: slot.row, col: slot.col, content: { v: next } });
     };
     for (const row of liveIds(s.rows)) {
-      const a = s.cells.get(cellKey(row, colA));
-      const rc = classify(schema, a && "v" in a ? String(a.v) : "");
+      const a = s.cells.literalAt(row, colA);
+      const rc = classifyOf(a === undefined || a === null ? "" : String(a));
       if (rc.kind === "header") block = rc.type;
       if (rc.kind === "entity") block = null;
       const aText = text(row, colA);
-      if (aText !== null) visit({ sheet: s, row, col: colA, text: aText, at: "a", rc, block });
+      if (aText !== null && reads.a) visit({ sheet: s, row, col: colA, text: aText, at: "a", rc, block });
       if (rc.kind === "entity") {
-        const b = text(row, colB);
+        const b = reads.id ? text(row, colB) : null;
         if (b !== null) visit({ sheet: s, row, col: colB, text: b, at: "id" });
-        for (const lc of sheetLayout(schema, s, rc.type)) {
-          const type = layoutType(schema, rc.type, lc);
-          const v = type && text(row, lc.col);
-          if (type && v !== null && v !== undefined) visit({ sheet: s, row, col: lc.col, text: v, at: "value", type });
-        }
+        if (reads.value)
+          for (const lc of layoutOf(rc.type)) {
+            const v = text(row, lc.col);
+            if (v !== null) visit({ sheet: s, row, col: lc.col, text: v, at: "value", type: lc.type });
+          }
       }
-      if (rc.kind === "field") {
+      if (rc.kind === "field" && reads.value) {
         const type = rc.type ?? block;
         const def = type ? singletonField(schema, type, rc.path) : null;
         const v = def && text(row, colB);
@@ -255,7 +280,7 @@ export function renameTypeOps(doc: Doc, id: Id, name: string): Op[] {
       const rc = slot.rc;
       const named = rc.kind === "entity" || rc.kind === "header" || (rc.kind === "field" && rc.type !== null); // qualified field rows only
       return named && "type" in rc && rc.type === from ? replaceTypeName(slot.text, from, name) : null;
-    }))
+    }, { a: true }))
       ops.push(write(w));
     // Layouts are kept per type name.
     for (const s of doc.sheets.values()) {
@@ -306,7 +331,7 @@ export function renameFieldOps(doc: Doc, id: Id, name: string): Op[] {
     if (slot.at === "value" && isStructField)
       return rewriteText(schema, slot.type, slot.text, (s, hit) => (hit.at === "key" && s === from && schema.structs.get(hit.struct)?.fields.find((f) => f.name === s)?.id === id ? name : null), from);
     return null;
-  }))
+  }, { a: true, value: isStructField }))
     ops.push(write(w));
   return ops;
 }
@@ -357,11 +382,9 @@ export function idFormulasAmong(doc: Doc, s: string, cells: readonly Mention[]):
 function formulaMentions(doc: Doc, test: (e: Expr) => boolean): Mention[] {
   const out: Mention[] = [];
   for (const s of doc.sheets.values())
-    for (const [k, c] of s.cells) {
-      if (!c || !("f" in c) || !test(c.f)) continue;
-      const [row, col] = splitCellKey(k);
-      if (!s.rows.dead.has(row) && !s.cols.dead.has(col)) out.push({ sheet: s.id, row, col });
-    }
+    s.cells.forEachFormula((row, col, f) => {
+      if (test(f) && !s.rows.dead.has(row) && !s.cols.dead.has(col)) out.push({ sheet: s.id, row, col });
+    });
   return out;
 }
 
