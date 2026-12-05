@@ -459,7 +459,7 @@ export function SheetView(p: SheetProps) {
         {g.kind === "data" && (
           <label className="pin">
             <span className="muted">Header</span>
-            <select value={pinned} onChange={(e) => setPinned(e.target.value)}>
+            <select value={pinned} onChange={(e) => setPinned(e.target.value)} aria-label="Header" title="Header: which type's fields name the columns">
               <option value="">follows the row</option>
               {types.map((t) => (
                 <option key={t} value={t}>

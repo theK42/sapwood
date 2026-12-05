@@ -157,6 +157,9 @@ code { font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; }
 @container (max-width: 760px) {
   .sheet-bar .formats { display: none; }
   .sheet-bar .formats-menu { display: block; }
+  /* The sheet's name before the header picker: the picker loses its label, then gives way first. */
+  .sheet-bar .pin > span { display: none; }
+  .sheet-bar strong { flex-shrink: 0; max-width: 45%; }
 }
 .formats .b { font-weight: 700; }
 .formats .i { font-style: italic; }
