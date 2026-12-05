@@ -291,9 +291,9 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
             if (remote && "branch" in remote.at) void remote.reload();
             setHeadTick((n) => n + 1);
           }
-          // A long validation done: the counts and issues it gives.
+          // A long validation's progress, or done: the counts and issues it gives.
           // (After an edit, the outline read again has the counts already.)
-          if (m.type === "validation" && "errors" in m && remote && remote.outline.counts === null && m.branch === branch && ("task" in remote.at ? m.task === remote.at.task : m.task === undefined)) void remote.reload();
+          if (m.type === "validation" && remote && m.branch === branch && ("task" in remote.at ? m.task === remote.at.task : m.task === undefined)) remote.validationHeard(m);
           if (m.type === "branch") loadBranches();
         },
         reconnected: () => {

@@ -365,6 +365,7 @@ export function SheetView(p: SheetProps) {
   const [barFocused, setBarFocused] = useState(false);
   const barTyped = usePointTarget({ input: bar, active: barFocused, text: barText, set: (t) => setDraft(t), pointing: pt.pointing });
   const editing = useRef<{ reads: Reads; target: RefTarget | null; right?: number } | null>(null);
+  const formatsMenu = useRef<HTMLDetailsElement>(null);
   const provideEditor = useCallback<ProvideEditorCallback<GridCell>>(
     (cell) => {
       const at = cell.location;
@@ -404,6 +405,27 @@ export function SheetView(p: SheetProps) {
   const spillRange = cur ? g.spillAt(cur[1], cur[0]) : null;
   const spillOutline: Highlight | null = spillRange && { color: `${REF_COLORS[0]}00`, range: spillRange, style: "solid" };
   const types = [...outline.project.schema.types.values()].filter((t) => !t.def.singleton).map((t) => t.def.name);
+  const formatTools = (
+    <>
+      <button className="button quiet b" title="Bold (Ctrl+B)" onClick={() => format({ bold: !curView?.format?.bold })}>
+        B
+      </button>
+      <button className="button quiet i" title="Italic" onClick={() => format({ italic: !curView?.format?.italic })}>
+        I
+      </button>
+      {FILLS.map((c) => (
+        <button key={c} className="swatch" style={{ background: c }} title={`Fill ${c}`} onClick={() => format({ fill: c })} />
+      ))}
+      {INKS.map((c) => (
+        <button key={c} className="swatch ink" style={{ color: c }} title={`Text ${c}`} onClick={() => format({ color: c })}>
+          A
+        </button>
+      ))}
+      <button className="button quiet" title="Clear formatting" onClick={() => format(null)}>
+        Clear
+      </button>
+    </>
+  );
   return (
     <div className="sheet">
       <div className="sheet-bar">
@@ -419,25 +441,20 @@ export function SheetView(p: SheetProps) {
         )}
         <span className="spacer" />
         {p.canEdit && (
-          <span className="formats" aria-label="Formatting">
-            <button className="button quiet b" title="Bold (Ctrl+B)" onClick={() => format({ bold: !curView?.format?.bold })}>
-              B
-            </button>
-            <button className="button quiet i" title="Italic" onClick={() => format({ italic: !curView?.format?.italic })}>
-              I
-            </button>
-            {FILLS.map((c) => (
-              <button key={c} className="swatch" style={{ background: c }} title={`Fill ${c}`} onClick={() => format({ fill: c })} />
-            ))}
-            {INKS.map((c) => (
-              <button key={c} className="swatch ink" style={{ color: c }} title={`Text ${c}`} onClick={() => format({ color: c })}>
-                A
-              </button>
-            ))}
-            <button className="button quiet" title="Clear formatting" onClick={() => format(null)}>
-              Clear
-            </button>
-          </span>
+          <>
+            <span className="formats" aria-label="Formatting">
+              {formatTools}
+            </span>
+            {/* The same, in a menu, when the bar is too narrow for them (a side panel open). */}
+            <details className="formats-menu" ref={formatsMenu}>
+              <summary className="button quiet" title="Bold, italic, colours">
+                Format ▾
+              </summary>
+              <span className="formats-pop" aria-label="Formatting" onClick={(e) => (e.target as HTMLElement).closest("button") && formatsMenu.current?.removeAttribute("open")}>
+                {formatTools}
+              </span>
+            </details>
+          </>
         )}
         {g.kind === "data" && (
           <label className="pin">

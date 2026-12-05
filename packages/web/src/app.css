@@ -147,6 +147,17 @@ code { font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .sheet-bar .pin select { min-width: 0; width: 100%; }
 .sheet-bar { background: var(--panel); }
 .formats { display: inline-flex; align-items: center; gap: 3px; }
+/* Too narrow for the formatting tools in a line (a side panel open): they're in a menu. The menu
+   hangs from the sheet, not the bar, which would clip it (it scrolls sideways). */
+.sheet { container-type: inline-size; }
+.formats-menu { display: none; }
+.formats-menu > summary { list-style: none; cursor: pointer; }
+.formats-menu > summary::-webkit-details-marker { display: none; }
+.formats-pop { position: absolute; z-index: 20; top: 42px; right: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 3px; max-width: 220px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.3); }
+@container (max-width: 760px) {
+  .sheet-bar .formats { display: none; }
+  .sheet-bar .formats-menu { display: block; }
+}
 .formats .b { font-weight: 700; }
 .formats .i { font-style: italic; }
 .swatch { width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 4px; padding: 0; cursor: pointer; font: 700 13px/1 system-ui, sans-serif; background: var(--panel); }

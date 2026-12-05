@@ -2,13 +2,13 @@
 // step 5): the whole project held here, or the server's outline and rows a window at a time.
 // The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cloneDoc, docToJson, loadProject, Sapwood, type IdTarget, type Patch, type RuleDef, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
 import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
 import { Api, ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
-import { ServerSource, STALE } from "./serverSource.ts";
+import { ServerSource, STALE, VALIDATING_RECHECK_MS } from "./serverSource.ts";
 import { LocalReads, LocalView, ROWS_CHUNK } from "./view.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
@@ -131,6 +131,35 @@ describe("the grid, from either source", () => {
     }
     expect(shown(new SheetGrid(p, w)).out).toContainEqual(expect.objectContaining({ r: 1, c: 6, cell: expect.objectContaining({ text: "2", formula: true }) }));
     expect(shown(new SheetGrid(p, w)).issues.length).toBeGreaterThan(0);
+  });
+
+  it("while validation is under way, shows its progress, and its end though no event says so", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const p = krbsg();
+      new Sapwood(p).createSheet("Notes", { kind: "scratch" }); // a full validation due
+      const src = await ServerSource.open(server(p).api, { branch: "main" });
+      expect(src.outline.counts).toBeNull();
+      let told = 0;
+      src.subscribe(() => told++);
+      src.validationHeard({ validating: { done: 1, total: 4 } });
+      expect(src.outline.validating).toEqual({ done: 1, total: 4 });
+      expect(told).toBe(1);
+      // Still validating when read again: read again later.
+      await vi.advanceTimersByTimeAsync(VALIDATING_RECHECK_MS);
+      expect(src.outline.counts).toBeNull();
+      // Done, and the event missed (it came before this source listened).
+      new Sapwood(p).validate();
+      await vi.advanceTimersByTimeAsync(VALIDATING_RECHECK_MS);
+      expect(src.outline.counts).toEqual(expect.objectContaining({ errors: expect.any(Number) }));
+      // Nothing more is read once it's done.
+      const gen = src.gen;
+      await vi.advanceTimersByTimeAsync(10 * VALIDATING_RECHECK_MS);
+      expect(src.gen).toBe(gen);
+      src.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("from the server, reads only the rows asked for, a chunk at a time, saying which are on their way", async () => {

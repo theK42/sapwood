@@ -30,6 +30,9 @@ export const STALE = "The sheet changed while you were editing (someone else, or
 const shapes = new Map<string, Project>();
 const SHAPES_KEPT = 4;
 
+/** How long a source waits, while validation is under way, before reading the outline again. */
+export const VALIDATING_RECHECK_MS = 3000;
+
 /** The shape to say we have when asking for an outline: the last built. */
 export const knownShape = (): string | undefined => [...shapes.keys()].at(-1);
 
@@ -82,6 +85,7 @@ export class ServerSource implements Source {
   private writing: Promise<unknown> = Promise.resolve();
   private again = false;
   private closed = false;
+  private recheck: ReturnType<typeof setTimeout> | null = null;
 
   readonly api: ApiFor;
   readonly at: Place;
@@ -114,6 +118,29 @@ export class ServerSource implements Source {
     this.outline = outline;
     this.rev = json.task?.rev ?? null;
     this.taskInfo = json.task ?? null;
+    this.recheckLater();
+  }
+
+  /**
+   * While the outline says validation is under way, it's read again now and then: the event
+   * saying it's done may have come before this source was listening (or not at all, the
+   * connection down), and the progress shown would stay as first read.
+   */
+  private recheckLater(): void {
+    if (this.closed || this.outline.counts !== null || this.recheck) return;
+    this.recheck = setTimeout(() => {
+      this.recheck = null;
+      void this.reload().catch(() => this.recheckLater());
+    }, VALIDATING_RECHECK_MS);
+    (this.recheck as { unref?: () => void }).unref?.(); // in Node (tests), not kept alive by it
+  }
+
+  /** A validation event for the place read here: its progress shown, or, done, the outline read again. */
+  validationHeard(m: { errors: number } | { validating: { done: number; total: number } }): void {
+    if (this.outline.counts !== null) return;
+    if ("errors" in m) return void this.reload();
+    this.outline = { ...this.outline, validating: m.validating };
+    this.changed();
   }
 
   /** A source at a head or task; `json`, its outline if read already. */
@@ -138,6 +165,8 @@ export class ServerSource implements Source {
   close(): void {
     this.closed = true;
     this.listeners.clear();
+    if (this.recheck) clearTimeout(this.recheck);
+    this.recheck = null;
   }
 
   /** The head or task moved on, or validation finished: read the outline again, then the rows on show (once more after, if it moves while reading). */
@@ -156,7 +185,10 @@ export class ServerSource implements Source {
         this.gen++;
         this.changed();
       } while (this.again);
-    })().finally(() => (this.loading = null));
+    })().finally(() => {
+      this.loading = null;
+      this.recheckLater();
+    });
     return this.loading;
   }
 
