@@ -110,6 +110,34 @@ describe("search", () => {
     expect(searchCells(p, "10").hits.map((h) => h.address)).toEqual(["S!C2"]);
   });
 
+  it("finds a formula by its text as it is now, after rows, sheets and formulas change", () => {
+    const s = Sapwood.load("types:\n  T: { fields: { n: float } }\n", { sheets: [{ name: "S", rows: [["T", "a", 4], ["T", "b", "=C1*2.5"], ["T", "c", "=S!C2+1"]] }] });
+    const p = s.project;
+    const sheet = [...p.wb.sheets.keys()][0]!;
+    const formulas = (q: string) => searchCells(p, q).hits.map((h) => `${h.address} ${h.formula}`);
+    expect(formulas("2.5")).toEqual(["S!C2 =C1*2.5"]);
+    // A row added above: every address below moves down.
+    p.apply([{ kind: "insert", sheet, axis: "row", after: null, ids: ["r_top"] }]);
+    expect(formulas("2.5")).toEqual(["S!C3 =C2*2.5"]);
+    expect(formulas("+1")).toEqual(["S!C4 =S!C3+1"]);
+    expect(formulas("c1")).toEqual([]);
+    // One added at the end moves nothing.
+    p.apply([{ kind: "insert", sheet, axis: "row", after: p.wb.sheet(sheet).rows.liveIds().at(-1)!, ids: ["r_end"] }]);
+    expect(formulas("2.5")).toEqual(["S!C3 =C2*2.5"]);
+    // Deleted, it moves back up.
+    p.apply([{ kind: "delete", sheet, axis: "row", ids: ["r_top"] }]);
+    expect(formulas("2.5")).toEqual(["S!C2 =C1*2.5"]);
+    // The sheet renamed: a formula that names it says the new name.
+    s.renameSheet("S", "Stats");
+    expect(formulas("+1")).toEqual(["Stats!C3 =Stats!C2+1"]);
+    // The formula changed, then the change undone.
+    s.set("b", { n: { $formula: "=C1*3.5" } }, { force: true });
+    expect(formulas("2.5")).toEqual([]);
+    expect(formulas("3.5")).toEqual(["Stats!C2 =C1*3.5"]);
+    s.undo();
+    expect(formulas("*2.5")).toEqual(["Stats!C2 =C1*2.5"]);
+  });
+
   it("finds the same cells from an index as by reading them, a slice at a time", () => {
     const p = krbsg();
     const idx = cellIndex(p);

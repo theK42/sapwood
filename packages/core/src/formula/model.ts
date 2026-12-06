@@ -26,6 +26,12 @@ export class Axis {
   private livePos = new Map<string, number>(); // id -> 1-based live position
   private fullIdx = new Map<string, number>(); // id -> index in `ids`
   private liveBefore: number[] = [0]; // liveBefore[i] = live ids at full index < i
+  /**
+   * Goes up whenever an ID already here may have moved (its live position, or what a span
+   * covers): anything but IDs added at the end. What's worked out from positions (a formula's
+   * text) holds while it stays the same.
+   */
+  shifts = 0;
 
   /**
    * `salt` goes into every new ID. Writers that may run concurrently (two tasks on one
@@ -76,6 +82,7 @@ export class Axis {
   insertIds(after: string | null, ids: readonly string[]): void {
     const at = after === null ? 0 : this.indexOf(after) + 1;
     if (at === 0 && after !== null) throw new Error(`no anchor ${after}`);
+    if (at < this.ids.length) this.shifts++;
     spliceIn(this.ids, at, ids);
     ids.forEach((id, k) => this.fullIdx.set(id, at + k));
     this.changedFrom(at);
@@ -83,6 +90,7 @@ export class Axis {
 
   /** Remove IDs entirely (undoing an insert). */
   purgeIds(ids: readonly string[]): void {
+    this.shifts++;
     if (ids.length <= 16) {
       for (const id of ids) {
         const i = this.indexOf(id);
@@ -104,6 +112,7 @@ export class Axis {
 
   /** Tombstone IDs. */
   killIds(ids: readonly string[]): void {
+    this.shifts++;
     for (const id of ids) {
       this.dead.add(id);
       const i = this.indexOf(id);
@@ -112,6 +121,7 @@ export class Axis {
   }
 
   moveIds(after: string | null, ids: readonly string[]): void {
+    this.shifts++;
     moveAfter(this.ids, after, ids);
     this.changedFrom(0);
   }
@@ -186,6 +196,7 @@ export class Axis {
     this.rebuild();
     const at = pos > this.live.length ? this.ids.length : this.fullIdx.get(this.live[pos - 1]!)!;
     const fresh = Array.from({ length: count }, () => this.fresh());
+    if (at < this.ids.length) this.shifts++;
     spliceIn(this.ids, at, fresh);
     fresh.forEach((id, k) => this.fullIdx.set(id, at + k));
     this.changedFrom(at);
@@ -196,6 +207,7 @@ export class Axis {
   delete(pos: number, count: number): string[] {
     this.rebuild();
     const gone = this.live.slice(pos - 1, pos - 1 + count);
+    this.shifts++;
     for (const id of gone) this.dead.add(id);
     if (gone.length) this.changedFrom(this.fullIdx.get(gone[0]!)!);
     return gone;
@@ -203,6 +215,7 @@ export class Axis {
 
   /** Undo a delete (what a revert task does). */
   restore(ids: readonly string[]): void {
+    this.shifts++;
     for (const id of ids) {
       this.dead.delete(id);
       const i = this.indexOf(id);
@@ -212,6 +225,7 @@ export class Axis {
 
   /** Move `count` live IDs at `pos` so they start at live position `to` (positions after removal). */
   move(pos: number, count: number, to: number): void {
+    this.shifts++;
     this.rebuild();
     const moving = this.live.slice(pos - 1, pos - 1 + count);
     const set = new Set(moving);
@@ -299,6 +313,11 @@ export class Workbook {
   private sheetCounter = 0;
   /** Goes into new row, column and sheet IDs; see Axis. */
   idSalt = "";
+  /**
+   * Goes up whenever sheets or packs come, go, move or are renamed, or the schema changes (Project.mirror):
+   * what's worked out from their names (a formula's text) holds while it stays the same.
+   */
+  names = 0;
 
   constructor(rootName = "root") {
     this.packs.set(rootName, { id: rootName, name: rootName, parent: null });

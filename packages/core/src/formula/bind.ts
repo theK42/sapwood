@@ -3,7 +3,7 @@
 
 import type { A1Point, BinOp, ErrorCode, Literal, RawExpr, SheetText } from "./parse.ts";
 import { FormulaSyntaxError, numberToCol, parseFormula } from "./parse.ts";
-import type { ColId, PackId, RowId, SheetId, Workbook } from "./model.ts";
+import type { Axis, ColId, PackId, RowId, SheetId, Workbook } from "./model.ts";
 
 export interface BoundPoint {
   row: RowId | null; // null = whole column
@@ -50,6 +50,8 @@ export class BindError extends Error {
 export interface Host {
   wb: Workbook;
   sheet: SheetId;
+  /** Told of each row or column axis rendering reads positions from (render). */
+  track?: (axis: Axis) => void;
 }
 
 export function bind(raw: RawExpr, host: Host): Expr {
@@ -160,6 +162,10 @@ function renderExpr(e: Expr, host: Host, outer: number): string {
       if (!host.wb.sheets.has(e.sheet)) return "#REF!"; // its sheet was removed
       const s = host.wb.sheet(e.sheet);
       // A deleted corner is drawn at the edge of the surviving span.
+      if (host.track) {
+        if (e.a.row !== null) host.track(s.rows);
+        if (e.a.col !== null) host.track(s.cols);
+      }
       const rows = e.a.row === null || e.b.row === null ? null : s.rows.span(e.a.row, e.b.row);
       const cols = e.a.col === null || e.b.col === null ? null : s.cols.span(e.a.col, e.b.col);
       if ((e.a.row !== null && !rows) || (e.a.col !== null && !cols)) return "#REF!";
@@ -193,6 +199,10 @@ function renderExpr(e: Expr, host: Host, outer: number): string {
 function renderPoint(host: Host, sheet: SheetId, p: BoundPoint): string | null {
   if (!host.wb.sheets.has(sheet)) return null; // its sheet was removed
   const s = host.wb.sheet(sheet);
+  if (host.track) {
+    if (p.row !== null) host.track(s.rows);
+    if (p.col !== null) host.track(s.cols);
+  }
   const row = p.row === null ? null : s.rows.posOf(p.row);
   const col = p.col === null ? null : s.cols.posOf(p.col);
   if ((p.row !== null && row === null) || (p.col !== null && col === null)) return null;

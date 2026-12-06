@@ -290,11 +290,15 @@ function* cellTexts(project: Project, words: readonly string[] | null): Generato
       const lower = formula === null ? text.toLowerCase() : `${text}\u0000${formula}`.toLowerCase();
       if (holds(lower)) place(row, col, text, formula, lower);
     };
-    const formulas = (row: RowId, col: ColId, value: Scalar, formulaText: () => string) => {
+    const formulas = (row: RowId, col: ColId, value: Scalar, formulaText: () => string, formulaLower: () => string) => {
       const text = shown(value);
+      // Each word in the text shown or the formula (none can be in both at once: they're apart).
+      if (words !== null) {
+        const t = text.toLowerCase(), f = formulaLower();
+        if (!words.every((w) => t.includes(w) || f.includes(w))) return;
+      }
       const formula = formulaText();
-      const lower = `${text}\u0000${formula}`.toLowerCase();
-      if (holds(lower)) place(row, col, text, formula, lower);
+      place(row, col, text, formula, `${text}\u0000${formula}`.toLowerCase());
     };
     // A slice at a time: each column's cells are read whole, then the pause.
     const cells = doc.cells as unknown as { forEachSlot?: (fn: (row: RowId, col: ColId, s: Exclude<Slot, undefined>) => void) => void };
@@ -313,9 +317,9 @@ function* cellTexts(project: Project, words: readonly string[] | null): Generato
     yield* out;
     out = [];
     if (seen >= PAUSE_EVERY) (seen = 0), yield undefined;
-    engine.forEachFormula(sheet, (row, col, value, text) => {
+    engine.forEachFormula(sheet, (row, col, value, text, lower) => {
       seen++;
-      formulas(row, col, value, text);
+      formulas(row, col, value, text, lower);
     });
     yield* out;
     out = [];

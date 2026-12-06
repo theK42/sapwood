@@ -195,6 +195,8 @@ export interface ReadChanges {
  * changes nothing read: so a wizard or move preview that makes a sheet or pack and takes it
  * back leaves no full validation due.
  */
+/** Ops that change no sheet's or pack's name, place or existence, nor the schema: the rest move `Workbook.names` on. */
+const CELLS_AND_AXES: ReadonlySet<Op["kind"]> = new Set(["setCell", "setFormat", "insert", "purge", "delete", "restore", "move", "setRowFlag", "setLayout"]);
 const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent"]);
 /**
  * Past this many rows, ReadChanges says "all". Reading again only the rows changed costs about
@@ -453,6 +455,7 @@ export class Project {
   /** Bring the workbook and engine in line with an op just applied to the document. */
   private mirror(op: Op): void {
     this.changes++;
+    if (!CELLS_AND_AXES.has(op.kind)) this.wb.names++;
     const e = this.engine;
     // Sheets and packs moving or renamed: validation goes over everything (sheet names are in
     // its messages, and packs decide what references reach).

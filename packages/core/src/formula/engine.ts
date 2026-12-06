@@ -196,7 +196,7 @@ class Cell {
   readonly sheet: SheetId;
   readonly row: RowId;
   readonly col: ColId;
-  formula: Expr | null = null;
+  private expr: Expr | null = null;
   value: Scalar = null;
   /**
    * The cells it reads, each once: the key itself when it reads one, else a list (most formulas
@@ -207,12 +207,28 @@ class Cell {
   watch: Watch | null = null;
   private bits = 0;
   private more: CellMore | null = null;
+  /**
+   * Its formula's text, lower-cased, once a search has asked for it (Engine.formulaLower), and
+   * what it was worked out at: the workbook's names and its sheet's shifts, added up (each only
+   * goes up, so the sum is the same only while each is). Kept only for a formula that reads no
+   * other sheet; dropped when the formula changes.
+   */
+  shown: string | null = null;
+  shownAt = 0;
 
   constructor(key: Key, sheet: SheetId, row: RowId, col: ColId) {
     this.key = key;
     this.sheet = sheet;
     this.row = row;
     this.col = col;
+  }
+
+  get formula(): Expr | null {
+    return this.expr;
+  }
+  set formula(e: Expr | null) {
+    this.expr = e;
+    this.shown = null;
   }
 
   get state(): State {
@@ -521,13 +537,34 @@ export class Engine {
    * the formula bar shows it, given only when `text` says the value alone isn't enough: for a
    * search reading every cell, without a lookup by key for each.
    */
-  forEachFormula(sheet: SheetId, fn: (row: RowId, col: ColId, value: Scalar, text: () => string) => void): void {
+  forEachFormula(sheet: SheetId, fn: (row: RowId, col: ColId, value: Scalar, text: () => string, lower: () => string) => void): void {
     this.flush();
     for (const [col, m] of this.grid.get(sheet) ?? [])
       for (const [row, c] of m) {
         const f = c.formula;
-        if (f) fn(row, col, c.value, () => (c.invalidText ?? render(f, { wb: this.wb, sheet })));
+        if (!f) continue;
+        const bad = c.invalidText;
+        if (bad != null) fn(row, col, c.value, () => bad, () => bad.toLowerCase());
+        else fn(row, col, c.value, () => render(f, { wb: this.wb, sheet }), () => this.formulaLower(c, f, sheet));
       }
+  }
+
+  /**
+   * A formula's text, lower-cased, kept on its cell once worked out (a search reads every
+   * formula's, again and again): worked out again once the formula, the workbook's names, or
+   * the positions on its sheet have changed. One that reads another sheet isn't kept.
+   */
+  private formulaLower(c: Cell, f: Expr, sheet: SheetId): string {
+    const s = this.wb.sheet(sheet);
+    const at = this.wb.names + s.rows.shifts + s.cols.shifts;
+    if (c.shown !== null && c.shownAt === at) return c.shown;
+    let elsewhere = false;
+    const lower = render(f, { wb: this.wb, sheet, track: (a) => void (a !== s.rows && a !== s.cols && (elsewhere = true)) }).toLowerCase();
+    if (!elsewhere) {
+      c.shown = lower;
+      c.shownAt = at;
+    }
+    return lower;
   }
 
   /** A cell by stable IDs, without materialising rows or columns. */
