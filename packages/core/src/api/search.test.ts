@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { loadProject } from "../project/load.ts";
 import type { Project } from "../project/project.ts";
-import { validate } from "../project/validate.ts";
+import { heldNames, validate } from "../project/validate.ts";
 import { Sapwood } from "./sapwood.ts";
 import { cellIndex, cellSearch, rank, score, searchCellIndex, searchCells, searchNames } from "./search.ts";
 
@@ -64,6 +64,21 @@ describe("search", () => {
         expect(few.hits.map((h) => (h.kind === "entity" ? h.id : ""))).toEqual(ids.slice(0, Math.max(k, exact)));
         expect(few.moreEntities).toBe(Math.max(0, ids.length + all.moreEntities - k));
       }
+    }
+  });
+
+  it("finds every entity the scoring would, ranked as it ranks them", () => {
+    const p = krbsg();
+    validate(p);
+    const ids = heldNames(p)!.flatMap((x) => x.recs.map((r) => r.id)).filter((id): id is string => id !== null);
+    for (const q of ["s", "star", "e", "bolt", "1", "tex s", "Star", "x", "_", "spr_"]) {
+      const r = search(p, q, { types: 0, sheets: 0, entities: 200 });
+      const got = r.hits.map((h) => (h.kind === "entity" ? h.id : ""));
+      const want = ids.filter((id) => score(id, q) !== null);
+      expect(got.length + r.moreEntities).toBe(want.length);
+      expect(new Set(got)).toEqual(new Set(want.slice(0, 200).length === want.length ? want : got));
+      const s = got.map((id) => score(id, q)!);
+      expect(s.slice(got[0]?.toLowerCase() === q.toLowerCase() ? 1 : 0)).toEqual([...s.slice(got[0]?.toLowerCase() === q.toLowerCase() ? 1 : 0)].sort((a, b) => a - b));
     }
   });
 

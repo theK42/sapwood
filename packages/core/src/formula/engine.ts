@@ -510,6 +510,20 @@ export class Engine {
     });
   }
 
+  /**
+   * Each formula of a sheet (not the cells its array spills into), its value, and its text as
+   * the formula bar shows it, given only when `text` says the value alone isn't enough: for a
+   * search reading every cell, without a lookup by key for each.
+   */
+  forEachFormula(sheet: SheetId, fn: (row: RowId, col: ColId, value: Scalar, text: () => string) => void): void {
+    this.flush();
+    for (const [col, m] of this.grid.get(sheet) ?? [])
+      for (const [row, c] of m) {
+        const f = c.formula;
+        if (f) fn(row, col, c.value, () => (c.invalidText ?? render(f, { wb: this.wb, sheet })));
+      }
+  }
+
   /** A cell by stable IDs, without materialising rows or columns. */
   cellById(sheet: SheetId, row: RowId, col: ColId): { value: Scalar; formula: boolean; spilled: boolean } {
     this.flush();

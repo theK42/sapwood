@@ -209,6 +209,20 @@ export class CellStore implements Map<string, Content> {
       }
   }
 
+  /** Every cell's slot as kept (a constant bare, not in a `{v}`), by column then row: for a scan of every cell, making nothing for each. */
+  forEachSlot(fn: (row: RowId, col: ColId, s: Exclude<Slot, undefined>) => void): void {
+    const ids = this.rows.ids;
+    for (const [col, chunks] of this.cols)
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
+        if (!chunk) continue;
+        for (let j = 0; j < chunk.length; j++) {
+          const s = chunk[j];
+          if (s !== undefined) fn(ids[(i << SHIFT) + j]!, col, s);
+        }
+      }
+  }
+
   /** Every formula cell (`{f}`), skipping constants without looking at them further: a large sheet's cells are mostly constants. */
   forEachFormula(fn: (row: RowId, col: ColId, f: Expr) => void): void {
     const ids = this.rows.ids;

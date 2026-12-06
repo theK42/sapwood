@@ -17,6 +17,8 @@
 import { numberToCol } from "../formula/parse.ts";
 import { display } from "../formula/values.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
+import type { Scalar } from "../formula/values.ts";
+import type { Slot } from "../ops/cellstore.ts";
 import type { Project } from "../project/project.ts";
 import { entityCounts, heldNames } from "../project/validate.ts";
 import { sheetOrder } from "./view.ts";
@@ -79,6 +81,39 @@ export function score(name: string, query: string): number | null {
   return worst;
 }
 
+/** Whether a word starts at `i` in a name, as wordStarts has it, looking at the two characters there. */
+function startsWord(name: string, i: number): boolean {
+  if (i === 0) return true;
+  const a = name.charCodeAt(i - 1), b = name.charCodeAt(i);
+  const lower = (x: number) => x >= 97 && x <= 122;
+  const upper = (x: number) => x >= 65 && x <= 90;
+  const digit = (x: number) => x >= 48 && x <= 57;
+  const letter = (x: number) => lower(x) || upper(x);
+  return /[_\-\s./]/.test(name[i - 1]!) || (lower(a) && upper(b)) || (letter(a) && digit(b)) || (digit(a) && letter(b));
+}
+
+/** `score`, for a name lowered already and a query's words, lowered: a word start is looked for only where the word is. */
+function scoreLowered(name: string, low: string, words: readonly string[], query: string): number | null {
+  if (low.length !== name.length) return score(name, query); // lowering moved its characters: the long way
+  let worst = 0;
+  for (const w of words) {
+    let i = low.indexOf(w);
+    if (i < 0) return null;
+    let r: number;
+    if (i === 0) r = low.length === w.length ? 0 : 1;
+    else {
+      r = 3;
+      for (; i >= 0; i = low.indexOf(w, i + 1))
+        if (startsWord(name, i)) {
+          r = 2;
+          break;
+        }
+    }
+    if (r > worst) worst = r;
+  }
+  return worst;
+}
+
 const order = <T>(xs: { x: T; s: number; name: string }[]) =>
   xs.sort((a, b) => a.s - b.s || a.name.length - b.name.length || a.name.localeCompare(b.name)).map((y) => y.x);
 
@@ -116,9 +151,9 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
   for (const { recs, lower } of entities) {
     for (let i = 0; i < recs.length; i++) {
       const low = lower[i];
-      if (low === null || low === undefined || !words.every((w) => low.includes(w))) continue;
+      if (low === null || low === undefined) continue;
       const e = recs[i]!;
-      const s = score(e.id!, query);
+      const s = scoreLowered(e.id!, low, words, query);
       if (s === null) continue;
       matched++;
       // Commented-out ones after the live ones that match as well.
@@ -211,36 +246,69 @@ const PAUSE_EVERY = 4096;
 /**
  * Every non-empty cell's text and formula, in sheet order (but not row by row), or only those
  * holding every word of `words` (lower case): the rest aren't placed. Yields undefined now and
- * then, where it can pause.
+ * then, where it can pause. Constants are read from the document's cells as kept, formulas
+ * from the engine with their values, and nothing is made for a cell that doesn't match: at
+ * millions of cells, a key string, a content object or a formula's text each would cost
+ * seconds a search.
  */
 function* cellTexts(project: Project, words: readonly string[] | null): Generator<CellText | undefined> {
   const wb = project.wb;
   const engine = project.engine;
   const holds = (lower: string) => words === null || words.every((w) => lower.includes(w));
+  // A number shows as digits, a point, a sign and an exponent's e: a word with anything else isn't in one.
+  const numbers = words === null || words.every((w) => /^[0-9.e+-]+$/.test(w));
   let seen = 0;
+  let out: CellText[] = [];
   for (const [sheet, s] of sheetOrder(project.doc)) {
     const sh = wb.sheets.get(sheet);
     const doc = project.doc.sheets.get(sheet);
     if (!sh || !doc) continue;
-    for (const [key, content] of doc.cells) {
-      if (++seen % PAUSE_EVERY === 0) yield undefined;
-      if (content === null) continue;
-      const bar = key.indexOf("|");
-      const row = key.slice(0, bar) as RowId;
-      const col = key.slice(bar + 1) as ColId;
-      let formula: string | null = null;
-      let text: string;
-      if ("v" in content) text = shown(content.v); // a constant shows as itself
-      else if ("bad" in content) (formula = content.bad), (text = content.code);
-      else (formula = engine.formulaById(sheet, row, col)), (text = shown(engine.cellById(sheet, row, col).value));
-      if (!text && !formula) continue;
-      const lower = formula === null ? text.toLowerCase() : `${text}\u0000${formula}`.toLowerCase();
-      if (!holds(lower)) continue;
+    const place = (row: RowId, col: ColId, text: string, formula: string | null, lower: string) => {
       const r = sh.rows.posOf(row);
       const c = sh.cols.posOf(col);
-      if (r === null || c === null) continue;
-      yield { s, r, c, sheet, row, col, text, formula, lower };
-    }
+      if (r !== null && c !== null) out.push({ s, r, c, sheet, row, col, text, formula, lower });
+    };
+    const constants = (row: RowId, col: ColId, slot: Exclude<Slot, undefined>) => {
+      if (slot === null || (typeof slot === "object" && "f" in slot)) return; // formulas: below
+      let text: string, formula: string | null = null;
+      if (typeof slot === "string") text = slot;
+      else if (typeof slot === "object") (formula = slot.bad), (text = slot.code);
+      else if (typeof slot === "number" && !numbers) return;
+      else text = shown(slot);
+      if (!text && !formula) return;
+      const lower = formula === null ? text.toLowerCase() : `${text}\u0000${formula}`.toLowerCase();
+      if (holds(lower)) place(row, col, text, formula, lower);
+    };
+    const formulas = (row: RowId, col: ColId, value: Scalar, formulaText: () => string) => {
+      const text = shown(value);
+      const formula = formulaText();
+      const lower = `${text}\u0000${formula}`.toLowerCase();
+      if (holds(lower)) place(row, col, text, formula, lower);
+    };
+    // A slice at a time: each column's cells are read whole, then the pause.
+    const cells = doc.cells as unknown as { forEachSlot?: (fn: (row: RowId, col: ColId, s: Exclude<Slot, undefined>) => void) => void };
+    if (cells.forEachSlot) {
+      cells.forEachSlot((row, col, slot) => {
+        seen++;
+        constants(row, col, slot);
+      });
+    } else
+      for (const [key, content] of doc.cells) {
+        seen++;
+        if (content === null || "f" in content) continue;
+        const bar = key.indexOf("|");
+        constants(key.slice(0, bar) as RowId, key.slice(bar + 1) as ColId, "v" in content ? content.v : content);
+      }
+    yield* out;
+    out = [];
+    if (seen >= PAUSE_EVERY) (seen = 0), yield undefined;
+    engine.forEachFormula(sheet, (row, col, value, text) => {
+      seen++;
+      formulas(row, col, value, text);
+    });
+    yield* out;
+    out = [];
+    if (seen >= PAUSE_EVERY) (seen = 0), yield undefined;
   }
 }
 
