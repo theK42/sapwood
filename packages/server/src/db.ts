@@ -148,6 +148,15 @@ export const MIGRATIONS: readonly Migration[] = [
       db.sql.exec("CREATE TABLE snapshot_values (commit_id TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (commit_id, seq));");
     },
   },
+  {
+    to: 4,
+    what: "each commit's inverse, so a document at an earlier commit is a later one taken back",
+    up(db) {
+      // The ops that take a commit back to its first parent, as a JSON list; none for commits
+      // from before, or made while the parent's document wasn't at hand (Repo.addCommit).
+      db.sql.exec("CREATE TABLE commit_inverses (commit_id TEXT PRIMARY KEY, ops TEXT NOT NULL);");
+    },
+  },
 ];
 
 /** The database version this Sapwood reads and writes: the last migration's. */

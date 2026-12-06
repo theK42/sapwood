@@ -209,6 +209,12 @@ export type RepoEvent =
   | { type: "task"; task: TaskInfo; change: TaskChange; by: string | null };
 
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/;
+/**
+ * Documents kept by commit, the last used first to go; past these, only those still a base (an
+ * open task's, or a branch's), which rebasing and showing a branch on its parent's read again
+ * and again: read from a snapshot, a large project's takes seconds (15 s at 2M rows). Copies
+ * share the sheets neither has changed, so one kept costs about the sheets changed since.
+ */
 const DOC_CACHE = 16;
 /**
  * A task with more ops than this gets a project of its own; others are shown on their branch's
@@ -218,6 +224,8 @@ const DOC_CACHE = 16;
 const OVERLAY_OPS = 100_000;
 /** Past this many ops landed since, a branch's project is built again rather than moved forward. */
 const MOVE_OPS = 200_000;
+/** A document is taken back from a later one by at most this many ops of inverses; past it, it's read from a snapshot. */
+const BACK_OPS = 200_000;
 /** How long a project built for a past commit is kept after its last read. */
 const AT_KEPT_MS = 5 * 60_000;
 /**
@@ -599,28 +607,70 @@ export class Repo {
     return this.db.all<{ op: string }>("SELECT op FROM commit_ops WHERE commit_id = ? ORDER BY seq", id).map((r) => JSON.parse(r.op) as Op);
   }
 
-  /** The document at a commit: its nearest snapshot, then the ops after it. A fresh copy. */
+  /**
+   * The document at a commit. A fresh copy, from the first of: one kept at it or before it, and
+   * the ops since; one kept after it, taken back by the inverses of the commits between
+   * (backFrom); its nearest snapshot before it, and the ops since. A snapshot of a large
+   * project takes seconds to read (15 s at 2M rows), so it's the last resort.
+   */
   stateAt(id: string): Doc {
     const chain: string[] = [];
     let doc: Doc | undefined;
-    for (let c: string | null = id; doc === undefined; ) {
-      if (c === null) throw new Error(`Commit ${id} has no snapshot to start from`);
+    let snapAt: string | null = null;
+    for (let c: string | null = id; c !== null; ) {
       const cached = this.docs.get(c);
       if (cached) {
         doc = cloneDoc(cached);
         break;
       }
-      const snap = readSnapshot(this.db, c);
-      if (snap) {
-        doc = snap;
+      if (hasSnapshot(this.db, c)) {
+        snapAt = c;
         break;
       }
       chain.push(c);
       c = this.commitRow(c).parent;
     }
+    if (!doc) {
+      const back = this.backFrom(id);
+      if (back) {
+        this.remember(id, cloneDoc(back));
+        return back;
+      }
+      if (snapAt === null) throw new Error(`Commit ${id} has no snapshot to start from`);
+      doc = readSnapshot(this.db, snapAt)!;
+    }
     for (const c of chain.reverse()) applyOps(doc, this.commitOps(c));
     this.remember(id, cloneDoc(doc));
     return doc;
+  }
+
+  /**
+   * The document at a commit from one kept at a later commit on its line (first parents),
+   * taken back by the commits' inverses, last first; null if none is, within BACK_OPS ops, with
+   * every inverse between stored.
+   */
+  private backFrom(id: string): Doc | null {
+    const depth = this.commitRow(id).depth;
+    for (const k of [...this.docs.keys()].reverse()) {
+      const inverses: Op[][] = [];
+      let n = 0;
+      let c: string | null = k;
+      while (c !== null && c !== id) {
+        const row = this.commitRow(c);
+        if (row.depth <= depth) break;
+        const inv = this.db.one<{ ops: string }>("SELECT ops FROM commit_inverses WHERE commit_id = ?", c);
+        if (!inv) break;
+        const ops = JSON.parse(inv.ops) as Op[];
+        if ((n += ops.length) > BACK_OPS) break;
+        inverses.push(ops);
+        c = row.parent;
+      }
+      if (c !== id) continue;
+      const doc = cloneDoc(this.docs.get(k)!);
+      for (const ops of inverses) applyOps(doc, ops);
+      return doc;
+    }
+    return null;
   }
 
   /** The project at a branch's head, for reading. Don't write to it. */
@@ -698,7 +748,7 @@ export class Repo {
    * commit (each an ordinary apply), rather than built anew at each.
    */
   private walk<T>(root: string, steps: readonly HistoryStep[], at: ReadonlySet<number>, read: (s: Sapwood, step: number, when: "before" | "after") => T): { first: T; at: Map<number, { before: T; after: T }> } {
-    const s = Sapwood.fromDoc(this.stateAt(root));
+    const s = built("history", () => Sapwood.fromDoc(this.stateAt(root)));
     const first = read(s, -1, "after");
     const out = new Map<number, { before: T; after: T }>();
     const last = Math.max(-1, ...at);
@@ -730,7 +780,7 @@ export class Repo {
     if (b.head === id && (this.heads.has(b.name) || (b.parent !== null && this.heads.has(b.parent) && this.shownOn(b)))) return this.head(b.name);
     if (this.lastAt?.id !== id) {
       this.lastAt = null; // let the last go before building the next
-      this.lastAt = { id, s: Sapwood.fromDoc(this.stateAt(id)), timer: null };
+      this.lastAt = { id, s: built(`commit ${id}`, () => Sapwood.fromDoc(this.stateAt(id))), timer: null };
     }
     const last = this.lastAt;
     if (last.timer) clearTimeout(last.timer);
@@ -990,7 +1040,7 @@ export class Repo {
       const path = this.pathOf(t, r, opts.resolutions ?? {});
       // The task's own project, moved onto the head, becomes the head's (it's dropped as a view
       // below); without one, the branch's, with the rebased ops applied over the head.
-      s = this.moveView(t, b.head, path) ?? this.overlayOps(t, r.ops) ?? Sapwood.fromDoc(r.state);
+      s = this.moveView(t, b.head, path) ?? this.overlayOps(t, r.ops) ?? built(`landing task ${id}`, () => Sapwood.fromDoc(r.state));
       redo = this.carryRedo(t, r, path, undone);
     }
     if (ops.length === 0) throw new RepoError("state", `Task ${id} has no changes to land`);
@@ -1167,9 +1217,10 @@ export class Repo {
     }
     if (!h) {
       const from = performance.now();
-      const s = this.build(head);
+      const s = built(`branch ${branch}'s head`, () => this.build(head));
       const entry: HeadEntry = { commit: head, s, read: Date.now(), cost: (this.lastCost = performance.now() - from), exports: new Map(), at: [] };
       this.keep(branch, entry);
+      if (!this.docs.has(head)) this.remember(head, cloneDoc(s.doc)); // so the next commit's inverse can be stored
       // Built with no checks saved: validated in the background, and its checks saved with the
       // snapshot it's at, if it's still there (and showing its head) by then.
       this.background.want(entry.s, {
@@ -1311,9 +1362,12 @@ export class Repo {
       const h = this.overlay(t);
       if (h) return { base: t.base, s: h.s, record: (inv) => h.at[h.at.length - 1]!.leave.push(inv), drop: () => this.go(h, []) };
       const from = performance.now();
-      const s = taskProject(this.stateAt(t.base), t.id);
-      const ops = this.taskOps(t.id);
-      if (ops.length) s.project.apply(ops);
+      const s = built(`task ${t.id}`, () => {
+        const s = taskProject(this.stateAt(t.base), t.id);
+        const ops = this.taskOps(t.id);
+        if (ops.length) s.project.apply(ops);
+        return s;
+      });
       own = { base: t.base, s, read: 0, cost: (this.lastCost = performance.now() - from) };
       this.views.set(t.id, own);
       this.armSweep();
@@ -1429,7 +1483,20 @@ export class Repo {
   private remember(commit: string, doc: Doc): void {
     this.docs.delete(commit);
     this.docs.set(commit, doc);
-    while (this.docs.size > DOC_CACHE) this.docs.delete(this.docs.keys().next().value!);
+    if (this.docs.size <= DOC_CACHE) return;
+    const bases = this.basesInUse();
+    for (const k of [...this.docs.keys()]) {
+      if (this.docs.size <= DOC_CACHE) break;
+      if (k !== commit && !bases.has(k)) this.docs.delete(k);
+    }
+  }
+
+  /** The commits open tasks and branches are based on. */
+  private basesInUse(): Set<string> {
+    const out = new Set<string>();
+    for (const r of this.db.all<{ base: string }>("SELECT DISTINCT base FROM tasks WHERE state = 'open'")) out.add(r.base);
+    for (const r of this.db.all<{ base_commit: string }>("SELECT base_commit FROM branches WHERE archived = 0 AND base_commit IS NOT NULL")) out.add(r.base_commit);
+    return out;
   }
 
   /** The ops landed on the branch since `base`, in order, and how many commits that is. */
@@ -1556,6 +1623,15 @@ export class Repo {
     const depth = this.commitRow(parent).depth + 1;
     this.db.run("INSERT INTO commits (id, branch, depth, parent, parent2, task, author, message, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, branch, depth, parent, parent2, task, author, message, now());
     ops.forEach((op, i) => this.db.run("INSERT INTO commit_ops (commit_id, seq, op) VALUES (?, ?, ?)", id, i, JSON.stringify(op)));
+    // Its inverse, while the parent's document is at hand (it nearly always is: the head's is kept).
+    const before = this.docs.get(parent);
+    let inverse: Op[] | null = null;
+    try {
+      inverse = before ? applyOps(cloneDoc(before), ops) : null;
+    } catch {
+      inverse = null; // only a way to read the past quicker: without it, a snapshot is read
+    }
+    if (inverse) this.db.run("INSERT INTO commit_inverses (commit_id, ops) VALUES (?, ?)", id, JSON.stringify(inverse));
     if (depth % this.snapshotEvery === 0) writeSnapshot(this.db, id, state);
     this.db.run("UPDATE branches SET head = ? WHERE name = ?", id, branch);
     if (addToNet && this.branch(branch).parent !== null) {
@@ -1639,6 +1715,19 @@ export function regroupRedo(changes: readonly (readonly Op[])[], ops: readonly O
   if (pending.length) out.push(pending);
   return out;
 }
+
+/**
+ * Build a project, saying so in the server's log if it took a while: a build holds every
+ * request up, so the log says which (a branch's own head, a task's own, a commit read).
+ */
+function built<T>(what: string, build: () => T): T {
+  const from = performance.now();
+  const out = build();
+  const ms = performance.now() - from;
+  if (ms >= BUILD_LOGGED_MS) console.log(`Built a project for ${what} in ${(ms / 1000).toFixed(1)} s`);
+  return out;
+}
+const BUILD_LOGGED_MS = 1000;
 
 /**
  * A task's project. Its new rows, columns, sheets and schema IDs carry the task's salt,

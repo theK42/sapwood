@@ -24,6 +24,50 @@ const code = (fn: () => unknown) => {
 };
 
 describe("the repo", () => {
+  it("takes a later document back by the commits' inverses, rather than reading a snapshot", () => {
+    const db = new Db(":memory:");
+    const repo = new Repo(db, { snapshotEvery: 1000 });
+    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.head("main"); // its document kept, so the first commit's inverse is stored too
+    const at: { id: string; doc: ReturnType<Repo["stateAt"]> }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const t = repo.createTask("main", "ada", `Edit ${i}`);
+      repo.write(t.id, "ada", (s) => s.set("w1", { damage: 30 + i }));
+      repo.write(t.id, "ada", (s) => s.create("Ammo", { $id: `n${i}`, speed: i }));
+      const { commit } = repo.land(t.id, "ada");
+      at.push({ id: commit.id, doc: repo.stateAt(commit.id) });
+    }
+    const first = repo.log("main").at(-1)!.id;
+    // Nothing kept but the head, and no snapshot to read: only the inverses can give these.
+    const docs = (repo as unknown as { docs: Map<string, unknown> }).docs;
+    for (const k of [...docs.keys()]) if (k !== at.at(-1)!.id) docs.delete(k);
+    db.run("DELETE FROM snapshot_pieces");
+    for (const { id, doc } of at.slice(0, -1).reverse()) expect(docsEqual(repo.stateAt(id), doc)).toBe(true);
+    expect(docsEqual(repo.stateAt(first), Sapwood.load(SCHEMA, PROJECT).doc)).toBe(true);
+  });
+
+  it("keeps the documents open tasks are based on, however many lands go by", () => {
+    const { repo } = setup();
+    const behind = repo.createTask("main", "ben", "Behind");
+    repo.write(behind.id, "ben", (s) => s.set("a1", { speed: 950 }));
+    const base = repo.task(behind.id).base;
+    const lands = (n: number, from: number) => {
+      for (let i = 0; i < n; i++) {
+        const t = repo.createTask("main", "ada", `Edit ${from + i}`);
+        repo.write(t.id, "ada", (s) => s.set("w1", { damage: from + i }));
+        repo.land(t.id, "ada");
+      }
+    };
+    lands(40, 20);
+    const docs = (repo as unknown as { docs: Map<string, unknown> }).docs;
+    expect(docs.has(base)).toBe(true);
+    expect(docs.size).toBeLessThanOrEqual(17);
+    // Once the task moves on, its old base goes like any other.
+    repo.rebaseTask(behind.id, "ben");
+    lands(20, 80);
+    expect(docs.has(base)).toBe(false);
+  });
+
   it("starts on main, and a landed task moves the head", () => {
     const { repo } = setup();
     expect(repo.branches().map((b) => b.name)).toEqual(["main"]);
