@@ -761,7 +761,8 @@ export class Repo {
   /** The project as the task has it, for reading. Brings an open task up to the head first, when that has no conflicts. */
   view(id: number): Sapwood {
     const t = this.task(id);
-    if (t.state === "landed") return this.at(t.landedCommit!);
+    // Landed as the head still is: the head's project, rather than one built for it (seconds, and gigabytes, on a large project).
+    if (t.state === "landed") return t.landedCommit === this.branch(t.branch).head ? this.head(t.branch) : this.at(t.landedCommit!);
     if (t.state === "open" && t.base !== this.branch(t.branch).head) this.tryAutoRebase(t);
     return this.viewOf(this.task(id)).s;
   }
