@@ -1,6 +1,7 @@
 // Branches, commits and tasks (DESIGN §8.3–8.7), stored in the database (db.ts) and
-// kept in memory as `Sapwood` projects: one for each branch head that has been read, and
-// one for each open task that has been read or written.
+// kept in memory as `Sapwood` projects: one for the root branch's head, shared by its open
+// tasks and the branches forked from it, each shown on it by ops (DESIGN §12.4); and one of
+// its own for a branch or task too far from it to show that way.
 //
 // A commit's ops apply to its first parent's state. A task holds the changes its owner
 // made on top of its base commit, one row per change so undo and redo survive a restart.
@@ -191,6 +192,8 @@ export interface RepoOptions {
   snapshotEvery?: number;
   /** A task with more ops than this gets a project of its own (default OVERLAY_OPS; for tests). */
   overlayOps?: number;
+  /** A project of a branch's or a task's own, unread this long, is let go (default IDLE_MS; for tests). */
+  idleMs?: number;
   /** Long validations in the background (default: a new one of its own). */
   background?: Background;
 }
@@ -219,20 +222,52 @@ const OVERLAY_OPS = 20_000;
 const MOVE_OPS = 200_000;
 /** How long a project built for a past commit is kept after its last read. */
 const AT_KEPT_MS = 5 * 60_000;
+/**
+ * How long a project of a branch's or a task's own is kept after its last read. They're
+ * copies of what's stored, built again when next read (tens of seconds on a large project):
+ * kept while in use, let go when not. The root branch's head, which the rest are shown on, is
+ * always kept.
+ */
+const IDLE_MS = 10 * 60_000;
 /** How far back a landed task's commit is looked for in its branch's history. */
 const HISTORY_LOOK = 1000;
 
+/** How many routes between commits (Route) are kept. */
+const ROUTES_KEPT = 32;
+
 /**
- * A branch's project: at its head, or at one of its tasks over the head (`task`, with the
- * inverses that leave it, in the order they were made). One per branch, shared by the head and
- * its tasks, so an open task costs its ops, not a project.
+ * A branch's project: at its head, or moved by ops to show something near it (`at`). One per
+ * branch that has one, shared by the head, its tasks, and branches shown on it (a branch forked
+ * from it, with little changed since), so each of those costs its ops, not a project.
  */
 interface HeadEntry {
   commit: string;
   s: Sapwood;
+  /** When it was last read or written (Date.now()), to let it go once idle. */
+  read: number;
+  /** Exports, by what was shown ("" the head) and whether invalid was allowed; kept until the head moves. */
   exports: Map<string, ExportFile[]>;
-  task: { id: number; base: string } | null;
+  /** What it shows over its head, in steps (a branch, then a task on it), each with the ops that leave it in the order they were made; empty at its head. */
+  at: Step[];
+}
+
+/** One step of what a branch's project shows over its head. */
+interface Step {
+  key: string;
   leave: Op[][];
+}
+
+/** A step to take: its key, the ops to apply in order (worked out when taken), and the ID salt that goes with it. */
+interface Go {
+  key: string;
+  ops: () => Op[][];
+  salt: string;
+}
+
+/** Where a branch's head is shown: on a held project's head, by steps over it. */
+interface Place {
+  h: HeadEntry;
+  steps: Go[];
 }
 
 /** A task's project as read and written: its branch's, at the task, or its own. */
@@ -281,9 +316,15 @@ export const DIFF_LIMIT = 200;
 export class Repo {
   private readonly snapshotEvery: number;
   private readonly overlayLimit: number;
+  private readonly idleMs: number;
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heads = new Map<string, HeadEntry>();
-  private readonly views = new Map<number, { base: string; s: Sapwood }>();
+  private readonly views = new Map<number, { base: string; s: Sapwood; read: number }>();
   private readonly docs = new Map<string, Doc>();
+  /** Ops between commits, worked out once (route): the most recent ROUTES_KEPT. */
+  private readonly routes = new Map<string, { ops: Op[][]; size: number } | null>();
+  /** Open tasks found not to rebase on their own, and at what (the head and the task's rev): not tried again until either changes. */
+  private readonly stuck = new Map<number, string>();
   /** How this process's syncs were made, for tests and diagnostics. */
   readonly syncRoutes: Record<SyncRoute, number> = { clean: 0, reconciled: 0, long: 0 };
 
@@ -293,6 +334,7 @@ export class Repo {
     this.db = db;
     this.snapshotEvery = opts.snapshotEvery ?? 50;
     this.overlayLimit = opts.overlayOps ?? OVERLAY_OPS;
+    this.idleMs = opts.idleMs ?? IDLE_MS;
     this.background = opts.background ?? new Background();
   }
 
@@ -463,23 +505,24 @@ export class Repo {
     // net change, apply the parent's, then the branch's rebased.
     const flip = (s: Side | undefined): Side => (s === "theirs" ? "mine" : s === "mine" ? "theirs" : "mine");
     const { ops, route } = this.across(() => this.stateAt(base.commit), base.net, theirs, (c) => flip(resolutions[conflictId(c, true)]), r.state, r.ops);
-    // Validated on the branch's own project, moved on by the commit's ops (and back, if refused).
-    const h = this.headEntry(b.name);
-    const back = h.s.project.apply(ops);
+    // Validated on the branch's project, moved on by the commit's ops (and back, if refused).
+    const s = this.head(b.name);
+    const back = s.project.apply(ops);
     let commit: CommitInfo;
     try {
-      const v = h.s.validate();
+      const v = s.validate();
       if (v.errors) throw new RepoError("invalid", `Syncing ${b.name} from ${parent.name} would leave ${v.errors} validation error${v.errors === 1 ? "" : "s"}`, { validation: v });
       this.syncRoutes[route]++;
       commit = this.addCommit(b.name, b.head, parent.head, null, actor, `Sync ${b.name} from ${parent.name}`, ops, r.state, false);
     } catch (e) {
-      h.s.project.apply(back);
+      s.project.apply(back);
       throw e;
     }
     this.emit(() => ({ type: "head", branch: b.name, commit, by: actor }));
     this.setBase(b.name, parent.head, base.point, r.ops);
-    h.commit = commit.id; // if the transaction is rolled back after all, headEntry builds it again
-    h.exports = new Map();
+    // Its project is at the new head now: if the transaction is rolled back after all, it's
+    // built again (its own) or shown again (shown on its parent's), as it isn't at the head.
+    this.atNewHead(b.name, s, [back]);
     this.remember(commit.id, cloneDoc(r.state));
     return { commit, dropped: r.conflicts.filter((c) => c.kind === "op").map((c) => conflictJson(c)) };
   }
@@ -578,17 +621,20 @@ export class Repo {
 
   /** The project at a branch's head, for reading. Don't write to it. */
   head(branch: string): Sapwood {
-    return this.headEntry(branch).s;
+    const p = this.place(branch);
+    this.go(p.h, p.steps);
+    return p.h.s;
   }
 
   /** A branch head's export, kept until the head moves. */
   headExport(branch: string, allowInvalid: boolean): ExportFile[] {
-    const h = this.headEntry(branch);
-    const key = allowInvalid ? "any" : "valid";
-    let files = h.exports.get(key);
+    const p = this.place(branch);
+    this.go(p.h, p.steps);
+    const key = `${p.steps.map((g) => g.key).join("|")}|${allowInvalid ? "any" : "valid"}`;
+    let files = p.h.exports.get(key);
     if (!files) {
-      files = h.s.export({ branch, commit: h.commit, allowInvalid });
-      h.exports.set(key, files);
+      files = p.h.s.export({ branch, commit: this.branch(branch).head, allowInvalid });
+      p.h.exports.set(key, files);
     }
     return files;
   }
@@ -674,9 +720,10 @@ export class Repo {
    */
   at(commit: string): Sapwood {
     const id = this.resolveCommit(commit);
-    // At a head whose project is held already (one not held isn't loaded for this: it would stay).
-    const b = this.commitRow(id).branch;
-    if (this.heads.has(b) && this.branch(b).head === id) return this.head(b);
+    // At a head whose project is held already, or that's shown on a held one (one not held isn't
+    // loaded for this: it would stay).
+    const b = this.branch(this.commitRow(id).branch);
+    if (b.head === id && (this.heads.has(b.name) || (b.parent !== null && this.heads.has(b.parent) && this.shownOn(b)))) return this.head(b.name);
     if (this.lastAt?.id !== id) {
       this.lastAt = null; // let the last go before building the next
       this.lastAt = { id, s: Sapwood.fromDoc(this.stateAt(id)), timer: null };
@@ -964,15 +1011,8 @@ export class Repo {
       return { commit: c, next };
     });
     this.views.delete(id);
-    const h = this.heads.get(b.name);
-    if (h && h.s === s) {
-      // The branch's project, at the task: now the head as it is.
-      h.commit = commit.id;
-      h.task = null;
-      h.leave = [];
-      h.exports = new Map();
-      s.project.wb.idSalt = "";
-    } else this.heads.set(b.name, { commit: commit.id, s, exports: new Map(), task: null, leave: [] });
+    this.stuck.delete(id);
+    if (!this.atNewHead(b.name, s, [])) this.keep(b.name, { commit: commit.id, s, read: Date.now(), exports: new Map(), at: [] });
     this.remember(commit.id, cloneDoc(s.doc)); // a copy: the project's own goes on changing
     if (hasSnapshot(this.db, commit.id)) writeValues(this.db, commit.id, s.project); // the head's project is at it: save its values with it
     const out: Landed = { commit, dropped: dropped.map((c) => conflictJson(c)) };
@@ -987,6 +1027,7 @@ export class Repo {
 
   abandon(id: number, actor: string): TaskInfo {
     this.openTask(id, actor);
+    this.stuck.delete(id);
     this.db.run("UPDATE tasks SET state = 'abandoned', updated_at = ?, rev = rev + 1 WHERE id = ?", now(), id);
     this.db.run("DELETE FROM current_tasks WHERE task = ?", id);
     this.views.delete(id);
@@ -1098,14 +1139,15 @@ export class Repo {
   }
 
   /**
-   * The branch's project at its head: a task it was at is left, and a head that has moved is
-   * caught up with by the ops landed since (or, past MOVE_OPS or off its history, built again).
+   * A branch's own project at its head, held or built. A head that has moved is caught up
+   * with by the ops landed since (or, past MOVE_OPS or off its history, built again), after
+   * leaving what it showed over the old one; at a head that hasn't, what it shows is kept.
    */
   private headEntry(branch: string): HeadEntry {
     const head = this.branch(branch).head;
     let h = this.heads.get(branch);
-    if (h) this.leaveTask(h);
     if (h && h.commit !== head) {
+      this.go(h, []);
       let ops: Op[] | null;
       try {
         ops = this.since(branch, h.commit).ops;
@@ -1119,18 +1161,80 @@ export class Repo {
       } else h = undefined;
     }
     if (!h) {
-      const entry: HeadEntry = { commit: head, s: this.build(head), exports: new Map(), task: null, leave: [] };
-      this.heads.set(branch, entry);
+      const entry: HeadEntry = { commit: head, s: this.build(head), read: Date.now(), exports: new Map(), at: [] };
+      this.keep(branch, entry);
       // Built with no checks saved: validated in the background, and its checks saved with the
-      // snapshot it's at, if it's still there (and not at a task) by then.
+      // snapshot it's at, if it's still there (and showing its head) by then.
       this.background.want(entry.s, {
         done: () => {
-          if (this.db.open && this.heads.get(branch) === entry && entry.task === null && hasSnapshot(this.db, entry.commit) && !hasChecks(this.db, entry.commit)) writeValues(this.db, entry.commit, entry.s.project);
+          if (this.db.open && this.heads.get(branch) === entry && entry.at.length === 0 && hasSnapshot(this.db, entry.commit) && !hasChecks(this.db, entry.commit)) writeValues(this.db, entry.commit, entry.s.project);
         },
       });
       h = entry;
     }
     return h;
+  }
+
+  /**
+   * Where a branch's head is shown: on its own project; or, for a branch with none, forked
+   * from one that has one (or the root) and changed little since, on that one's (shownOn).
+   */
+  private place(branch: string): Place {
+    if (!this.heads.has(branch)) {
+      const b = this.branch(branch);
+      const on = b.parent === null ? null : this.shownOn(b);
+      if (on) return on;
+    }
+    return { h: this.headEntry(branch), steps: [] };
+  }
+
+  /**
+   * A branch shown on its parent's project, rather than one of its own (tens of seconds and
+   * gigabytes on a large project): the parent's head taken back to the branch's base (where
+   * it forked, or last synced or merged), then forward by the branch's net change. Null when
+   * that's past OVERLAY_OPS, or the parent has no project of its own and isn't the root.
+   */
+  private shownOn(b: BranchInfo): Place | null {
+    const p = this.branch(b.parent!);
+    if (p.parent !== null && !this.heads.has(p.name)) return null;
+    const key = this.branchKey(b, p);
+    const r = this.route(key, () => {
+      const base = this.base(b.name);
+      const back = this.backTo(p.name, base.commit);
+      return back && [back, base.net];
+    });
+    return r && { h: this.headEntry(p.name), steps: [{ key, ops: () => r.ops, salt: "" }] };
+  }
+
+  /** What a branch shown on its parent's project is called there: its head, at its parent's head (both are needed to say where it is). */
+  private branchKey(b: BranchInfo, p = this.branch(b.parent!)): string {
+    return `b${b.name}@${b.head}@${p.head}`;
+  }
+
+  /** The ops that take a branch's head back to an earlier commit in its history; null if it isn't in it, or is past OVERLAY_OPS back. */
+  private backTo(branch: string, commit: string): Op[] | null {
+    if (this.branch(branch).head === commit) return [];
+    let ops: Op[];
+    try {
+      ops = this.since(branch, commit).ops;
+    } catch {
+      return null;
+    }
+    if (ops.length > this.overlayLimit) return null;
+    return applyOps(this.stateAt(commit), ops);
+  }
+
+  /** Ops between two commits, by `key`, worked out by `make` once (and kept, the last ROUTES_KEPT); null if there's no way, or it's past OVERLAY_OPS. */
+  private route(key: string, make: () => Op[][] | null): { ops: Op[][]; size: number } | null {
+    let r = this.routes.get(key);
+    if (r === undefined) {
+      const ops = make();
+      const size = ops ? ops.reduce((n, o) => n + o.length, 0) : 0;
+      r = ops && size <= this.overlayLimit ? { ops, size } : null;
+    } else this.routes.delete(key);
+    this.routes.set(key, r);
+    while (this.routes.size > ROUTES_KEPT) this.routes.delete(this.routes.keys().next().value!);
+    return r;
   }
 
   /**
@@ -1161,57 +1265,80 @@ export class Repo {
     return s;
   }
 
-  /** Take a branch's project back from the task it's at to its head. */
-  private leaveTask(h: HeadEntry): void {
-    if (!h.task) return;
-    for (let i = h.leave.length - 1; i >= 0; i--) h.s.project.apply(h.leave[i]!);
-    h.leave = [];
-    h.task = null;
-    h.s.project.wb.idSalt = "";
+  /**
+   * Put a branch's project, at its head, at `steps` over it: the steps it's at already are
+   * kept, the rest left (last first), and the new ones taken. Switching costs about the ops
+   * of the steps left and taken.
+   */
+  private go(h: HeadEntry, steps: Go[]): void {
+    h.read = Date.now();
+    let keep = 0;
+    while (keep < h.at.length && keep < steps.length && h.at[keep]!.key === steps[keep]!.key) keep++;
+    while (h.at.length > keep) {
+      const step = h.at[h.at.length - 1]!;
+      for (let i = step.leave.length - 1; i >= 0; i--) h.s.project.apply(step.leave[i]!);
+      h.at.pop();
+    }
+    for (let i = keep; i < steps.length; i++) {
+      const g = steps[i]!;
+      h.s.project.wb.idSalt = g.salt;
+      const step: Step = { key: g.key, leave: [] };
+      h.at.push(step);
+      try {
+        for (const ops of g.ops()) if (ops.length) step.leave.push(h.s.project.apply(ops));
+      } catch (e) {
+        this.go(h, []);
+        throw e;
+      }
+    }
+    h.s.project.wb.idSalt = steps.length ? steps[steps.length - 1]!.salt : "";
   }
 
   /**
-   * A task's project: its own, if it has one on its base; else its branch's, at the task, if
-   * the task is on the head and small enough (OVERLAY_OPS); else a new one of its own.
+   * A task's project: its own, if it has one on its base; else its branch's, at the task
+   * (overlay), unless that's past OVERLAY_OPS; else a new one of its own.
    */
   private viewOf(t: TaskInfo): View {
     let own = this.views.get(t.id);
     if (!own || own.base !== t.base) {
       const h = this.overlay(t);
-      if (h) return { base: t.base, s: h.s, record: (inv) => h.leave.push(inv), drop: () => this.leaveTask(h) };
+      if (h) return { base: t.base, s: h.s, record: (inv) => h.at[h.at.length - 1]!.leave.push(inv), drop: () => this.go(h, []) };
       const s = taskProject(this.stateAt(t.base), t.id);
       const ops = this.taskOps(t.id);
       if (ops.length) s.project.apply(ops);
-      own = { base: t.base, s };
+      own = { base: t.base, s, read: 0 };
       this.views.set(t.id, own);
+      this.armSweep();
     }
+    own.read = Date.now();
     return { base: own.base, s: own.s, record: () => {}, drop: () => this.views.delete(t.id) };
   }
 
-  /** The branch's project at a task over its head; null if the task isn't on the head, or is too big. */
+  /**
+   * The branch's project at a task: the task's ops over the branch's head; or, for a task
+   * behind it that couldn't be brought up to it (a conflict), over the head taken back to the
+   * task's base. Null past OVERLAY_OPS (the task's ops and those back, together).
+   */
   private overlay(t: TaskInfo): HeadEntry | null {
-    const head = this.branch(t.branch).head;
-    if (t.base !== head) return null;
-    const at = this.heads.get(t.branch);
-    if (at && at.commit === head && at.task?.id === t.id && at.task.base === t.base) return at;
+    const p = this.place(t.branch);
+    const key = `t${t.id}@${t.base}`;
+    const at = p.h.at;
+    if (at.length === p.steps.length + 1 && at[at.length - 1]!.key === key && p.steps.every((g, i) => at[i]!.key === g.key)) return p.h;
     const ops = this.taskOps(t.id);
     if (ops.length > this.overlayLimit) return null;
-    const h = this.headEntry(t.branch);
-    this.views.delete(t.id);
-    this.enter(h, t.id, t.base, ops);
-    return h;
-  }
-
-  /** Put a branch's project (at its head) at a task, by its ops. */
-  private enter(h: HeadEntry, id: number, base: string, ops: Op[]): void {
-    h.s.project.wb.idSalt = `${id}_`;
-    try {
-      h.leave = ops.length ? [h.s.project.apply(ops)] : [];
-    } catch (e) {
-      h.s.project.wb.idSalt = "";
-      throw e;
+    const head = this.branch(t.branch).head;
+    let back: Op[] = [];
+    if (t.base !== head) {
+      const r = this.route(`${t.branch}@${head}<${t.base}`, () => {
+        const b = this.backTo(t.branch, t.base);
+        return b && [b];
+      });
+      if (!r || r.size + ops.length > this.overlayLimit) return null;
+      back = r.ops[0]!;
     }
-    h.task = { id, base };
+    this.views.delete(t.id);
+    this.go(p.h, [...p.steps, { key, ops: () => [back, ops], salt: `${t.id}_` }]);
+    return p.h;
   }
 
   /**
@@ -1221,9 +1348,73 @@ export class Repo {
    */
   private overlayOps(t: TaskInfo, ops: Op[]): Sapwood | null {
     if (ops.length > this.overlayLimit) return null;
-    const h = this.headEntry(t.branch);
-    this.enter(h, t.id, "(rebased)", ops);
-    return h.s;
+    const p = this.place(t.branch);
+    this.go(p.h, [...p.steps, { key: `t${t.id}@(rebased)#${++this.rebasedSeq}`, ops: () => [ops], salt: `${t.id}_` }]);
+    return p.h.s;
+  }
+  private rebasedSeq = 0;
+
+  /** Hold a branch's own project, to be let go once idle (unless it's the root's). */
+  private keep(branch: string, h: HeadEntry): void {
+    this.heads.set(branch, h);
+    this.armSweep();
+  }
+
+  /**
+   * Let go of projects of branches' and tasks' own unread for `idleMs` (not the root branch's,
+   * nor one being validated in the background): they're built again from what's stored when
+   * next read. How many were let go.
+   */
+  evictIdle(at = Date.now()): number {
+    let n = 0;
+    for (const [name, h] of this.heads) {
+      if (at - h.read < this.idleMs || this.background.has(h.s)) continue;
+      const b = this.db.one<{ parent: string | null }>("SELECT parent FROM branches WHERE name = ?", name);
+      if (b && b.parent === null) continue;
+      this.heads.delete(name);
+      n++;
+    }
+    for (const [id, v] of this.views) {
+      if (at - v.read < this.idleMs || this.background.has(v.s)) continue;
+      this.views.delete(id);
+      n++;
+    }
+    return n;
+  }
+
+  /** Check for idle projects now and then while there are any that could be let go. */
+  private armSweep(): void {
+    if (this.sweepTimer) return;
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = null;
+      if (!this.db.open) return;
+      this.evictIdle();
+      if (this.views.size || this.heads.size > 1) this.armSweep(); // the root's aside, some may yet go
+    }, Math.max(1000, this.idleMs / 4));
+    this.sweepTimer.unref?.();
+  }
+
+  /**
+   * A branch's project `s` was moved to the branch's new head (a land or a sync), with
+   * `leave` as well as what it was at to take it back: it now shows that head. Its own project,
+   * at its head; or its parent's, at the branch. False if `s` is neither (a task's own
+   * project, or one built for the land).
+   */
+  private atNewHead(branch: string, s: Sapwood, leave: Op[][]): boolean {
+    const own = this.heads.get(branch);
+    if (own && own.s === s) {
+      own.commit = this.branch(branch).head;
+      own.at = [];
+      own.exports = new Map();
+      s.project.wb.idSalt = "";
+      return true;
+    }
+    const b = this.branch(branch);
+    const p = b.parent === null ? undefined : this.heads.get(b.parent);
+    if (!p || p.s !== s || !p.at.length) return false;
+    p.at = [{ key: this.branchKey(b), leave: [...p.at.flatMap((st) => st.leave), ...leave] }];
+    s.project.wb.idSalt = "";
+    return true;
   }
 
   private remember(commit: string, doc: Doc): void {
@@ -1322,11 +1513,14 @@ export class Repo {
    */
   private tryAutoRebase(t: TaskInfo): void {
     const head = this.branch(t.branch).head;
+    const tried = `${head}#${t.rev}`; // tried at this head, as the task is now: it won't go this time either
+    if (this.stuck.get(t.id) === tried) return;
     const r = this.rebased(t, {});
-    if (r.blocking.length) return;
+    if (r.blocking.length) return void this.stuck.set(t.id, tried);
     const path = this.pathOf(t, r, {});
     const redo = this.carryRedo(t, r, path, t.canRedo ? this.undoneOf(t.id) : []);
-    if (redo.dropped.length) return;
+    if (redo.dropped.length) return void this.stuck.set(t.id, tried);
+    this.stuck.delete(t.id);
     this.adopt(t, head, r.changes, redo.changes, path);
     this.taskEvent(t.id, "rebased", null);
   }

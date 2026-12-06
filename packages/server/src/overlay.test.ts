@@ -1,7 +1,7 @@
 // Open tasks shown over their branch's project (DESIGN §12.4): one project per branch, moved
 // between its head and its tasks by their ops.
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import { docsEqual, Sapwood } from "@thek42/sapwood-core";
 import { Db } from "./db.ts";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 import { Repo } from "./repo.ts";
@@ -137,5 +137,126 @@ describe("tasks over their branch's project", () => {
     repo.land(a.id, "ada");
     expect(damage(repo.head("main"))).toBe(11);
     expect(repo.head("main").get("a1").speed).toBe(1);
+  });
+  it("a task in conflict with the head is shown on the branch's project, back at its base", () => {
+    const repo = setup();
+    const a = repo.createTask("main", "ada");
+    const b = repo.createTask("main", "bob");
+    repo.write(a.id, "ada", (s) => s.set("w1", { damage: 11 }));
+    repo.write(b.id, "bob", (s) => s.set("w1", { damage: 22 }));
+    repo.write(b.id, "bob", (s) => s.create("Ammo", { $id: "a3", speed: 3 }));
+    repo.land(a.id, "ada");
+    const head = repo.head("main");
+    for (let i = 0; i < 3; i++) {
+      // b can't be brought up to the head (both set w1's damage): it stays on its base.
+      const v = repo.view(b.id);
+      expect(v).toBe(head);
+      expect([damage(v), v.get("a3").speed]).toEqual([22, 3]);
+      expect(repo.task(b.id).base).not.toBe(repo.branch("main").head);
+      expect(damage(repo.head("main"))).toBe(11);
+      expect(() => repo.head("main").get("a3")).toThrow();
+    }
+    // Written to there, and its state is the base's plus its ops.
+    repo.write(b.id, "bob", (s) => s.set("a1", { speed: 9 }));
+    const mine = repo.stateAt(repo.task(b.id).base);
+    const ops = repo.taskOps(b.id);
+    const own = Sapwood.fromDoc(mine);
+    own.project.wb.idSalt = `${b.id}_`;
+    own.project.apply(ops);
+    expect(docsEqual(repo.view(b.id).doc, own.doc)).toBe(true);
+    expect(damage(repo.head("main"))).toBe(11);
+    expect(repo.head("main").get("a1").speed).not.toBe(9);
+    // Settled, it lands on the head's project.
+    const st = repo.status(b.id);
+    const resolutions = Object.fromEntries(st.conflicts.map((c) => [c.id, "mine" as const]));
+    repo.land(b.id, "bob", { resolutions });
+    expect(repo.head("main")).toBe(head);
+    expect([damage(head), head.get("a3").speed, head.get("a1").speed]).toEqual([22, 3, 9]);
+  });
+
+  it("a branch is shown on its parent's project, by its changes since it forked", () => {
+    const repo = setup();
+    const main = repo.head("main");
+    repo.createBranch("eng", "main", "ada");
+    expect(repo.head("eng")).toBe(main);
+    const e = repo.createTask("eng", "ada");
+    repo.write(e.id, "ada", (s) => s.create("Ammo", { $id: "t1", speed: 7 }));
+    repo.land(e.id, "ada");
+    const m = repo.createTask("main", "bob");
+    repo.write(m.id, "bob", (s) => s.set("w1", { damage: 11 }));
+    repo.land(m.id, "bob");
+    for (let i = 0; i < 3; i++) {
+      expect(repo.head("eng")).toBe(main);
+      expect(repo.head("eng").get("t1").speed).toBe(7);
+      expect(damage(repo.head("eng"))).toBe(10);
+      expect(damage(repo.head("main"))).toBe(11);
+      expect(() => repo.head("main").get("t1")).toThrow();
+    }
+    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    // A task on it, over it.
+    const e2 = repo.createTask("eng", "ada");
+    repo.write(e2.id, "ada", (s) => s.set("t1", { speed: 8 }));
+    expect(repo.view(e2.id)).toBe(main);
+    expect([repo.view(e2.id).get("t1").speed, repo.head("eng").get("t1").speed, damage(repo.head("main"))]).toEqual([8, 7, 11]);
+    repo.land(e2.id, "ada");
+    expect(repo.head("eng").get("t1").speed).toBe(8);
+    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    // Synced, then merged.
+    repo.sync("eng", "ada");
+    expect([damage(repo.head("eng")), repo.head("eng").get("t1").speed]).toEqual([11, 8]);
+    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    expect(() => repo.head("main").get("t1")).toThrow();
+    repo.merge("eng", "ada");
+    expect(repo.head("main")).toBe(main);
+    expect(repo.head("main").get("t1").speed).toBe(8);
+    expect(repo.head("eng")).toBe(main);
+    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    expect(repo.at(repo.branch("eng").head)).toBe(main);
+  });
+
+  it("a branch changed past the limit gets a project of its own", () => {
+    const repo = setup({ overlayOps: 1 });
+    repo.createBranch("eng", "main", "ada");
+    const e = repo.createTask("eng", "ada");
+    repo.write(e.id, "ada", (s) => s.set("w1", { damage: 11 }));
+    repo.land(e.id, "ada");
+    expect(repo.head("eng")).toBe(repo.head("main")); // one op: still shown on main's
+    const e2 = repo.createTask("eng", "ada");
+    repo.write(e2.id, "ada", (s) => s.set("a1", { speed: 1 }));
+    repo.land(e2.id, "ada");
+    expect(repo.head("eng")).not.toBe(repo.head("main"));
+    expect([damage(repo.head("eng")), repo.head("eng").get("a1").speed, damage(repo.head("main"))]).toEqual([11, 1, 10]);
+  });
+  it("projects of branches' and tasks' own are let go once idle, and built again from what's stored", async () => {
+    const repo = setup({ overlayOps: 1 });
+    const main = repo.head("main");
+    repo.createBranch("eng", "main", "ada");
+    for (const [i, change] of [(s: Sapwood) => s.set("w1", { damage: 11 }), (s: Sapwood) => s.set("a1", { speed: 1 })].entries()) {
+      const e = repo.createTask("eng", "ada");
+      repo.write(e.id, "ada", change);
+      repo.land(e.id, "ada", { message: `eng ${i}` });
+    }
+    const eng = repo.head("eng");
+    expect(eng).not.toBe(main);
+    const t = repo.createTask("main", "bob");
+    repo.write(t.id, "bob", (s) => s.set("w1", { damage: 22 }));
+    repo.write(t.id, "bob", (s) => s.set("a1", { speed: 2 }));
+    repo.head("main"); // leaving it: past the limit, it's read on a project of its own
+    const own = repo.view(t.id);
+    expect(own).not.toBe(main);
+    await repo.background.idle(); // (one being validated is kept)
+    // Read just now: kept.
+    expect(repo.evictIdle()).toBe(0);
+    // An hour on: both let go; main's head, which the rest are shown on, kept.
+    expect(repo.evictIdle(Date.now() + 3_600_000)).toBe(2);
+    expect(repo.head("main")).toBe(main);
+    // Read again: built again, as they were.
+    expect(repo.head("eng")).not.toBe(eng);
+    expect([damage(repo.head("eng")), repo.head("eng").get("a1").speed]).toEqual([11, 1]);
+    expect(repo.view(t.id)).not.toBe(own);
+    expect([damage(repo.view(t.id)), repo.view(t.id).get("a1").speed]).toEqual([22, 2]);
+    repo.write(t.id, "bob", (s) => s.set("a1", { speed: 3 }));
+    repo.land(t.id, "bob");
+    expect([damage(repo.head("main")), repo.head("main").get("a1").speed]).toEqual([22, 3]);
   });
 });

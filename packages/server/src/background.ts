@@ -93,6 +93,11 @@ export class Background {
     }
   }
 
+  /** Whether a project is being validated. */
+  has(s: Sapwood): boolean {
+    return this.running.has(s);
+  }
+
   /** Projects being validated. */
   get size(): number {
     return this.running.size;
