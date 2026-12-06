@@ -192,8 +192,6 @@ export interface RepoOptions {
   snapshotEvery?: number;
   /** A task with more ops than this gets a project of its own (default OVERLAY_OPS; for tests). */
   overlayOps?: number;
-  /** A project of a branch's or a task's own, unread this long, is let go (default IDLE_MS; for tests). */
-  idleMs?: number;
   /** Long validations in the background (default: a new one of its own). */
   background?: Background;
 }
@@ -217,18 +215,23 @@ const DOC_CACHE = 16;
  * (an overlay: their ops applied over the head, and undone to leave), as switching costs about
  * the size of the tasks switched between (DESIGN §12.4).
  */
-const OVERLAY_OPS = 20_000;
+const OVERLAY_OPS = 100_000;
 /** Past this many ops landed since, a branch's project is built again rather than moved forward. */
 const MOVE_OPS = 200_000;
 /** How long a project built for a past commit is kept after its last read. */
 const AT_KEPT_MS = 5 * 60_000;
 /**
- * How long a project of a branch's or a task's own is kept after its last read. They're
- * copies of what's stored, built again when next read (tens of seconds on a large project):
- * kept while in use, let go when not. The root branch's head, which the rest are shown on, is
- * always kept.
+ * How long a project of a branch's or a task's own is kept after its last read: a minute for
+ * each second it took to build, from IDLE_MIN to IDLE_MAX. They're copies of what's stored,
+ * built again when next read, so one quick to build again is let go sooner than one that takes
+ * tens of seconds. The root branch's head, which the rest are shown on, is always kept.
  */
-const IDLE_MS = 10 * 60_000;
+const IDLE_PER_MS = 60;
+const IDLE_MIN = 2 * 60_000;
+const IDLE_MAX = 60 * 60_000;
+/** How often projects are checked for being idle, while some could be let go. */
+const SWEEP_MS = 30_000;
+const keptFor = (cost: number): number => Math.min(IDLE_MAX, Math.max(IDLE_MIN, cost * IDLE_PER_MS));
 /** How far back a landed task's commit is looked for in its branch's history. */
 const HISTORY_LOOK = 1000;
 
@@ -243,8 +246,9 @@ const ROUTES_KEPT = 32;
 interface HeadEntry {
   commit: string;
   s: Sapwood;
-  /** When it was last read or written (Date.now()), to let it go once idle. */
+  /** When it was last read or written (Date.now()), and how long it took to build (ms): to let it go once idle (keptFor). */
   read: number;
+  cost: number;
   /** Exports, by what was shown ("" the head) and whether invalid was allowed; kept until the head moves. */
   exports: Map<string, ExportFile[]>;
   /** What it shows over its head, in steps (a branch, then a task on it), each with the ops that leave it in the order they were made; empty at its head. */
@@ -316,10 +320,11 @@ export const DIFF_LIMIT = 200;
 export class Repo {
   private readonly snapshotEvery: number;
   private readonly overlayLimit: number;
-  private readonly idleMs: number;
+  /** How long the last project built took (ms): the cost of one built otherwise, as for a land. */
+  private lastCost = 0;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heads = new Map<string, HeadEntry>();
-  private readonly views = new Map<number, { base: string; s: Sapwood; read: number }>();
+  private readonly views = new Map<number, { base: string; s: Sapwood; read: number; cost: number }>();
   private readonly docs = new Map<string, Doc>();
   /** Ops between commits, worked out once (route): the most recent ROUTES_KEPT. */
   private readonly routes = new Map<string, { ops: Op[][]; size: number } | null>();
@@ -334,7 +339,6 @@ export class Repo {
     this.db = db;
     this.snapshotEvery = opts.snapshotEvery ?? 50;
     this.overlayLimit = opts.overlayOps ?? OVERLAY_OPS;
-    this.idleMs = opts.idleMs ?? IDLE_MS;
     this.background = opts.background ?? new Background();
   }
 
@@ -1010,9 +1014,10 @@ export class Repo {
       if (next !== null) this.taskEvent(next, "created", actor);
       return { commit: c, next };
     });
+    const was = this.views.get(id);
     this.views.delete(id);
     this.stuck.delete(id);
-    if (!this.atNewHead(b.name, s, [])) this.keep(b.name, { commit: commit.id, s, read: Date.now(), exports: new Map(), at: [] });
+    if (!this.atNewHead(b.name, s, [])) this.keep(b.name, { commit: commit.id, s, read: Date.now(), cost: was?.s === s ? was.cost : this.lastCost, exports: new Map(), at: [] });
     this.remember(commit.id, cloneDoc(s.doc)); // a copy: the project's own goes on changing
     if (hasSnapshot(this.db, commit.id)) writeValues(this.db, commit.id, s.project); // the head's project is at it: save its values with it
     const out: Landed = { commit, dropped: dropped.map((c) => conflictJson(c)) };
@@ -1161,7 +1166,9 @@ export class Repo {
       } else h = undefined;
     }
     if (!h) {
-      const entry: HeadEntry = { commit: head, s: this.build(head), read: Date.now(), exports: new Map(), at: [] };
+      const from = performance.now();
+      const s = this.build(head);
+      const entry: HeadEntry = { commit: head, s, read: Date.now(), cost: (this.lastCost = performance.now() - from), exports: new Map(), at: [] };
       this.keep(branch, entry);
       // Built with no checks saved: validated in the background, and its checks saved with the
       // snapshot it's at, if it's still there (and showing its head) by then.
@@ -1303,10 +1310,11 @@ export class Repo {
     if (!own || own.base !== t.base) {
       const h = this.overlay(t);
       if (h) return { base: t.base, s: h.s, record: (inv) => h.at[h.at.length - 1]!.leave.push(inv), drop: () => this.go(h, []) };
+      const from = performance.now();
       const s = taskProject(this.stateAt(t.base), t.id);
       const ops = this.taskOps(t.id);
       if (ops.length) s.project.apply(ops);
-      own = { base: t.base, s, read: 0 };
+      own = { base: t.base, s, read: 0, cost: (this.lastCost = performance.now() - from) };
       this.views.set(t.id, own);
       this.armSweep();
     }
@@ -1361,21 +1369,22 @@ export class Repo {
   }
 
   /**
-   * Let go of projects of branches' and tasks' own unread for `idleMs` (not the root branch's,
+   * Let go of projects of branches' and tasks' own unread for long enough (keptFor: longer the
+   * longer they take to build; not the root branch's,
    * nor one being validated in the background): they're built again from what's stored when
    * next read. How many were let go.
    */
   evictIdle(at = Date.now()): number {
     let n = 0;
     for (const [name, h] of this.heads) {
-      if (at - h.read < this.idleMs || this.background.has(h.s)) continue;
+      if (at - h.read < keptFor(h.cost) || this.background.has(h.s)) continue;
       const b = this.db.one<{ parent: string | null }>("SELECT parent FROM branches WHERE name = ?", name);
       if (b && b.parent === null) continue;
       this.heads.delete(name);
       n++;
     }
     for (const [id, v] of this.views) {
-      if (at - v.read < this.idleMs || this.background.has(v.s)) continue;
+      if (at - v.read < keptFor(v.cost) || this.background.has(v.s)) continue;
       this.views.delete(id);
       n++;
     }
@@ -1390,7 +1399,7 @@ export class Repo {
       if (!this.db.open) return;
       this.evictIdle();
       if (this.views.size || this.heads.size > 1) this.armSweep(); // the root's aside, some may yet go
-    }, Math.max(1000, this.idleMs / 4));
+    }, SWEEP_MS);
     this.sweepTimer.unref?.();
   }
 

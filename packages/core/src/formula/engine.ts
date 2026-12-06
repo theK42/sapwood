@@ -60,8 +60,14 @@ function seeded(s: string): number {
 const LAMBDA_DEPTH = 1000;
 /** The most cells one formula's array may spill into. */
 const SPILL_LIMIT = 100_000;
-/** Past this many changed cells (or rows), readers of changes are told "all" instead. */
+/** Past this many changed cells, readers of changes are told "all" instead. */
 const CHANGE_LIMIT = 20_000;
+/**
+ * Past this many changed rows, their reader (validation, through Project) is told "all", and
+ * reads every row again. Reading only those changed costs about as much a row, so this is well
+ * past what a branch or task shown over a head changes; Project.READ_CHANGES_LIMIT is the same.
+ */
+const ROW_CHANGE_LIMIT = 500_000;
 /**
  * Append to `out` one by one. `out.push(...items)` passes each item as an argument, and
  * past some tens of thousands (a 100k-row load) that overflows the call stack.
@@ -383,7 +389,7 @@ export class Engine {
   private waitingOn: Key[] | null = null;
   /** Cells written or recalculated since the last takeChanged(); "all" past CHANGE_LIMIT. */
   private changed: Set<Key> | "all" = new Set();
-  /** Their rows, since the last takeChangedRows(): a second reader of the same news. */
+  /** Their rows, since the last takeChangedRows(): a second reader of the same news; "all" past ROW_CHANGE_LIMIT. */
   private changedRows: Map<RowId, SheetId> | "all" = new Map();
   /**
    * Implicit intersection reads the formula's own row or column of a range; "first" reads its
@@ -690,7 +696,7 @@ export class Engine {
   private noteRow(sheet: SheetId, row: RowId): void {
     if (this.changedRows !== "all") {
       this.changedRows.set(row, sheet);
-      if (this.changedRows.size > CHANGE_LIMIT) this.changedRows = "all";
+      if (this.changedRows.size > ROW_CHANGE_LIMIT) this.changedRows = "all";
     }
   }
 

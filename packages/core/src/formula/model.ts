@@ -16,12 +16,16 @@ export class Axis {
   private counter = 0;
   private readonly prefix: string;
   private readonly salt: () => string;
-  // Caches, rebuilt lazily after any structural change.
-  private dirty = true;
+  // Caches. `fullIdx` always holds every ID; the rest, and fullIdx's indexes, are right for
+  // the IDs before `dirtyFrom` and worked out again from there when next needed, so a change
+  // near the end (an entity created after the last) costs the rows after it, not all of them.
+  private dirtyFrom = 0;
   private live: string[] = [];
+  /** `live` has been handed out (liveIds): it's copied before it changes, so what callers hold stays as it was. */
+  private liveOut = false;
   private livePos = new Map<string, number>(); // id -> 1-based live position
   private fullIdx = new Map<string, number>(); // id -> index in `ids`
-  private liveBefore: number[] = []; // liveBefore[i] = live ids at full index < i
+  private liveBefore: number[] = [0]; // liveBefore[i] = live ids at full index < i
 
   /**
    * `salt` goes into every new ID. Writers that may run concurrently (two tasks on one
@@ -33,7 +37,6 @@ export class Axis {
   }
 
   private fresh(): string {
-    this.rebuild();
     for (;;) {
       const id = `${this.prefix}${this.salt()}${++this.counter}`;
       if (!this.fullIdx.has(id)) return id;
@@ -51,54 +54,88 @@ export class Axis {
   }
 
   has(id: string): boolean {
-    this.rebuild();
     return this.fullIdx.has(id);
+  }
+
+  /** An ID's index in `ids` (-1: not there), worked out again from `dirtyFrom` if it's out of date. */
+  private indexOf(id: string): number {
+    const i = this.fullIdx.get(id);
+    if (i === undefined) return -1;
+    if (this.ids[i] === id) return i;
+    this.rebuild();
+    return this.fullIdx.get(id)!;
+  }
+
+  /** The caches are out of date from index `i` on. */
+  private changedFrom(i: number): void {
+    if (i < this.dirtyFrom) this.dirtyFrom = i;
   }
 
   // ---- by ID, for ops (see insertAfter / moveAfter below for the order rules)
 
   insertIds(after: string | null, ids: readonly string[]): void {
-    insertAfter(this.ids, after, ids);
-    this.dirty = true;
+    const at = after === null ? 0 : this.indexOf(after) + 1;
+    if (at === 0 && after !== null) throw new Error(`no anchor ${after}`);
+    spliceIn(this.ids, at, ids);
+    ids.forEach((id, k) => this.fullIdx.set(id, at + k));
+    this.changedFrom(at);
   }
 
   /** Remove IDs entirely (undoing an insert). */
   purgeIds(ids: readonly string[]): void {
-    const gone = new Set(ids);
-    this.ids = this.ids.filter((id) => !gone.has(id));
-    for (const id of ids) this.dead.delete(id);
-    this.dirty = true;
+    if (ids.length <= 16) {
+      for (const id of ids) {
+        const i = this.indexOf(id);
+        if (i < 0) continue;
+        this.ids.splice(i, 1);
+        this.changedFrom(i);
+      }
+    } else {
+      const gone = new Set(ids);
+      this.ids = this.ids.filter((id) => !gone.has(id));
+      this.changedFrom(0);
+    }
+    for (const id of ids) {
+      this.fullIdx.delete(id);
+      this.livePos.delete(id);
+      this.dead.delete(id);
+    }
   }
 
   /** Tombstone IDs. */
   killIds(ids: readonly string[]): void {
-    for (const id of ids) this.dead.add(id);
-    this.dirty = true;
+    for (const id of ids) {
+      this.dead.add(id);
+      const i = this.indexOf(id);
+      if (i >= 0) this.changedFrom(i);
+    }
   }
 
   moveIds(after: string | null, ids: readonly string[]): void {
     moveAfter(this.ids, after, ids);
-    this.dirty = true;
+    this.changedFrom(0);
   }
 
   private rebuild(): void {
-    if (!this.dirty) return;
-    this.live = [];
-    this.livePos.clear();
-    this.fullIdx.clear();
-    this.liveBefore = new Array<number>(this.ids.length + 1);
-    let n = 0;
-    for (let i = 0; i < this.ids.length; i++) {
+    if (this.dirtyFrom > this.ids.length) return;
+    const from = this.dirtyFrom;
+    let n = this.liveBefore[from]!; // the IDs before `from` are as they were
+    if (this.liveOut) {
+      this.live = this.live.slice(0, n);
+      this.liveOut = false;
+    } else this.live.length = n;
+    this.liveBefore.length = this.ids.length + 1;
+    for (let i = from; i < this.ids.length; i++) {
       const id = this.ids[i]!;
       this.liveBefore[i] = n;
       this.fullIdx.set(id, i);
       if (!this.dead.has(id)) {
         this.live.push(id);
         this.livePos.set(id, ++n);
-      }
+      } else this.livePos.delete(id);
     }
     this.liveBefore[this.ids.length] = n;
-    this.dirty = false;
+    this.dirtyFrom = Infinity;
   }
 
   get length(): number {
@@ -109,6 +146,7 @@ export class Axis {
   /** Live IDs in order. */
   liveIds(): readonly string[] {
     this.rebuild();
+    this.liveOut = true;
     return this.live;
   }
 
@@ -116,6 +154,10 @@ export class Axis {
   idAt(pos: number): string {
     this.rebuild();
     // Appending is the common case (loading, typing below the data): extend the caches in place.
+    if (this.live.length < pos && this.liveOut) {
+      this.live = [...this.live];
+      this.liveOut = false;
+    }
     for (let n = this.live.length; n < pos; n++) {
       const id = this.fresh();
       this.fullIdx.set(id, this.ids.length);
@@ -145,7 +187,8 @@ export class Axis {
     const at = pos > this.live.length ? this.ids.length : this.fullIdx.get(this.live[pos - 1]!)!;
     const fresh = Array.from({ length: count }, () => this.fresh());
     spliceIn(this.ids, at, fresh);
-    this.dirty = true;
+    fresh.forEach((id, k) => this.fullIdx.set(id, at + k));
+    this.changedFrom(at);
     return fresh;
   }
 
@@ -154,14 +197,17 @@ export class Axis {
     this.rebuild();
     const gone = this.live.slice(pos - 1, pos - 1 + count);
     for (const id of gone) this.dead.add(id);
-    this.dirty = true;
+    if (gone.length) this.changedFrom(this.fullIdx.get(gone[0]!)!);
     return gone;
   }
 
   /** Undo a delete (what a revert task does). */
   restore(ids: readonly string[]): void {
-    for (const id of ids) this.dead.delete(id);
-    this.dirty = true;
+    for (const id of ids) {
+      this.dead.delete(id);
+      const i = this.indexOf(id);
+      if (i >= 0) this.changedFrom(i);
+    }
   }
 
   /** Move `count` live IDs at `pos` so they start at live position `to` (positions after removal). */
@@ -170,11 +216,13 @@ export class Axis {
     const moving = this.live.slice(pos - 1, pos - 1 + count);
     const set = new Set(moving);
     this.ids = this.ids.filter((id) => !set.has(id));
-    this.dirty = true;
+    for (const id of moving) this.livePos.delete(id);
+    this.changedFrom(0);
     this.rebuild();
     const at = to > this.live.length ? this.ids.length : this.fullIdx.get(this.live[to - 1]!)!;
     spliceIn(this.ids, at, moving);
-    this.dirty = true;
+    moving.forEach((id, k) => this.fullIdx.set(id, at + k));
+    this.changedFrom(at);
   }
 
   /**
@@ -212,9 +260,11 @@ export function insertAfter(ord: string[], after: string | null, ids: readonly s
  * as an argument, and a sheet's worth of rows (100k) overflows the call stack.
  */
 export function spliceIn(ord: string[], at: number, ids: readonly string[]): void {
-  const tail = ord.splice(at);
-  for (const id of ids) ord.push(id);
-  for (const id of tail) ord.push(id);
+  const n = ord.length;
+  for (const id of ids) ord.push(id); // grown in place (then shifted up, as memmove would)
+  if (at === n || !ids.length) return;
+  ord.copyWithin(at + ids.length, at, n);
+  for (let k = 0; k < ids.length; k++) ord[at + k] = ids[k]!;
 }
 
 /** Take `ids` out and put them right after `after`, in the order given. */

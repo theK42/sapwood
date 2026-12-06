@@ -324,6 +324,14 @@ export class Sapwood {
   private undone: Change[] = [];
   /** Columns a write being planned had to add first (see growColumns). */
   private grown: { ops: Op[]; inverses: Op[][] } | null = null;
+  /**
+   * Where the last entity created went (by where it was asked to go: its type, sheet and pack),
+   * while nothing has changed since (`changes`, the project's count): the next made the same way
+   * goes right after it, as placement would put it. Entities made one after another, as a long
+   * patch makes them, aren't each placed by reading the rows of the type again.
+   */
+  private lastMade: { key: string; sheet: SheetId; row: RowId; changes: number } | null = null;
+  private made: { key: string; sheet: SheetId; row: RowId } | null = null;
 
   constructor(project: Project) {
     this.project = project;
@@ -663,7 +671,9 @@ export class Sapwood {
 
   /** Add an entity: `fields` must include `$id`. See Placement for where it goes. */
   create(type: string, fields: Record<string, JsonValue>, where: Placement = {}): Change {
-    return this.write(() => this.createOps(type, fields, where));
+    const change = this.write(() => this.createOps(type, fields, where));
+    if (this.made) this.lastMade = { ...this.made, changes: this.project.changes }; // set by createOps, in write
+    return change;
   }
 
   /**
@@ -1624,8 +1634,12 @@ export class Sapwood {
     const active = fields.$active ?? true;
     if (typeof active !== "boolean") throw new ApiError("bad-value", "$active is true or false");
     for (const k of ["$type", "$pack", "$sheet"]) if (k in fields) throw new ApiError("bad-value", `${k} is set by where the entity goes: use the type, and sheet or pack`);
-    const { sheet, after } = this.placement(type, where);
+    this.made = null;
+    const key = where.after === undefined ? `${type}|${where.sheet ?? ""}|${where.pack ?? ""}` : null;
+    const m = this.lastMade;
+    const { sheet, after } = key !== null && m?.key === key && m.changes === this.project.changes ? { sheet: m.sheet, after: m.row } : this.placement(type, where);
     const row = this.project.wb.sheet(sheet).rows.freshIds(1)[0]!;
+    if (key !== null) this.made = { key, sheet, row };
     const ops: Op[] = [
       { kind: "insert", sheet, axis: "row", after, ids: [row] },
       this.cellOp(sheet, row, this.colAt(sheet, 1), { v: active ? type : `#${type}` }),
@@ -1658,7 +1672,7 @@ export class Sapwood {
     const home = pack ?? wb.root;
     if (sheet === undefined) {
       // Data sheets in the pack with a row of the type, active or commented out.
-      const found = [...wb.sheets.values()].filter((s) => s.pack === home && s.kind === "data" && this.typeRowsOn(s.id, type).length > 0);
+      const found = [...wb.sheets.values()].filter((s) => s.pack === home && s.kind === "data" && this.lastTypeRow(s.id, type) !== undefined);
       if (found.length === 1) sheet = found[0]!.id;
       else {
         // None, or several: the sheet named after the type (made if it isn't there). Never a guess between sheets.
@@ -1669,9 +1683,16 @@ export class Sapwood {
       }
     }
     // After the last row of the type on the sheet, active or commented out; else at the end.
-    const last = this.typeRowsOn(sheet, type).at(-1);
+    const last = this.lastTypeRow(sheet, type);
     if (last) return { sheet, after: last };
     return { sheet, after: this.lastUsedRow(sheet) };
+  }
+
+  /** The last row of a type on a sheet, active or commented out (undefined: none). */
+  private lastTypeRow(sheet: SheetId, type: string): RowId | undefined {
+    const held = heldTypeRows(this.project, sheet, type);
+    if (held) return held.at(-1)?.row;
+    return this.typeRowsOn(sheet, type).at(-1);
   }
 
   /** The rows of a type on a sheet, active or commented out, in order: from what validation holds when it can, so a large project's rows aren't all read. */

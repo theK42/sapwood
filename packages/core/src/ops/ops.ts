@@ -6,10 +6,10 @@
 // insert leaves no tombstone. Deleting tombstones them (restore brings them back).
 
 import { sameContent, type Content } from "../formula/content.ts";
-import { anchorIndex, insertAfter, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
+import { anchorIndex, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
 import { CellStore } from "./cellstore.ts";
-import { axisOf, cellKey, OpError, hasId, isLive, own, placeInMap, sheetContents, siblingBefore, splitCellKey, type Axis, type Doc, type Format, type RowFlag, type SheetContents, type SheetDoc } from "./doc.ts";
+import { axisOf, cellKey, OpError, hasId, insertInto, isLive, own, placeInMap, posIn, takeOut, sheetContents, siblingBefore, splitCellKey, type Axis, type Doc, type Format, type RowFlag, type SheetContents, type SheetDoc } from "./doc.ts";
 import type { Id } from "../schema/model.ts";
 import { renameEnumMemberOps, renameFieldOps, renameIdWrites, renameTypeOps } from "./rename.ts";
 import { addNode, moveNode, removeNode, setNodeProp, type SchemaDef, type SchemaParent } from "./schema.ts";
@@ -158,8 +158,7 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
       for (const id of op.ids) if (hasId(a, id)) throw new OpError(`insert: ${id} already exists`);
       if (op.after !== null && !hasId(a, op.after)) throw new OpError(`insert: no anchor ${op.after}`);
       checkPlacement(s, op.axis, a.order, op.after, "insert");
-      insertAfter(a.order, op.after, op.ids);
-      a.index = undefined;
+      insertInto(a, op.after, op.ids);
       return [{ kind: "purge", sheet: op.sheet, axis: op.axis, ids: [...op.ids] }];
     }
     case "purge": {
@@ -181,11 +180,10 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
       // so the inverse re-inserts each after its own predecessor.
       const inverse: Op[] = [];
       for (const id of op.ids) {
-        const i = a.order.indexOf(id);
+        const i = posIn(a, id);
         inverse.unshift({ kind: "insert", sheet: op.sheet, axis: op.axis, after: i > 0 ? a.order[i - 1]! : null, ids: [id] });
-        a.order.splice(i, 1);
+        takeOut(a, id);
       }
-      a.index = undefined;
       return inverse;
     }
     case "delete": {

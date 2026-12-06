@@ -196,8 +196,13 @@ export interface ReadChanges {
  * back leaves no full validation due.
  */
 const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent"]);
-/** Past this many rows, ReadChanges says "all". */
-const READ_CHANGES_LIMIT = 50_000;
+/**
+ * Past this many rows, ReadChanges says "all". Reading again only the rows changed costs about
+ * what reading them all does, row for row (at 2M rows, about 0.3 s for 20k changed against 18 s
+ * for all), so this is where keeping the list costs more than it saves: well past what a
+ * branch or task shown over a head changes (OVERLAY_OPS).
+ */
+const READ_CHANGES_LIMIT = 500_000;
 
 /** A row as validation sees it (Project.rowView): its entity, if it holds one, the issues found reading it, and whether it's part of a singleton block. */
 export interface RowView {

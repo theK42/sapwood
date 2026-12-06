@@ -7,7 +7,7 @@
 // so formulas pointing at them show #REF! and a restore brings them back unchanged.
 
 import { contentKey, stableJson, type Content } from "../formula/content.ts";
-import type { ColId, PackId, RowId, SheetId, SheetKind } from "../formula/model.ts";
+import { spliceIn, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import { emptySchema, type Schema } from "../schema/model.ts";
 import { resolveSchema, type ResolvedSchema } from "../schema/resolve.ts";
 import type { Layout } from "../project/layout.ts";
@@ -25,11 +25,16 @@ export class OpError extends Error {
 export type Format = { [k: string]: string | number | boolean };
 
 export interface AxisDoc {
-  /** Full order, tombstones included. Change it only through the helpers in ops.ts, which reset `index`. */
+  /** Full order, tombstones included. Change it only through the helpers here and in ops.ts, which keep `index`. */
   order: string[];
   dead: Set<string>;
-  /** Cache: ID -> index in `order`. Rebuilt on demand. */
+  /**
+   * Cache: ID -> index in `order`, made on demand. It holds every ID in `order`; an index at
+   * or past `stale` may be out of date (rows went in or out before it), and is worked out
+   * again when asked for, from `stale` on.
+   */
   index?: Map<string, number> | undefined;
+  stale?: number | undefined;
 }
 
 export interface SheetDoc {
@@ -93,8 +98,49 @@ export const axisOf = (s: SheetDoc, axis: Axis): AxisDoc => (axis === "row" ? s.
 export const liveIds = (a: AxisDoc): string[] => a.order.filter((id) => !a.dead.has(id));
 
 function indexOf(a: AxisDoc): Map<string, number> {
-  if (!a.index) a.index = new Map(a.order.map((id, i) => [id, i]));
+  if (!a.index) {
+    a.index = new Map(a.order.map((id, i) => [id, i]));
+    a.stale = undefined;
+  }
   return a.index;
+}
+
+/** An ID's index in `order`, -1 if it isn't there: as kept, unless out of date (then the rest are worked out again). */
+function placeOf(a: AxisDoc, id: string): number {
+  const m = indexOf(a);
+  const i = m.get(id);
+  if (i === undefined) return -1;
+  if (a.order[i] === id) return i;
+  for (let j = a.stale ?? 0; j < a.order.length; j++) m.set(a.order[j]!, j);
+  a.stale = undefined;
+  return m.get(id)!;
+}
+
+/** Positions from `i` on may now be out of date. */
+const staleFrom = (a: AxisDoc, i: number): void => void (a.stale = Math.min(a.stale ?? Infinity, i));
+
+/**
+ * Put `ids` right after `after` (null: at the start), keeping the index: the new IDs get
+ * theirs, and those after them are out of date (but still there). A row inserted after the
+ * last one inserted, as when entities are created one after another, costs the rows after it
+ * shifting, not the whole index made again.
+ */
+export function insertInto(a: AxisDoc, after: string | null, ids: readonly string[]): void {
+  const at = after === null ? 0 : placeOf(a, after) + 1;
+  if (at === 0 && after !== null) throw new Error(`no anchor ${after}`);
+  spliceIn(a.order, at, ids);
+  if (!a.index) return;
+  ids.forEach((id, k) => a.index!.set(id, at + k));
+  if (at + ids.length < a.order.length) staleFrom(a, at + ids.length);
+}
+
+/** Take an ID out of `order`, keeping the index; its old index. */
+export function takeOut(a: AxisDoc, id: string): number {
+  const i = placeOf(a, id);
+  a.order.splice(i, 1);
+  a.index!.delete(id);
+  if (i < a.order.length) staleFrom(a, i);
+  return i;
 }
 /** A sheet that's about to be written: its parts, if shared with a copy, are copied first. */
 export function own(s: SheetDoc): SheetDoc {
@@ -167,7 +213,7 @@ export function siblingBefore<K, V>(map: Map<K, V>, key: K, group: (v: V) => boo
 }
 
 /** Position in the full order, or -1. */
-export const posIn = (a: AxisDoc, id: string): number => indexOf(a).get(id) ?? -1;
+export const posIn = (a: AxisDoc, id: string): number => placeOf(a, id);
 export const hasId = (a: AxisDoc, id: string): boolean => indexOf(a).has(id);
 export const isLive = (a: AxisDoc, id: string): boolean => !a.dead.has(id) && hasId(a, id);
 

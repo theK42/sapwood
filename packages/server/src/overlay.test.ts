@@ -247,8 +247,13 @@ describe("tasks over their branch's project", () => {
     await repo.background.idle(); // (one being validated is kept)
     // Read just now: kept.
     expect(repo.evictIdle()).toBe(0);
-    // An hour on: both let go; main's head, which the rest are shown on, kept.
-    expect(repo.evictIdle(Date.now() + 3_600_000)).toBe(2);
+    // Kept a minute for each second it took to build, from 2 minutes to an hour: built in a
+    // moment, both go after 2 minutes, unless one took long (say 30 s: kept 30 minutes).
+    (repo as unknown as { heads: Map<string, { cost: number }> }).heads.get("eng")!.cost = 30_000;
+    expect(repo.evictIdle(Date.now() + 3 * 60_000)).toBe(1);
+    expect(repo.evictIdle(Date.now() + 29 * 60_000)).toBe(0);
+    // Main's head, which the rest are shown on, is always kept.
+    expect(repo.evictIdle(Date.now() + 31 * 60_000)).toBe(1);
     expect(repo.head("main")).toBe(main);
     // Read again: built again, as they were.
     expect(repo.head("eng")).not.toBe(eng);
