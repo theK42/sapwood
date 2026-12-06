@@ -134,7 +134,9 @@ async function run(): Promise<void> {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (e) {
-      record(label, 0, `fetch: ${(e as Error).message}`);
+      // What went wrong underneath (fetch says only "fetch failed"): the socket's error code or message.
+      const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+      record(label, 0, `fetch: ${(e as Error).message}${cause ? ` (${cause.code ?? cause.message})` : ""}`);
       throw Object.assign(e as Error, { recorded: true });
     }
     const text = await res.text();
