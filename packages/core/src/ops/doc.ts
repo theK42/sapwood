@@ -35,6 +35,8 @@ export interface AxisDoc {
    */
   index?: Map<string, number> | undefined;
   stale?: number | undefined;
+  /** `index` is shared with a copy (see own): copied before it's changed. */
+  indexShared?: boolean | undefined;
 }
 
 export interface SheetDoc {
@@ -100,9 +102,19 @@ export const liveIds = (a: AxisDoc): string[] => a.order.filter((id) => !a.dead.
 function indexOf(a: AxisDoc): Map<string, number> {
   if (!a.index) {
     a.index = new Map(a.order.map((id, i) => [id, i]));
+    a.indexShared = false;
     a.stale = undefined;
   }
   return a.index;
+}
+
+/** The index, to change: copied first if a copy of the axis shares it. */
+function writable(a: AxisDoc): Map<string, number> {
+  if (a.indexShared) {
+    a.index = new Map(a.index);
+    a.indexShared = false;
+  }
+  return a.index!;
 }
 
 /** An ID's index in `order`, -1 if it isn't there: as kept, unless out of date (then the rest are worked out again). */
@@ -111,9 +123,10 @@ function placeOf(a: AxisDoc, id: string): number {
   const i = m.get(id);
   if (i === undefined) return -1;
   if (a.order[i] === id) return i;
-  for (let j = a.stale ?? 0; j < a.order.length; j++) m.set(a.order[j]!, j);
+  const w = writable(a);
+  for (let j = a.stale ?? 0; j < a.order.length; j++) w.set(a.order[j]!, j);
   a.stale = undefined;
-  return m.get(id)!;
+  return w.get(id)!;
 }
 
 /** Positions from `i` on may now be out of date. */
@@ -130,7 +143,8 @@ export function insertInto(a: AxisDoc, after: string | null, ids: readonly strin
   if (at === 0 && after !== null) throw new Error(`no anchor ${after}`);
   spliceIn(a.order, at, ids);
   if (!a.index) return;
-  ids.forEach((id, k) => a.index!.set(id, at + k));
+  const w = writable(a);
+  ids.forEach((id, k) => w.set(id, at + k));
   if (at + ids.length < a.order.length) staleFrom(a, at + ids.length);
 }
 
@@ -138,15 +152,20 @@ export function insertInto(a: AxisDoc, after: string | null, ids: readonly strin
 export function takeOut(a: AxisDoc, id: string): number {
   const i = placeOf(a, id);
   a.order.splice(i, 1);
-  a.index!.delete(id);
+  writable(a).delete(id);
   if (i < a.order.length) staleFrom(a, i);
   return i;
 }
 /** A sheet that's about to be written: its parts, if shared with a copy, are copied first. */
 export function own(s: SheetDoc): SheetDoc {
   if (!s.shared) return s;
-  s.rows = { order: [...s.rows.order], dead: new Set(s.rows.dead) };
-  s.cols = { order: [...s.cols.order], dead: new Set(s.cols.dead) };
+  // Each keeps the other's index, if it has one, until either changes it: a large sheet's takes a while to make again.
+  const axis = (a: AxisDoc): AxisDoc => {
+    if (a.index) a.indexShared = true;
+    return { order: [...a.order], dead: new Set(a.dead), index: a.index, stale: a.stale, indexShared: a.index !== undefined };
+  };
+  s.rows = axis(s.rows);
+  s.cols = axis(s.cols);
   // Cells and formats can be large: copy-on-write maps, which copy only their recent changes.
   s.cells = s.cells.fork();
   s.formats = forkMap(s.formats);

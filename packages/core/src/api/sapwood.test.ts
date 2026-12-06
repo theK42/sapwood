@@ -123,6 +123,21 @@ describe("reads", () => {
     fails("not-found", () => s.query("Sprite", { pack: "dlc" }));
     fails("unknown-type", () => s.query("Sprit"));
   });
+
+  it("query gives what reading every row gives, in its order, after edits", () => {
+    const s = krbsg();
+    s.create("Texture", { $id: "tex_q1", filename: "q.png" });
+    s.commentOut("tex_star1");
+    const traits = [...s.project.schema.traits.keys()];
+    for (const name of [...s.project.schema.types.keys(), ...traits])
+      for (const inactive of [false, true]) {
+        const want = s.project
+          .project()
+          .entities.filter((e) => e.id !== null && (e.active || inactive) && (e.type === name || s.project.schema.types.get(e.type)!.traits.has(name)))
+          .map((e) => e.id);
+        expect(s.query(name, { inactive }).map((e) => e.$id)).toEqual(want);
+      }
+  });
 });
 
 describe("writes", () => {

@@ -355,6 +355,13 @@ async function run(): Promise<void> {
     say(`event loop held up: at most ${s(Math.max(...lags))}; seconds held over 1 s: ${lags.filter((x) => x > 1000).length}, over 5 s: ${lags.filter((x) => x > 5000).length} (of ${mem.length})`);
   }
   if (serverExit) say(serverExit);
+  if (profile) {
+    // The profile is written when it's stopped; the server is killed at once after this (on Windows, without a signal it can act on).
+    const file = join(dir, `cpu-${stamp}.cpuprofile`);
+    writeFileSync(file + ".stop", "");
+    for (let i = 0; i < 120 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 3000));
+  }
   server.kill();
 }
 

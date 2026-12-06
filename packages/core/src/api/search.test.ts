@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { loadProject } from "../project/load.ts";
 import type { Project } from "../project/project.ts";
-import { heldNames, validate } from "../project/validate.ts";
+import { entityCounts, heldNames, validate } from "../project/validate.ts";
 import { Sapwood } from "./sapwood.ts";
 import { cellIndex, cellSearch, rank, score, searchCellIndex, searchCells, searchNames } from "./search.ts";
 
@@ -108,6 +108,33 @@ describe("search", () => {
     const p = loadProject("types:\n  T: { fields: { n: float } }\n", { sheets: [{ name: "S", rows: [["T", "a", 4], ["T", "b", "=C1*2.5"]] }] }).project;
     expect(searchCells(p, "C1*2").hits).toMatchObject([{ text: "10", formula: "=C1*2.5", entity: { id: "b", field: "n" } }]);
     expect(searchCells(p, "10").hits.map((h) => h.address)).toEqual(["S!C2"]);
+  });
+
+  it("follows entities as they change: the same names and counts as a project read afresh", () => {
+    const s = new Sapwood(krbsg());
+    const p = s.project;
+    const same = () => {
+      const fresh = Sapwood.fromDoc(p.doc).project;
+      for (const q of ["tex", "star", "s", "new", "spr_", "x"]) expect(search(p, q, { types: 5, sheets: 5, entities: 500 })).toEqual(search(fresh, q, { types: 5, sheets: 5, entities: 500 }));
+      expect(entityCounts(p)).toEqual(entityCounts(fresh));
+    };
+    same(); // what's kept is made now, and followed from here
+    s.create("Texture", { $id: "tex_new1", filename: "a.png" });
+    same();
+    s.create("Texture", { $id: "tex_new2", filename: "b.png" });
+    s.commentOut("tex_star1");
+    same();
+    expect(heldNames(p)!.some((x) => x.skip?.size)).toBe(true); // followed, not made again
+    s.set("tex_new1", { $id: "tex_renamed" });
+    s.delete("tex_new2");
+    same();
+    s.uncomment("tex_star1");
+    s.undo();
+    s.undo();
+    same();
+    // Many more.
+    for (let i = 0; i < 40; i++) s.create("Texture", { $id: `tex_many${i}`, filename: "m.png" });
+    same();
   });
 
   it("finds a formula by its text as it is now, after rows, sheets and formulas change", () => {

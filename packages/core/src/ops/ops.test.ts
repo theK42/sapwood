@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { loadProject } from "../project/load.ts";
 import { exportJson } from "../export/json.ts";
 import { validate } from "../project/validate.ts";
-import { cloneDoc, docsEqual, liveIds } from "./doc.ts";
+import { cloneDoc, docsEqual, liveIds, posIn } from "./doc.ts";
 import { applyOp, OpError, type Op } from "./ops.ts";
 import { Project } from "../project/project.ts";
 import { resolveSchema } from "../schema/resolve.ts";
@@ -328,5 +328,33 @@ describe("large edits", () => {
     // And the project still takes edits.
     p.setRows(s, [["T", "c", "2"]], 3);
     expect(p.engine.get(s, "B3")).toBe("c");
+  });
+});
+
+describe("a copy of a document shares each sheet's index of rows until either side changes it", () => {
+  it("both sides find every row where it is, after each changes its rows its own way", () => {
+    const doc = cloneDoc(krbsg().doc);
+    const [sheet, s] = [...doc.sheets].find(([, x]) => x.rows.order.length > 5)!;
+    const check = (d: typeof doc) => {
+      const a = d.sheets.get(sheet)!.rows;
+      a.order.forEach((id, i) => expect(posIn(a, id)).toBe(i));
+    };
+    check(doc); // the index made
+    const copy = cloneDoc(doc);
+    const ids = s.rows.order;
+    // Each side: rows in, out and moved, at different places.
+    applyOp(copy, { kind: "insert", sheet, axis: "row", after: ids[1]!, ids: ["c1", "c2"] });
+    check(copy);
+    check(doc);
+    applyOp(doc, { kind: "insert", sheet, axis: "row", after: null, ids: ["d1"] });
+    applyOp(copy, { kind: "purge", sheet, axis: "row", ids: ["c1"] });
+    check(doc);
+    check(copy);
+    const again = cloneDoc(copy);
+    applyOp(again, { kind: "move", sheet, axis: "row", after: null, ids: [again.sheets.get(sheet)!.rows.order.at(-1)!] });
+    applyOp(copy, { kind: "insert", sheet, axis: "row", after: "c2", ids: ["c3"] });
+    for (const d of [doc, copy, again]) check(d);
+    expect(doc.sheets.get(sheet)!.rows.order).not.toContain("c2");
+    expect(copy.sheets.get(sheet)!.rows.order).not.toContain("d1");
   });
 });

@@ -108,7 +108,17 @@ interface Held {
   singletons: Map<SheetId, { singletons: SingletonEntry[]; issues: Issue[] }>;
   /** Per sheet, a number that changes whenever what savedChecks gives for it may have. */
   epochs: Map<SheetId, number>;
+  /**
+   * Per sheet, its rows' entities as changed one by one since a reader asked (entityCounts,
+   * heldNames), so it can follow them rather than read the whole sheet again. Gone when the
+   * sheet is read again in full, or past LOG_MAX changes: the reader then reads it all.
+   */
+  logs: Map<SheetId, RecLog>;
 }
+interface RecLog {
+  changes: { row: RowId; old: Rec | undefined; rec: Rec | null }[];
+}
+const LOG_MAX = 50_000;
 const held = new WeakMap<Project, Held>();
 /** Epochs come from one clock, so a sheet's (project, epoch) is never reused by a rebuild. */
 let clock = 0;
@@ -208,6 +218,7 @@ function* fullSteps(project: Project, h: Held, sheets: readonly SheetId[], progr
   const added: Rec[] = [];
   for (const sheet of sheets) {
     h.epochs.set(sheet, ++clock);
+    h.logs.delete(sheet);
     // Its rows as they are now: one gone by its turn reads as nothing, and one come since is in the read changes.
     const ids = project.wb.sheet(sheet).rows.liveIds();
     for (let i = 0; i < ids.length; i += READ_SLICE) {
@@ -406,13 +417,18 @@ function positions(project: Project): (at: Location | undefined) => number {
 function emptyHeld(): Held {
   return {
     recs: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
-    own: new Set(), idIssues: new Map(), refIssues: new Map(), singletons: new Map(), epochs: new Map(),
+    own: new Set(), idIssues: new Map(), refIssues: new Map(), singletons: new Map(), epochs: new Map(), logs: new Map(),
   };
 }
 
 /** Note a row as read now (null: not a live row of a data sheet); its record, if it holds an entity. */
 function hold(h: Held, sheet: SheetId, row: RowId, rec: Rec | null, issues: readonly Issue[], singleton: boolean): void {
   h.epochs.set(sheet, ++clock);
+  const log = h.logs.get(sheet);
+  if (log) {
+    if (log.changes.length >= LOG_MAX) h.logs.delete(sheet);
+    else log.changes.push({ row, old: h.recs.get(sheet)?.get(row), rec });
+  }
   if (rec) {
     let m = h.recs.get(sheet);
     if (!m) h.recs.set(sheet, (m = new Map()));
@@ -430,6 +446,7 @@ function hold(h: Held, sheet: SheetId, row: RowId, rec: Rec | null, issues: read
 /** A sheet's rows, read into `h`: their records onto `added`. Whether it has singleton rows. */
 function readSheet(project: Project, h: Held, sheet: SheetId, added: Rec[]): boolean {
   h.epochs.set(sheet, ++clock);
+  h.logs.delete(sheet);
   for (const row of project.wb.sheet(sheet).rows.liveIds()) readRow(project, h, sheet, row, added);
   return (h.singletonRows.get(sheet)?.size ?? 0) > 0;
 }
@@ -473,7 +490,7 @@ function* copyHeld(h: Held, changes: ReadChanges): Generator<void, Held, void> {
   const own = yield* copySet(h.own);
   const idIssues = yield* copyMap(h.idIssues);
   const refIssues = yield* copyMap(h.refIssues);
-  return { recs, rowIssues, singletonRows, byId, refsTo, own, idIssues, refIssues, singletons: new Map(h.singletons), epochs: new Map(h.epochs) };
+  return { recs, rowIssues, singletonRows, byId, refsTo, own, idIssues, refIssues, singletons: new Map(h.singletons), epochs: new Map(h.epochs), logs: new Map() };
 }
 
 /** A copy of a map (its values copied with `copy`), validationTuning.copySlice entries between pauses. */
@@ -525,6 +542,7 @@ function* updateSteps(project: Project, was: Held, changes: ReadChanges, progres
     h.singletonRows.delete(sheet);
     h.singletons.delete(sheet);
     h.epochs.delete(sheet);
+    h.logs.delete(sheet);
     if (project.wb.sheets.get(sheet)?.kind !== "data") continue;
     h.epochs.set(sheet, ++clock);
     // Its rows as they are now: one gone by its turn reads as nothing, and one come since is in the read changes.
@@ -846,10 +864,19 @@ export function heldTypeRows(project: Project, sheet: SheetId, type: string): re
 }
 const typeRows = new WeakMap<Held, Map<SheetId, { epoch: number; order: readonly string[]; types: Map<string, HeldRow[]> }>>();
 
+/** A sheet's log of changed entities, made if it has none, so a reader can follow it from now. */
+function logOf(h: Held, sheet: SheetId): RecLog {
+  let log = h.logs.get(sheet);
+  if (!log) h.logs.set(sheet, (log = { changes: [] }));
+  return log;
+}
+
 /**
  * Every sheet's entities as validation holds them, with their IDs in lower case, for search
- * by name: kept per sheet until what validation holds of it changes, so a search reads no
- * rows and lowers no IDs but a changed sheet's. Null while a long validation is due.
+ * by name. A sheet's are kept, and followed as its rows change: those changed since are
+ * skipped in what's kept and given again apart, as they are now, until there are many (then
+ * the sheet's are made again). So a search reads no rows and lowers no IDs but those changed.
+ * Null while a long validation is due.
  */
 export function heldNames(project: Project): readonly HeldNames[] | null {
   if (longValidationDue(project)) return null;
@@ -858,26 +885,41 @@ export function heldNames(project: Project): readonly HeldNames[] | null {
   if (!bySheet) names.set(project, (bySheet = new Map()));
   const out: HeldNames[] = [];
   for (const [sheet, recs] of h.recs) {
-    let epoch = h.epochs.get(sheet);
-    if (epoch === undefined) h.epochs.set(sheet, (epoch = ++clock));
+    const log = logOf(h, sheet);
     let had = bySheet.get(sheet);
-    if (had?.epoch !== epoch) {
-      const list = [...recs.values()];
-      const starts = new Int32Array(list.length);
-      const parts: string[] = [];
-      let at = 0;
-      for (let i = 0; i < list.length; i++) {
-        const low = list[i]!.id?.toLowerCase() ?? "";
-        starts[i] = at;
-        parts.push(low);
-        at += low.length + 1;
+    if (had && had.log === log && had.len !== log.changes.length) {
+      for (let i = had.len; i < log.changes.length; i++) had.changed.add(log.changes[i]!.row);
+      had.len = log.changes.length;
+      if (had.changed.size > Math.max(NAMES_REDO_MIN, had.base.recs.length / 8)) had = undefined;
+      else {
+        const now: Rec[] = [];
+        for (const row of had.changed) {
+          const r = recs.get(row);
+          if (r) now.push(r);
+        }
+        had.extra = namesOf(now);
       }
-      bySheet.set(sheet, (had = { epoch, recs: list, text: parts.join("\n"), starts }));
     }
-    out.push(had);
+    if (!had || had.log !== log) bySheet.set(sheet, (had = { log, len: log.changes.length, base: namesOf([...recs.values()]), changed: new Set(), extra: null }));
+    out.push(had.changed.size ? { ...had.base, skip: had.changed } : had.base);
+    if (had.extra?.recs.length) out.push(had.extra);
   }
   if (bySheet.size > h.recs.size) for (const sheet of bySheet.keys()) if (!h.recs.has(sheet)) bySheet.delete(sheet);
   return out;
+}
+/** Changed rows past which a sheet's names are made again rather than followed (or an eighth of its entities, if more). */
+const NAMES_REDO_MIN = 4096;
+function namesOf(list: readonly Rec[]): HeldNames {
+  const starts = new Int32Array(list.length);
+  const parts: string[] = [];
+  let at = 0;
+  for (let i = 0; i < list.length; i++) {
+    const low = list[i]!.id?.toLowerCase() ?? "";
+    starts[i] = at;
+    parts.push(low);
+    at += low.length + 1;
+  }
+  return { recs: list, text: parts.join("\n"), starts };
 }
 export interface HeldNames {
   readonly recs: readonly { at: Location; type: string; id: string | null; active: boolean; pack: PackId }[];
@@ -889,13 +931,15 @@ export interface HeldNames {
   readonly text: string;
   /** Where each one's ID starts in `text`. */
   readonly starts: Int32Array;
+  /** Rows to pass over here: they've changed, and are given as they are now in another. */
+  readonly skip?: ReadonlySet<RowId>;
 }
-const names = new WeakMap<Project, Map<SheetId, HeldNames & { epoch: number }>>();
+const names = new WeakMap<Project, Map<SheetId, { log: RecLog; len: number; base: HeldNames; changed: Set<RowId>; extra: HeldNames | null }>>();
 
 /**
  * Entities of each type, commented-out ones too, as validation holds them (DESIGN §12.4 step
  * 5: the outline after every edit, so not by reading every row); null while a long validation
- * is due. A sheet's count is kept until what validation holds of it changes.
+ * is due. A sheet's counts are kept, and followed as its rows change.
  */
 export function entityCounts(project: Project): Record<string, number> | null {
   if (longValidationDue(project)) return null;
@@ -904,20 +948,27 @@ export function entityCounts(project: Project): Record<string, number> | null {
   if (!bySheet) typeCounts.set(h, (bySheet = new Map()));
   const out: Record<string, number> = {};
   for (const [sheet, recs] of h.recs) {
-    let epoch = h.epochs.get(sheet);
-    if (epoch === undefined) h.epochs.set(sheet, (epoch = ++clock));
+    const log = logOf(h, sheet);
     let had = bySheet.get(sheet);
-    if (had?.epoch !== epoch) {
+    if (had?.log === log) {
+      const t = had.types;
+      for (let i = had.len; i < log.changes.length; i++) {
+        const c = log.changes[i]!;
+        if (c.old && --t[c.old.type]! === 0) delete t[c.old.type];
+        if (c.rec) t[c.rec.type] = (t[c.rec.type] ?? 0) + 1;
+      }
+      had.len = log.changes.length;
+    } else {
       const types: Record<string, number> = {};
       for (const r of recs.values()) types[r.type] = (types[r.type] ?? 0) + 1;
-      bySheet.set(sheet, (had = { epoch, types }));
+      bySheet.set(sheet, (had = { log, len: log.changes.length, types }));
     }
     for (const t in had.types) out[t] = (out[t] ?? 0) + had.types[t]!;
   }
   for (const sheet of bySheet.keys()) if (!h.recs.has(sheet)) bySheet.delete(sheet);
   return out;
 }
-const typeCounts = new WeakMap<Held, Map<SheetId, { epoch: number; types: Record<string, number> }>>();
+const typeCounts = new WeakMap<Held, Map<SheetId, { log: RecLog; len: number; types: Record<string, number> }>>();
 
 /** A number for a sheet's checks as saved: the same number means the same savedChecks. Brings validation up to date first. */
 export function checksEpoch(project: Project, sheet: SheetId): number {

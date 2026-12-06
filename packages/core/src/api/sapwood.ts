@@ -31,7 +31,7 @@ import { canSplit, canSpread, fieldColumns, sheetLayout, type FieldColumns, type
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
-import { checkRuleSteps as checkRuleOn, drain, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
+import { checkRuleSteps as checkRuleOn, drain, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -393,11 +393,43 @@ export class Sapwood {
     if (!schema.types.has(typeOrTrait) && !schema.traits.has(typeOrTrait)) throw new ApiError("unknown-type", `No type or trait called ${typeOrTrait}`);
     const pack = opts.pack === undefined ? undefined : this.packId(opts.pack);
     const out: EntityJson[] = [];
+    const held = this.heldRowsOf(typeOrTrait);
+    if (held) {
+      for (const { sheet, row } of held) {
+        const e = this.project.rowView(sheet, row)?.entity;
+        if (!e || e.id === null || (!e.active && !opts.inactive) || (pack !== undefined && e.pack !== pack)) continue;
+        const j = this.entityJson(e);
+        if (!opts.where || opts.where(j)) out.push(j);
+      }
+      return out;
+    }
     for (const e of this.project.project().entities) {
       if (e.id === null || (!e.active && !opts.inactive) || (pack !== undefined && e.pack !== pack)) continue;
       if (e.type !== typeOrTrait && !schema.types.get(e.type)!.traits.has(typeOrTrait)) continue;
       const j = this.entityJson(e);
       if (!opts.where || opts.where(j)) out.push(j);
+    }
+    return out;
+  }
+
+  /**
+   * The rows of a type's entities, or those of every type with a trait, sheet by sheet in tab
+   * order, rows down: from what validation holds, so a query reads only their rows, not every
+   * row of the project. Null while a long validation is due.
+   */
+  private heldRowsOf(typeOrTrait: string): { sheet: SheetId; row: RowId }[] | null {
+    const types = this.schema.types.has(typeOrTrait) ? [typeOrTrait] : [...this.schema.types.values()].filter((t) => t.traits.has(typeOrTrait)).map((t) => t.def.name);
+    const out: { sheet: SheetId; row: RowId }[] = [];
+    for (const s of this.project.wb.sheets.values()) {
+      if (s.kind !== "data") continue;
+      const on: HeldRow[] = [];
+      for (const t of types) {
+        const rows = heldTypeRows(this.project, s.id, t);
+        if (!rows) return null;
+        on.push(...rows);
+      }
+      if (types.length > 1) on.sort((a, b) => a.pos - b.pos);
+      for (const r of on) out.push({ sheet: s.id, row: r.row });
     }
     return out;
   }

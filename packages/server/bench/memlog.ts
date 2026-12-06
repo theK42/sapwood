@@ -15,14 +15,24 @@ if (file) {
   }, 1000).unref();
 }
 
-// SAPWOOD_PROFILE=<file>:<seconds>: a CPU profile of the server's first so many seconds, written to the file.
+// SAPWOOD_PROFILE=<file>:<seconds>: a CPU profile of the server's first so many seconds, written to the file,
+// or until a file of its name and ".stop" appears (the load test makes one at its end).
 const profile = process.env.SAPWOOD_PROFILE;
 if (profile) {
   const at = profile.lastIndexOf(":");
   const { Session } = await import("node:inspector");
-  const { writeFileSync } = await import("node:fs");
+  const { writeFileSync, existsSync } = await import("node:fs");
   const session = new Session();
   session.connect();
   session.post("Profiler.enable", () => session.post("Profiler.start"));
-  setTimeout(() => session.post("Profiler.stop", (err, r) => !err && writeFileSync(profile.slice(0, at), JSON.stringify(r.profile))), Number(profile.slice(at + 1)) * 1000).unref();
+  const file = profile.slice(0, at);
+  let done = false;
+  const stop = () => {
+    if (done) return;
+    done = true;
+    session.post("Profiler.stop", (err, r) => !err && writeFileSync(file, JSON.stringify(r.profile)));
+  };
+  setTimeout(stop, Number(profile.slice(at + 1)) * 1000).unref();
+  const poll = setInterval(() => existsSync(file + ".stop") && (clearInterval(poll), stop()), 1000);
+  poll.unref();
 }

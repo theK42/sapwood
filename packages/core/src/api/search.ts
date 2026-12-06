@@ -150,7 +150,7 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
   let matched = 0;
   // The longest word is looked for in each sheet's IDs all at once; only the IDs holding it are looked at further.
   const first = words.reduce((a, b) => (b.length > a.length ? b : a), "");
-  for (const { recs, text, starts } of entities) {
+  for (const { recs, text, starts, skip } of entities) {
     for (let p = text.indexOf(first); p >= 0; ) {
       // The ID holding it: the last to start at or before it.
       let lo = 0, hi = starts.length - 1;
@@ -163,7 +163,7 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
       const end = i + 1 < starts.length ? starts[i + 1]! - 1 : text.length;
       p = text.indexOf(first, end + 1);
       const e = recs[i]!;
-      if (e.id === null) continue;
+      if (e.id === null || skip?.has(e.at.row)) continue;
       const s = scoreLowered(e.id, text.slice(starts[i]!, end), words, query);
       if (s === null) continue;
       matched++;
