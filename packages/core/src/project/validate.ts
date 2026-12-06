@@ -763,6 +763,15 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
 export const CHECKS_VERSION = 1;
 
 /**
+ * Where the entities with an ID are, ignoring case, in document order, from what validation
+ * holds: an ID looked up without reading every row. Null while a long validation is due.
+ */
+export function heldWithId(project: Project, id: string): readonly Location[] | null {
+  if (longValidationDue(project)) return null;
+  return idList(current(project), id.toLowerCase()).map((r) => r.at);
+}
+
+/**
  * The rows that may hold an ID's definitions and references, from what validation holds
  * (DESIGN §12.4 step 5: found without reading every row): the entities with the ID, the active
  * entities referring to it, every commented-out entity (validation doesn't follow their

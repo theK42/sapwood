@@ -6,7 +6,7 @@ import type { Expr } from "../formula/bind.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "../formula/model.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { refsIn } from "../project/refs.ts";
-import { longValidationDue, idCandidates } from "../project/validate.ts";
+import { heldWithId, longValidationDue, idCandidates } from "../project/validate.ts";
 
 /** A ref that a move would put out of reach: `from`'s `field` names `to`. */
 export interface ReachBreak {
@@ -25,10 +25,10 @@ function reaches(wb: Workbook, from: PackId, to: PackId, reach?: "descendants"):
  * for it (DESIGN §12.4 step 5), or, while a long validation is due, from every entity.
  */
 export function entitiesWithId(project: Project, id: string): Entity[] {
-  const c = idCandidates(project, id);
-  if (!c) return project.project().entities.filter((e) => e.id === id);
+  const defining = heldWithId(project, id);
+  if (!defining) return project.project().entities.filter((e) => e.id === id);
   const out: Entity[] = [];
-  for (const at of c.defining) {
+  for (const at of defining) {
     const e = project.rowView(at.sheet, at.row)?.entity;
     if (e && e.id === id) out.push(e);
   }

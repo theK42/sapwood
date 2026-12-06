@@ -31,7 +31,7 @@ import { canSplit, canSpread, fieldColumns, sheetLayout, type FieldColumns, type
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
-import { checkRuleSteps as checkRuleOn, drain, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
+import { checkRuleSteps as checkRuleOn, drain, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -1658,8 +1658,7 @@ export class Sapwood {
     const home = pack ?? wb.root;
     if (sheet === undefined) {
       // Data sheets in the pack with a row of the type, active or commented out.
-      const has = new Set(this.project.project().entities.filter((e) => e.type === type && e.pack === home).map((e) => e.at.sheet));
-      const found = [...wb.sheets.values()].filter((s) => s.pack === home && s.kind === "data" && has.has(s.id));
+      const found = [...wb.sheets.values()].filter((s) => s.pack === home && s.kind === "data" && this.typeRowsOn(s.id, type).length > 0);
       if (found.length === 1) sheet = found[0]!.id;
       else {
         // None, or several: the sheet named after the type (made if it isn't there). Never a guess between sheets.
@@ -1670,9 +1669,16 @@ export class Sapwood {
       }
     }
     // After the last row of the type on the sheet, active or commented out; else at the end.
-    const last = this.project.project().entities.filter((e) => e.type === type && e.at.sheet === sheet).at(-1);
-    if (last) return { sheet, after: last.at.row };
+    const last = this.typeRowsOn(sheet, type).at(-1);
+    if (last) return { sheet, after: last };
     return { sheet, after: this.lastUsedRow(sheet) };
+  }
+
+  /** The rows of a type on a sheet, active or commented out, in order: from what validation holds when it can, so a large project's rows aren't all read. */
+  private typeRowsOn(sheet: SheetId, type: string): RowId[] {
+    const held = heldTypeRows(this.project, sheet, type);
+    if (held) return held.map((r) => r.row);
+    return this.project.project().entities.filter((e) => e.type === type && e.at.sheet === sheet).map((e) => e.at.row);
   }
 
   private singletonOps(type: string, fields: Record<string, JsonValue>, force: boolean): { ops: Op[] } {
@@ -2014,7 +2020,11 @@ export class Sapwood {
   private newId(v: JsonValue | undefined): string {
     if (typeof v !== "string" || v.trim() === "") throw new ApiError("bad-value", "$id is non-empty text");
     const lower = v.toLowerCase();
-    const taken = this.project.project().entities.find((e) => e.id?.toLowerCase() === lower);
+    // From what validation holds, so a large project's rows aren't all read for each new entity.
+    const held = heldWithId(this.project, v);
+    const taken = held
+      ? held.map((at) => this.project.rowView(at.sheet, at.row)?.entity).find((e) => e?.id?.toLowerCase() === lower)
+      : this.project.project().entities.find((e) => e.id?.toLowerCase() === lower);
     if (taken) throw new ApiError("exists", `ID "${v}" is taken by a ${taken.type} on ${this.project.wb.sheet(taken.at.sheet).name}${taken.id !== v ? ` ("${taken.id}": IDs are unique regardless of case)` : ""}`);
     return v;
   }
