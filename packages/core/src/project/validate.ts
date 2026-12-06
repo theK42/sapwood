@@ -838,6 +838,37 @@ export function heldTypeRows(project: Project, sheet: SheetId, type: string): re
 const typeRows = new WeakMap<Held, Map<SheetId, { epoch: number; order: readonly string[]; types: Map<string, HeldRow[]> }>>();
 
 /**
+ * Every sheet's entities as validation holds them, with their IDs in lower case, for search
+ * by name: kept per sheet until what validation holds of it changes, so a search reads no
+ * rows and lowers no IDs but a changed sheet's. Null while a long validation is due.
+ */
+export function heldNames(project: Project): readonly HeldNames[] | null {
+  if (longValidationDue(project)) return null;
+  const h = current(project);
+  let bySheet = names.get(project);
+  if (!bySheet) names.set(project, (bySheet = new Map()));
+  const out: HeldNames[] = [];
+  for (const [sheet, recs] of h.recs) {
+    let epoch = h.epochs.get(sheet);
+    if (epoch === undefined) h.epochs.set(sheet, (epoch = ++clock));
+    let had = bySheet.get(sheet);
+    if (had?.epoch !== epoch) {
+      const list = [...recs.values()];
+      bySheet.set(sheet, (had = { epoch, recs: list, lower: list.map((r) => r.id?.toLowerCase() ?? null) }));
+    }
+    out.push(had);
+  }
+  if (bySheet.size > h.recs.size) for (const sheet of bySheet.keys()) if (!h.recs.has(sheet)) bySheet.delete(sheet);
+  return out;
+}
+export interface HeldNames {
+  readonly recs: readonly { at: Location; type: string; id: string | null; active: boolean; pack: PackId }[];
+  /** Each one's ID in lower case. */
+  readonly lower: readonly (string | null)[];
+}
+const names = new WeakMap<Project, Map<SheetId, HeldNames & { epoch: number }>>();
+
+/**
  * Entities of each type, commented-out ones too, as validation holds them (DESIGN §12.4 step
  * 5: the outline after every edit, so not by reading every row); null while a long validation
  * is due. A sheet's count is kept until what validation holds of it changes.

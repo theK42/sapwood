@@ -18,7 +18,7 @@ import { numberToCol } from "../formula/parse.ts";
 import { display } from "../formula/values.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import type { Project } from "../project/project.ts";
-import { entityCounts, heldEntities } from "../project/validate.ts";
+import { entityCounts, heldNames } from "../project/validate.ts";
 import { sheetOrder } from "./view.ts";
 
 export type SearchHit =
@@ -85,7 +85,7 @@ const order = <T>(xs: { x: T; s: number; name: string }[]) =>
 /** Types, sheets and entities by name. Null while a long validation is due: the entities come from it. */
 export function searchNames(project: Project, query: string, limits: SearchLimits = SEARCH_LIMITS): SearchJson | null {
   if (!query.trim()) return { hits: [], moreEntities: 0 };
-  const entities = heldEntities(project);
+  const entities = heldNames(project);
   const counts = entityCounts(project);
   if (!entities || !counts) return null;
   const wb = project.wb;
@@ -103,16 +103,34 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
     const where = sh.pack === wb.root ? "root" : wb.packName(sh.pack);
     sheets.push({ x: { kind: "sheet", id: sh.id, name: sh.name, where, rows: sh.rows.length }, s, name: sh.name });
   }
-  // Scored first, described only if listed.
-  const found: { e: { at: { sheet: SheetId; row: RowId }; type: string; id: string; active: boolean; pack: string }; s: number; name: string }[] = [];
-  for (const e of entities) {
-    if (e.id === null) continue;
-    const s = score(e.id, query);
-    if (s === null) continue;
-    // Commented-out ones after the live ones that match as well.
-    found.push({ e: { at: e.at, type: e.type, id: e.id, active: e.active, pack: e.pack }, s: s * 2 + (e.active ? 0 : 1), name: e.id });
+  // Scored first, described only if listed; only the best few kept, as a short query matches
+  // hundreds of thousands on a large project. Each word is looked for in the ID, lowered once
+  // and kept (heldNames), before the ID is ranked.
+  const n = Math.min(limits.entities, MAX_SEARCH_LIMIT);
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  type Found = { e: { at: { sheet: SheetId; row: RowId }; type: string; id: string; active: boolean; pack: string }; s: number; name: string };
+  const better = (a: Found, b: Found) => a.s - b.s || a.name.length - b.name.length || a.name.localeCompare(b.name) || entityOrder(project, a.e.at, b.e.at);
+  const found: Found[] = []; // the best n (at least one), best first
+  const keep = Math.max(1, n);
+  let matched = 0;
+  for (const { recs, lower } of entities) {
+    for (let i = 0; i < recs.length; i++) {
+      const low = lower[i];
+      if (low === null || low === undefined || !words.every((w) => low.includes(w))) continue;
+      const e = recs[i]!;
+      const s = score(e.id!, query);
+      if (s === null) continue;
+      matched++;
+      // Commented-out ones after the live ones that match as well.
+      const f: Found = { e: { at: e.at, type: e.type, id: e.id!, active: e.active, pack: e.pack }, s: s * 2 + (e.active ? 0 : 1), name: e.id! };
+      if (found.length === keep && better(f, found[keep - 1]!) >= 0) continue;
+      let at = found.length;
+      while (at > 0 && better(f, found[at - 1]!) < 0) at--;
+      found.splice(at, 0, f);
+      if (found.length > keep) found.pop();
+    }
   }
-  const sorted = found.sort((a, b) => a.s - b.s || a.name.length - b.name.length || a.name.localeCompare(b.name) || entityOrder(project, a.e.at, b.e.at));
+  const sorted = found;
   const hit = (f: (typeof found)[number]): SearchHit => {
     const s = wb.sheet(f.e.at.sheet);
     const where = f.e.pack === wb.root ? s.name : `${wb.packName(f.e.pack)} / ${s.name}`;
@@ -120,10 +138,9 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
   };
   // An entity whose ID is exactly what was typed comes first of all.
   const exact = sorted[0]?.s === 0 ? [hit(sorted[0])] : [];
-  const n = Math.min(limits.entities, MAX_SEARCH_LIMIT);
   return {
     hits: [...exact, ...order(types).slice(0, Math.min(limits.types, MAX_SEARCH_LIMIT)), ...order(sheets).slice(0, Math.min(limits.sheets, MAX_SEARCH_LIMIT)), ...sorted.slice(exact.length, n).map(hit)],
-    moreEntities: Math.max(0, sorted.length - n),
+    moreEntities: Math.max(0, matched - n),
   };
 }
 

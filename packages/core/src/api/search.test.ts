@@ -53,6 +53,20 @@ describe("search", () => {
     expect(after.at(-1)).toBe("entity tex_star1");
   });
 
+  it("a short list is the long one's start, and counts the rest, whatever the limit", () => {
+    const p = krbsg();
+    for (const q of ["s", "star", "e", "bolt", "1", "tex s"]) {
+      const all = search(p, q, { types: 0, sheets: 0, entities: 200 });
+      const ids = all.hits.map((h) => (h.kind === "entity" ? h.id : ""));
+      for (const k of [0, 1, 2, 5]) {
+        const few = search(p, q, { types: 0, sheets: 0, entities: k });
+        const exact = ids[0] !== undefined && ids[0].toLowerCase() === q && k === 0 ? 1 : 0;
+        expect(few.hits.map((h) => (h.kind === "entity" ? h.id : ""))).toEqual(ids.slice(0, Math.max(k, exact)));
+        expect(few.moreEntities).toBe(Math.max(0, ids.length + all.moreEntities - k));
+      }
+    }
+  });
+
   it("inside cells: part of a string, a token's uses, formulas, and what each cell holds", () => {
     const p = krbsg();
     const lua = searchCells(p, ".lua");
