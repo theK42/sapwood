@@ -35,6 +35,33 @@ describe("tasks over their branch's project", () => {
     expect(repo.view(a.id)).toBe(repo.head("main"));
   });
 
+  it("a landed task reads as its branch's head, which holds its work, with no project built for it", () => {
+    const repo = setup();
+    const a = repo.createTask("main", "ada");
+    const b = repo.createTask("main", "bob");
+    repo.write(a.id, "ada", (s) => s.set("w1", { damage: 11 }));
+    repo.write(b.id, "bob", (s) => s.create("Ammo", { $id: "a3", speed: 3 }));
+    repo.land(a.id, "ada");
+    expect(repo.view(a.id)).toBe(repo.head("main"));
+    repo.land(b.id, "bob");
+    // Another landed since: still the head, with both.
+    expect(repo.view(a.id)).toBe(repo.head("main"));
+    expect(damage(repo.view(a.id))).toBe(11);
+    expect(repo.view(a.id).get("a3").speed).toBe(3);
+  });
+
+  it("a past commit's project is built once for reads after reads", () => {
+    const repo = setup();
+    const first = repo.branch("main").head;
+    const a = repo.createTask("main", "ada");
+    repo.write(a.id, "ada", (s) => s.set("w1", { damage: 11 }));
+    repo.land(a.id, "ada");
+    const past = repo.at(first);
+    expect(damage(past)).toBe(10);
+    expect(repo.at(first)).toBe(past);
+    expect(repo.at(repo.branch("main").head)).toBe(repo.head("main"));
+  });
+
   it("undo and redo in one task, between reads of another", () => {
     const repo = setup();
     const a = repo.createTask("main", "ada");

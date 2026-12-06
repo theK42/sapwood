@@ -217,6 +217,10 @@ const DOC_CACHE = 16;
 const OVERLAY_OPS = 20_000;
 /** Past this many ops landed since, a branch's project is built again rather than moved forward. */
 const MOVE_OPS = 200_000;
+/** How long a project built for a past commit is kept after its last read. */
+const AT_KEPT_MS = 5 * 60_000;
+/** How far back a landed task's commit is looked for in its branch's history. */
+const HISTORY_LOOK = 1000;
 
 /**
  * A branch's project: at its head, or at one of its tasks over the head (`task`, with the
@@ -664,9 +668,35 @@ export class Repo {
     return { root: ids[0]!, steps: ids.slice(1).map((c) => ({ commit: c, ops: this.commitOps(c) })) };
   }
 
-  /** The project at any commit, for reading. */
+  /**
+   * The project at any commit, for reading: a branch's head's own at a held head; else built, and
+   * the last one built kept for a while, as a history page reads it again and again.
+   */
   at(commit: string): Sapwood {
-    return Sapwood.fromDoc(this.stateAt(this.resolveCommit(commit)));
+    const id = this.resolveCommit(commit);
+    // At a head whose project is held already (one not held isn't loaded for this: it would stay).
+    const b = this.commitRow(id).branch;
+    if (this.heads.has(b) && this.branch(b).head === id) return this.head(b);
+    if (this.lastAt?.id !== id) {
+      this.lastAt = null; // let the last go before building the next
+      this.lastAt = { id, s: Sapwood.fromDoc(this.stateAt(id)), timer: null };
+    }
+    const last = this.lastAt;
+    if (last.timer) clearTimeout(last.timer);
+    last.timer = setTimeout(() => this.lastAt === last && (this.lastAt = null), AT_KEPT_MS);
+    last.timer.unref?.();
+    return last.s;
+  }
+  private lastAt: { id: string; s: Sapwood; timer: ReturnType<typeof setTimeout> | null } | null = null;
+
+  /** Whether a commit is in a branch's history (its first parents back from its head), looking back at most HISTORY_LOOK commits. */
+  private inHistory(branch: string, commit: string): boolean {
+    let id: string | null = this.branch(branch).head;
+    for (let n = 0; id !== null && n < HISTORY_LOOK; n++) {
+      if (id === commit) return true;
+      id = this.commitRow(id).parent;
+    }
+    return false;
   }
 
   /**
@@ -761,8 +791,10 @@ export class Repo {
   /** The project as the task has it, for reading. Brings an open task up to the head first, when that has no conflicts. */
   view(id: number): Sapwood {
     const t = this.task(id);
-    // Landed as the head still is: the head's project, rather than one built for it (seconds, and gigabytes, on a large project).
-    if (t.state === "landed") return t.landedCommit === this.branch(t.branch).head ? this.head(t.branch) : this.at(t.landedCommit!);
+    // Landed: read by a client yet to move on to its next task. The branch's head, which holds
+    // its work, while its commit is still in the head's history, rather than a project built
+    // for the commit (tens of seconds, and gigabytes, on a large project).
+    if (t.state === "landed") return this.inHistory(t.branch, t.landedCommit!) ? this.head(t.branch) : this.at(t.landedCommit!);
     if (t.state === "open" && t.base !== this.branch(t.branch).head) this.tryAutoRebase(t);
     return this.viewOf(this.task(id)).s;
   }
