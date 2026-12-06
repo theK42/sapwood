@@ -26,7 +26,7 @@
 import { contentKey, stableJson, type Content } from "../formula/content.ts";
 import type { PackId, SheetId } from "../formula/model.ts";
 import {
-  axisOf, cellKey, cloneDoc, hasId, isLive, sheetContents, siblingBefore, splitCellKey,
+  axisOf, cellKey, cloneDoc, hasId, isLive, posIn, sheetContents, siblingBefore, splitCellKey,
   type Axis, type Doc, type Format, type SheetDoc,
 } from "./doc.ts";
 import { differingKeys } from "./cowmap.ts";
@@ -131,12 +131,27 @@ export function analyze(base: Doc, ops: readonly Op[]): Analysis {
   const formats = new Map<string, Format | null>();
   const deleted = new Set<string>();
   const edited = new Set<string>();
+  // Only a row or column a delete or purge names can be gone, unless its sheet was removed and
+  // made again: so the others, millions on a large project, aren't each looked at.
+  const named = new Map<string, Set<string>>();
+  const remade = new Set<SheetId>();
+  for (const op of ops) {
+    if (op.kind === "delete" || op.kind === "purge") {
+      const k = `${op.sheet}/${op.axis}`;
+      let ids = named.get(k);
+      if (!ids) named.set(k, (ids = new Set()));
+      for (const id of op.ids) ids.add(id);
+    }
+    if (op.kind === "createSheet" || op.kind === "removeSheet") remade.add(op.sheet);
+  }
   for (const [id, b] of base.sheets) {
     const f = final.sheets.get(id);
     if (!f) continue;
-    for (const axis of ["row", "col"] as const)
-      for (const x of axisOf(b, axis).order)
-        if (!axisOf(b, axis).dead.has(x) && !isLive(axisOf(f, axis), x)) deleted.add(axisKey(id, axis, x));
+    for (const axis of ["row", "col"] as const) {
+      const ba = axisOf(b, axis), fa = axisOf(f, axis);
+      const ids = remade.has(id) ? ba.order : [...(named.get(`${id}/${axis}`) ?? [])].filter((x) => hasId(ba, x)).sort((x, y) => posIn(ba, x) - posIn(ba, y));
+      for (const x of ids) if (!ba.dead.has(x) && !isLive(fa, x)) deleted.add(axisKey(id, axis, x));
+    }
     // cloneDoc keeps the cells' objects, so one that's still the same object is unchanged:
     // only the few that were written are compared as JSON.
     const cell = (k: string) => {
