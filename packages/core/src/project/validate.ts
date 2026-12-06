@@ -863,7 +863,16 @@ export function heldNames(project: Project): readonly HeldNames[] | null {
     let had = bySheet.get(sheet);
     if (had?.epoch !== epoch) {
       const list = [...recs.values()];
-      bySheet.set(sheet, (had = { epoch, recs: list, lower: list.map((r) => r.id?.toLowerCase() ?? null) }));
+      const starts = new Int32Array(list.length);
+      const parts: string[] = [];
+      let at = 0;
+      for (let i = 0; i < list.length; i++) {
+        const low = list[i]!.id?.toLowerCase() ?? "";
+        starts[i] = at;
+        parts.push(low);
+        at += low.length + 1;
+      }
+      bySheet.set(sheet, (had = { epoch, recs: list, text: parts.join("\n"), starts }));
     }
     out.push(had);
   }
@@ -872,8 +881,14 @@ export function heldNames(project: Project): readonly HeldNames[] | null {
 }
 export interface HeldNames {
   readonly recs: readonly { at: Location; type: string; id: string | null; active: boolean; pack: PackId }[];
-  /** Each one's ID in lower case. */
-  readonly lower: readonly (string | null)[];
+  /**
+   * Their IDs in lower case, one after another, each after a newline (none for the first; an
+   * entity without an ID has an empty one): a word, which has no newline, is looked for in
+   * them all at once.
+   */
+  readonly text: string;
+  /** Where each one's ID starts in `text`. */
+  readonly starts: Int32Array;
 }
 const names = new WeakMap<Project, Map<SheetId, HeldNames & { epoch: number }>>();
 

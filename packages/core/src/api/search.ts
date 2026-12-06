@@ -148,12 +148,23 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
   const found: Found[] = []; // the best n (at least one), best first
   const keep = Math.max(1, n);
   let matched = 0;
-  for (const { recs, lower } of entities) {
-    for (let i = 0; i < recs.length; i++) {
-      const low = lower[i];
-      if (low === null || low === undefined) continue;
+  // The longest word is looked for in each sheet's IDs all at once; only the IDs holding it are looked at further.
+  const first = words.reduce((a, b) => (b.length > a.length ? b : a), "");
+  for (const { recs, text, starts } of entities) {
+    for (let p = text.indexOf(first); p >= 0; ) {
+      // The ID holding it: the last to start at or before it.
+      let lo = 0, hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid]! <= p) lo = mid;
+        else hi = mid - 1;
+      }
+      const i = lo;
+      const end = i + 1 < starts.length ? starts[i + 1]! - 1 : text.length;
+      p = text.indexOf(first, end + 1);
       const e = recs[i]!;
-      const s = scoreLowered(e.id!, low, words, query);
+      if (e.id === null) continue;
+      const s = scoreLowered(e.id, text.slice(starts[i]!, end), words, query);
       if (s === null) continue;
       matched++;
       // Commented-out ones after the live ones that match as well.
