@@ -23,6 +23,7 @@ import { demand, isRole, type Auth, type Principal, type Role, type Scopes } fro
 import { Events } from "./events.ts";
 import { oauthRoutes } from "./oauth.ts";
 import type { GitHub } from "./github.ts";
+import type { Oidc } from "./oidc.ts";
 import type { Background } from "./background.ts";
 import { DIFF_LIMIT, RepoError, type Repo, type Resolutions, type TaskInfo, type TaskState } from "./repo.ts";
 
@@ -64,6 +65,8 @@ const REPO_STATUS = { "not-found": 404, exists: 409, conflict: 409, invalid: 422
 export interface AppOptions {
   /** GitHub sign-in; without it, only tokens made with sapwood-server token work. */
   github?: GitHub;
+  /** Sign-in with an OpenID Connect provider (Okta and the like), beside GitHub or instead of it. */
+  oidc?: Oidc;
   /** Where browsers reach the server, for GitHub's redirect back (default: as the request came in). */
   publicUrl?: string;
   /** What /api/events sends from (default: made here, over `repo`). */
@@ -81,6 +84,8 @@ export type McpHost = (req: Request, token: string, ctx: { base: string; api: (u
 
 const SESSION = "sapwood_session";
 const STATE = "sapwood_oauth_state";
+/** An OpenID Connect sign-in under way: its state, nonce and PKCE verifier. */
+const OIDC_STATE = "sapwood_oidc_state";
 const RETURN = "sapwood_return";
 const SESSION_DAYS = 30;
 /** A write by session cookie must carry this header, which a page on another site can't send. */
@@ -113,7 +118,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
   });
   app.notFound((c) => c.json({ error: { code: "not-found", message: `No route ${c.req.method} ${c.req.path}` } }, 404));
 
-  app.get("/healthz", (c) => c.json({ ok: true, initialized: repo.initialized, github: !!opts.github }));
+  app.get("/healthz", (c) => c.json({ ok: true, initialized: repo.initialized, github: !!opts.github, oidc: opts.oidc?.name ?? null }));
 
   // ------------------------------------------------------------ signing in
 
@@ -125,15 +130,59 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
   const callback = (c: C) => `${base(c)}/auth/github/callback`;
   const secure = (c: C) => base(c).startsWith("https:");
 
-  /** The device flow, for the CLI and MCP: a code to enter at GitHub, then poll for a token. */
-  app.post("/auth/device", async (c) => c.json(await github().startDevice()));
+  const same = (want: string, got: string) => want.length > 0 && want.length === got.length && timingSafeEqual(Buffer.from(want), Buffer.from(got));
+  /** Where to come back to after signing in (a page here only), such as a connector's sign-in. */
+  const keepReturn = (c: C) => {
+    const back = c.req.query("return");
+    if (back && /^\/(?!\/)/.test(back)) setCookie(c, RETURN, back, { httpOnly: true, secure: secure(c), sameSite: "Lax", path: "/auth", maxAge: 600 });
+  };
+  /** Signed in on the web: a session cookie, and back where they came from. */
+  const signedIn = (c: C, u: { login: string }) => {
+    const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000).toISOString();
+    const { token } = auth.createToken(u.login, { name: "Web sign-in", expires }, u.login);
+    setCookie(c, SESSION, token, { httpOnly: true, secure: secure(c), sameSite: "Lax", path: "/", maxAge: SESSION_DAYS * 86_400 });
+    const back = getCookie(c, RETURN);
+    deleteCookie(c, RETURN, { path: "/auth" });
+    return c.redirect(back && /^\/(?!\/)/.test(back) ? back : "/");
+  };
+  /** Back to the sign-in page, which says why (not a user yet: their request has gone in). */
+  const refused = (c: C, e: unknown) => {
+    if (e instanceof RepoError && e.code === "forbidden") return c.redirect(`/?signin=${encodeURIComponent(e.message)}`);
+    throw e;
+  };
+
+  /**
+   * The device flow, for the CLI: a code to enter at the provider, then poll for a token. By
+   * the OpenID Connect provider where it offers the flow, else GitHub. The device code given
+   * out says which.
+   */
+  const deviceBy = async (): Promise<"oidc" | "github"> => {
+    if (opts.oidc && (!opts.github || (await opts.oidc.hasDevice()))) return "oidc";
+    github();
+    return "github";
+  };
+  app.post("/auth/device", async (c) => {
+    const by = await deviceBy();
+    const d = by === "oidc" ? await opts.oidc!.startDevice() : await github().startDevice();
+    return c.json({ ...d, device: `${by}:${d.device}`, provider: by === "oidc" ? opts.oidc!.name : "GitHub" });
+  });
   app.post("/auth/device/token", async (c) => {
     const b = await body(c);
-    const device = str(b.device, "device");
+    const given = str(b.device, "device");
     const name = b.name === undefined ? "sapwood login" : str(b.name, "name");
-    const r = await github().pollDevice(device);
-    if ("pending" in r) return c.json({ pending: true, interval: r.interval ?? null }, 202);
-    const u = auth.signIn(await github().user(r.token), "device");
+    // Device codes from before they said whose they were are GitHub's.
+    const [by, device] = /^(oidc|github):/.test(given) ? [given.slice(0, given.indexOf(":")), given.slice(given.indexOf(":") + 1)] : ["github", given];
+    let u: ReturnType<typeof auth.signIn>;
+    if (by === "oidc") {
+      if (!opts.oidc) throw new RepoError("state", "This server has no single sign-on set up: ask its admin for a token instead");
+      const r = await opts.oidc.pollDevice(device);
+      if ("pending" in r) return c.json({ pending: true, interval: r.interval ?? null }, 202);
+      u = auth.signInOidc({ issuer: opts.oidc.issuer, ...r.user }, "device");
+    } else {
+      const r = await github().pollDevice(device);
+      if ("pending" in r) return c.json({ pending: true, interval: r.interval ?? null }, 202);
+      u = auth.signIn(await github().user(r.token), "device");
+    }
     const { token, info } = auth.createToken(u.login, { name }, u.login);
     return c.json({ token, id: info.id, login: u.login, role: u.role }, 201);
   });
@@ -142,9 +191,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     const gh = github();
     const state = randomBytes(18).toString("base64url");
     setCookie(c, STATE, state, { httpOnly: true, secure: secure(c), sameSite: "Lax", path: "/auth", maxAge: 600 });
-    // Where to come back to afterwards (a page here only), such as a connector's sign-in.
-    const back = c.req.query("return");
-    if (back && /^\/(?!\/)/.test(back)) setCookie(c, RETURN, back, { httpOnly: true, secure: secure(c), sameSite: "Lax", path: "/auth", maxAge: 600 });
+    keepReturn(c);
     return c.redirect(gh.authorizeUrl(state, callback(c)));
   });
   app.get("/auth/github/callback", async (c) => {
@@ -152,24 +199,48 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     const want = getCookie(c, STATE) ?? "";
     const got = c.req.query("state") ?? "";
     deleteCookie(c, STATE, { path: "/auth" });
-    if (!want || want.length !== got.length || !timingSafeEqual(Buffer.from(want), Buffer.from(got)))
-      throw new RepoError("forbidden", "This sign-in didn't start here, or took too long: try again");
+    if (!same(want, got)) throw new RepoError("forbidden", "This sign-in didn't start here, or took too long: try again");
     const code = c.req.query("code");
     if (!code) throw new RepoError("forbidden", "GitHub didn't sign you in");
-    let u: ReturnType<typeof auth.signIn>;
     try {
-      u = auth.signIn(await gh.user(await gh.exchangeCode(code, callback(c))), "web");
+      return signedIn(c, auth.signIn(await gh.user(await gh.exchangeCode(code, callback(c))), "web"));
     } catch (e) {
-      // Back to the sign-in page, which says why (not a user yet: their request has gone in).
-      if (e instanceof RepoError && e.code === "forbidden") return c.redirect(`/?signin=${encodeURIComponent(e.message)}`);
-      throw e;
+      return refused(c, e);
     }
-    const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000).toISOString();
-    const { token } = auth.createToken(u.login, { name: "Web sign-in", expires }, u.login);
-    setCookie(c, SESSION, token, { httpOnly: true, secure: secure(c), sameSite: "Lax", path: "/", maxAge: SESSION_DAYS * 86_400 });
-    const back = getCookie(c, RETURN);
-    deleteCookie(c, RETURN, { path: "/auth" });
-    return c.redirect(back && /^\/(?!\/)/.test(back) ? back : "/");
+  });
+
+  /** The web flow by OpenID Connect: off to the provider (code flow, PKCE), and back to a session cookie. */
+  const oidc = (): Oidc => {
+    if (!opts.oidc) throw new RepoError("state", "This server has no single sign-on set up: ask its admin for a token instead");
+    return opts.oidc;
+  };
+  const oidcCallback = (c: C) => `${base(c)}/auth/oidc/callback`;
+  app.get("/auth/oidc", async (c) => {
+    const o = oidc();
+    const r = () => randomBytes(24).toString("base64url");
+    const flow = { state: r(), nonce: r(), verifier: r() + r() };
+    const challenge = createHash("sha256").update(flow.verifier).digest("base64url");
+    const to = await o.authorizeUrl({ state: flow.state, nonce: flow.nonce, challenge, redirectUri: oidcCallback(c) });
+    setCookie(c, OIDC_STATE, `${flow.state}.${flow.nonce}.${flow.verifier}`, { httpOnly: true, secure: secure(c), sameSite: "Lax", path: "/auth", maxAge: 600 });
+    keepReturn(c);
+    return c.redirect(to);
+  });
+  app.get("/auth/oidc/callback", async (c) => {
+    const o = oidc();
+    const [state = "", nonce = "", verifier = ""] = (getCookie(c, OIDC_STATE) ?? "").split(".");
+    deleteCookie(c, OIDC_STATE, { path: "/auth" });
+    if (!same(state, c.req.query("state") ?? "")) throw new RepoError("forbidden", "This sign-in didn't start here, or took too long: try again");
+    const code = c.req.query("code");
+    try {
+      if (!code) {
+        const why = c.req.query("error_description") ?? c.req.query("error");
+        throw new RepoError("forbidden", `${o.name} didn't sign you in${why ? `: ${why}` : ""}`);
+      }
+      const who = await o.signInByCode({ code, redirectUri: oidcCallback(c), verifier, nonce });
+      return signedIn(c, auth.signInOidc({ issuer: o.issuer, ...who }, "web"));
+    } catch (e) {
+      return refused(c, e);
+    }
   });
   /**
    * Sign the browser in with a Sapwood token, for servers without GitHub sign-in: the session
@@ -201,7 +272,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
    * By bearer token only, never the session cookie; without one, the answer says where to
    * find how to get one (OAuth, for connectors).
    */
-  oauthRoutes(app, { db: auth.db, auth, base, session: SESSION, github: !!opts.github });
+  oauthRoutes(app, { db: auth.db, auth, base, session: SESSION, github: !!opts.github, oidc: opts.oidc?.name ?? null });
 
   app.all("/mcp", async (c) => {
     if (!opts.mcp) return c.json({ error: { code: "not-found", message: "This server doesn't host MCP" } }, 404);

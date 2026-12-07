@@ -168,6 +168,17 @@ export const MIGRATIONS: readonly Migration[] = [
       indexAllCommits(db);
     },
   },
+  {
+    to: 6,
+    what: "who each user is at an OpenID Connect provider, for signing in with Okta and the like",
+    up(db) {
+      // A user's ID at each provider (its subject), bound at their first sign-in there, as
+      // users.github_id is for GitHub; gone with the user.
+      db.sql.exec(
+        "CREATE TABLE user_identities (issuer TEXT NOT NULL, subject TEXT NOT NULL, login TEXT NOT NULL REFERENCES users (login) ON DELETE CASCADE, PRIMARY KEY (issuer, subject)); CREATE UNIQUE INDEX user_identities_login ON user_identities (issuer, login);",
+      );
+    },
+  },
 ];
 
 /** The database version this Sapwood reads and writes: the last migration's. */

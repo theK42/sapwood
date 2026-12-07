@@ -10,6 +10,7 @@ import { definitionFileDoc, readLinesSync } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
+import { Oidc, type OidcConfig } from "./oidc.ts";
 import { Events } from "./events.ts";
 import { createApp, listen, type AppOptions, type McpHost } from "./http.ts";
 import { Repo, RepoError } from "./repo.ts";
@@ -34,7 +35,7 @@ export interface AdminFiles {
 
 const HELP = `Usage: sapwood-server <command> [options]
 
-  init --admin <github login> [--schema <file>] [--from <project.yaml or rows file> | --doc <sapwood.json> | --sample]
+  init --admin <login> [--schema <file>] [--from <project.yaml or rows file> | --doc <sapwood.json> | --sample]
                          Make the database, its first Admin and the project's first commit;
                          --sample starts it from the KRBSG sample, a small game's data
   user add <login> --role <viewer|editor|developer|admin>
@@ -44,7 +45,7 @@ const HELP = `Usage: sapwood-server <command> [options]
                          Serve the HTTP API and the web app (default 127.0.0.1:8417, or
                          $PORT and $SAPWOOD_HOST); the web app is packages/web/dist unless
                          --web says otherwise. On a database with no project, and with
-                         $SAPWOOD_INIT_ADMIN set (a GitHub login), it starts one first:
+                         $SAPWOOD_INIT_ADMIN set (a login), it starts one first:
                          empty, or the KRBSG sample with $SAPWOOD_INIT_PROJECT=krbsg
   backup <file> [--verify]
                          Copy the database to a new file, safely while the server runs;
@@ -63,6 +64,17 @@ GitHub sign-in needs a GitHub OAuth app, with its device flow enabled. serve rea
   $SAPWOOD_GITHUB_CLIENT_SECRET  its secret, for signing in on the web
   $SAPWOOD_PUBLIC_URL (or --url) where browsers reach the server; the app's callback
                                  URL is this plus /auth/github/callback
+
+Single sign-on, with Okta, Microsoft Entra, Google Workspace or another OpenID Connect
+provider, beside GitHub or instead of it. Register a web app there whose sign-in redirect
+URI is the public URL plus /auth/oidc/callback; for sapwood login, allow it the device
+grant. serve reads:
+  $SAPWOOD_OIDC_ISSUER           the provider's issuer URL (https://<org>.okta.com, …)
+  $SAPWOOD_OIDC_CLIENT_ID        the app's client ID
+  $SAPWOOD_OIDC_CLIENT_SECRET    its secret
+  $SAPWOOD_OIDC_NAME             what the sign-in button calls it (Okta); default single sign-on
+  $SAPWOOD_OIDC_LOGIN_CLAIM      the claim a login is made from, before any @ (default
+                                 preferred_username, then email); Admins add users by it
 
 serve also reads $SAPWOOD_BACKUP: set it (to anything; the Docker image sets it to litestream
 when it replicates) to say backups are in hand, and serve stops reminding you at start.`;
@@ -160,7 +172,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
 
     case "init": {
       const p = parse(rest, { admin: { type: "string" }, schema: { type: "string" }, from: { type: "string" }, doc: { type: "string" }, sample: { type: "boolean" } });
-      if (p.values.admin === undefined) throw new Usage("Expected --admin <github login>");
+      if (p.values.admin === undefined) throw new Usage("Expected --admin <login>");
       const sources = [p.values.doc !== undefined, p.values.schema !== undefined || p.values.from !== undefined, p.values.sample === true].filter(Boolean).length;
       if (sources > 1) throw new Usage("Pass one of --doc, --sample, or --schema and --from");
       // Only the document is stored: a rows file's project isn't built (at millions of rows it
@@ -265,6 +277,16 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
         if (io.env.SAPWOOD_GITHUB_CLIENT_SECRET) config.clientSecret = io.env.SAPWOOD_GITHUB_CLIENT_SECRET;
         options.github = new GitHub(config);
       }
+      const issuer = io.env.SAPWOOD_OIDC_ISSUER;
+      if (issuer) {
+        if (!/^https:\/\/[^/]+/.test(issuer) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(issuer)) throw new Usage(`$SAPWOOD_OIDC_ISSUER is an https URL (got ${issuer})`);
+        if (!io.env.SAPWOOD_OIDC_CLIENT_ID) throw new Usage("$SAPWOOD_OIDC_ISSUER needs $SAPWOOD_OIDC_CLIENT_ID too");
+        const config: OidcConfig = { issuer, clientId: io.env.SAPWOOD_OIDC_CLIENT_ID };
+        if (io.env.SAPWOOD_OIDC_CLIENT_SECRET) config.clientSecret = io.env.SAPWOOD_OIDC_CLIENT_SECRET;
+        if (io.env.SAPWOOD_OIDC_NAME) config.name = io.env.SAPWOOD_OIDC_NAME;
+        if (io.env.SAPWOOD_OIDC_LOGIN_CLAIM) config.loginClaim = io.env.SAPWOOD_OIDC_LOGIN_CLAIM;
+        options.oidc = new Oidc(config);
+      }
       const web = p.values.web !== undefined ? resolve(io.cwd, p.values.web as string) : builtWeb(io.files);
       if (web !== null) {
         if (!existsSync(join(web, "index.html"))) throw new Usage(`No web app in ${web} (no index.html)`);
@@ -310,12 +332,13 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       const server = listen(createApp(repo, auth, { ...options, events }), { port, hostname });
       io.out(`Serving the Sapwood API on http://${hostname}:${port}/api`);
       io.out(web !== null ? `The web app is on http://${hostname}:${port}/` : "The web app isn't built, so only the API is served: run npm run build:web in the Sapwood folder.");
+      if (options.oidc) io.out(`Single sign-on is on, as ${options.oidc.name}, with ${options.oidc.issuer}: the web, and sapwood login if it allows the device grant.`);
       io.out(
         !clientId
-          ? "GitHub sign-in is off ($SAPWOOD_GITHUB_CLIENT_ID isn't set): people need tokens from sapwood-server token."
+          ? `GitHub sign-in is off ($SAPWOOD_GITHUB_CLIENT_ID isn't set)${options.oidc ? "." : ": people need tokens from sapwood-server token."}`
           : `GitHub sign-in is on: sapwood login${options.github!.clientSecret ? ", and the web" : " (the web needs $SAPWOOD_GITHUB_CLIENT_SECRET too)"}.`,
       );
-      if (clientId && auth.signupRole) io.out(`Sign-up is open: anyone signing in with GitHub becomes a ${auth.signupRole}.`);
+      if ((clientId || options.oidc) && auth.signupRole) io.out(`Sign-up is open: anyone who signs in becomes a ${auth.signupRole}.`);
       if (io.env.SAPWOOD_BACKUP) io.out(`Backups: ${io.env.SAPWOOD_BACKUP}.`);
       else io.out(`No backups are set up: sapwood-server backup makes one, or the Docker image can replicate with Litestream (${BACKUPS_DOC}). Set $SAPWOOD_BACKUP once they're in hand.`);
       return {

@@ -59,7 +59,9 @@ function Centered({ children }: { children: React.ReactNode }) {
 function SignIn({ health, signedIn }: { health: Health; signedIn(): void }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // Sent back from a GitHub sign-in that was refused, with why (and that access was asked for).
+  const oidc = health.oidc ?? null;
+  const any = health.github || oidc !== null;
+  // Sent back from a sign-in that was refused, with why (and that access was asked for).
   const [said] = useState(() => new URLSearchParams(location.search).get("signin"));
   useEffect(() => {
     if (said !== null) history.replaceState(null, "", location.pathname);
@@ -88,20 +90,25 @@ function SignIn({ health, signedIn }: { health: Health; signedIn(): void }) {
             {said}
           </p>
         )}
+        {oidc !== null && (
+          <a className="button primary wide" href="/auth/oidc">
+            Sign in with {oidc}
+          </a>
+        )}
         {health.github && (
-          <a className="button primary wide" href="/auth/github">
+          <a className={`button wide${oidc === null ? " primary" : ""}`} href="/auth/github">
             Sign in with GitHub
           </a>
         )}
         <form onSubmit={submit}>
-          <label htmlFor="token">{health.github ? "Or sign in with a Sapwood token" : "Sign in with a Sapwood token"}</label>
+          <label htmlFor="token">{any ? "Or sign in with a Sapwood token" : "Sign in with a Sapwood token"}</label>
           <input id="token" type="password" autoComplete="off" spellCheck={false} placeholder="swd_…" value={token} onChange={(e) => setToken(e.target.value)} />
           <button className="button wide" disabled={busy || token.trim() === ""}>
             Sign in
           </button>
           {error && <p className="error">{error}</p>}
         </form>
-        {!health.github && <p className="muted small">This server has no GitHub sign-in. Ask its admin for a token.</p>}
+        {!any && <p className="muted small">This server has no GitHub sign-in or single sign-on. Ask its admin for a token.</p>}
       </div>
     </Centered>
   );

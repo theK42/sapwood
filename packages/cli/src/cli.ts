@@ -36,7 +36,7 @@ const SOURCE_SAMPLE = () => fileURLToPath(new URL("../../core/fixtures/krbsg/", 
 const HELP = `Usage: sapwood <command> [options]
 
 Working with a server
-  login --server <url> [--name <token name>]   Sign in with GitHub: enter the code it shows at github.com
+  login --server <url> [--name <token name>]   Sign in with GitHub or single sign-on: enter the code it shows there
   login --server <url> --token <token>         Or log in with a token (from sapwood-server token)
   logout  |  whoami
   branch [list]  |  branch create <name> [--from <b>]  |  branch switch <name>  |  branch discard <name>
@@ -612,15 +612,17 @@ interface DeviceJson {
   verificationUri: string;
   interval: number;
   expiresIn: number;
+  /** Who the code is entered at: GitHub, or the server's single sign-on (from servers since 2026-12). */
+  provider?: string;
 }
 
-/** Sign in with GitHub's device flow: a code to enter at GitHub, then a token from the server. */
+/** Sign in with GitHub's or single sign-on's device flow: a code to enter at GitHub, then a token from the server. */
 async function deviceLogin(server: string, name: string, io: Io): Promise<string> {
   const anon = new Client(server, "", io.fetch ?? fetch);
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const d = await anon.json<DeviceJson>("POST", "/auth/device");
   io.out(`To sign in, open ${d.verificationUri} and enter the code ${d.userCode}`);
-  io.out("Waiting for GitHub…");
+  io.out(`Waiting for ${d.provider ?? "GitHub"}…`);
   let interval = d.interval;
   const until = Date.now() + d.expiresIn * 1000;
   for (;;) {

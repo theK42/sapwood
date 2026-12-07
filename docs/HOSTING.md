@@ -212,3 +212,35 @@ docker run -p 8080:8080 -v sapwood-data:/data -e SAPWOOD_INIT_ADMIN=<your login>
 
 Without GitHub sign-in (no `SAPWOOD_GITHUB_CLIENT_ID`), people sign in with tokens made on the
 server: `docker exec <container> node packages/server/src/main.ts token <login> --name <name>`.
+
+## Single sign-on: Okta and other OpenID Connect providers
+
+People can sign in with your studio's own sign-in (Okta, Microsoft Entra, Google Workspace,
+Auth0, Keycloak, or any OpenID Connect provider) beside GitHub or instead of it.
+
+At the provider, make a web app (in Okta: **Applications**, **Create App Integration**,
+**OIDC**, **Web Application**):
+
+- **Sign-in redirect URI:** your server's address plus `/auth/oidc/callback`.
+- **Grant types:** Authorization Code; add **Device Authorization** for `sapwood login` from
+  the command line (without it, people use tokens there).
+- Assign the people (or a group) who may use Sapwood.
+- Note the **issuer** (in Okta, `https://<your org>.okta.com` or an authorization server's
+  URL, such as `https://<your org>.okta.com/oauth2/default`), the **Client ID** and the
+  **client secret**.
+
+Then give the server:
+
+| Setting | |
+|---|---|
+| `SAPWOOD_OIDC_ISSUER` | the issuer |
+| `SAPWOOD_OIDC_CLIENT_ID` | the client ID |
+| `SAPWOOD_OIDC_CLIENT_SECRET` | the secret (`fly secrets set`, not `fly.toml`) |
+| `SAPWOOD_OIDC_NAME` | what the button says: "Sign in with Okta" for `Okta` |
+| `SAPWOOD_OIDC_LOGIN_CLAIM` | optional: the claim logins come from (default `preferred_username`, then `email`) |
+
+A login is the part of that claim before any @, lower-cased: `ada.lovelace@studio.com` signs
+in as `ada.lovelace`. Add people by that login on the Admin page (or with
+`SAPWOOD_INIT_ADMIN` for the first Admin), or let them in with `SAPWOOD_SIGNUP_ROLE`: anyone
+the provider lets through then becomes a user with that role. The first sign-in binds the
+login to that person at the provider, so someone who later gets the same address isn't them.

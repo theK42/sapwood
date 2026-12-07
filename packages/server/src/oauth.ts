@@ -18,9 +18,10 @@ export interface OAuthDeps {
   auth: Auth;
   /** The server's public address. */
   base(c: Context): string;
-  /** The session cookie's name, and whether GitHub sign-in is on (where to send someone not signed in). */
+  /** The session cookie's name, whether GitHub sign-in is on, and single sign-on's name if it is (where to send someone not signed in). */
   session: string;
   github: boolean;
+  oidc: string | null;
 }
 
 const CODE_MINUTES = 5;
@@ -151,9 +152,11 @@ export function oauthRoutes(app: Hono<any>, d: OAuthDeps): void {
     const here = new URL(c.req.url);
     const self = `/oauth/authorize${here.search}`;
     if (!me) {
-      const signIn = d.github
-        ? `<div class="row"><a class="button primary" href="/auth/github?return=${encodeURIComponent(self)}">Sign in with GitHub</a></div>`
-        : `<p>Sign in to <a href="/">this Sapwood</a> first (with a token), then connect again.</p>`;
+      const buttons = [
+        ...(d.oidc !== null ? [`<a class="button primary" href="/auth/oidc?return=${encodeURIComponent(self)}">Sign in with ${esc(d.oidc)}</a>`] : []),
+        ...(d.github ? [`<a class="button${d.oidc === null ? " primary" : ""}" href="/auth/github?return=${encodeURIComponent(self)}">Sign in with GitHub</a>`] : []),
+      ];
+      const signIn = buttons.length ? `<div class="row">${buttons.join("")}</div>` : `<p>Sign in to <a href="/">this Sapwood</a> first (with a token), then connect again.</p>`;
       return html(c, page("Sign in to Sapwood", `<h1>Sign in to Sapwood</h1><p><b>${esc(r.client.name)}</b> wants to connect to this Sapwood. Sign in first.</p>${signIn}`));
     }
     // A one-time value tying the Allow button to this page (a page elsewhere can't post it).

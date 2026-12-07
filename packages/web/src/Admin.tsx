@@ -127,7 +127,7 @@ function People(p: { api: Api; me: Me; changed?: () => void }) {
       {(requests.data ?? []).length > 0 && (
         <section className="panel admin-asking">
           <h2>Asking for access</h2>
-          <p className="muted small">They signed in with GitHub but aren't users here yet. Add them with a role, or turn them down (they can ask again).</p>
+          <p className="muted small">They signed in but aren't users here yet. Add them with a role, or turn them down (they can ask again).</p>
           <ul className="log">
             {requests.data!.map((r: AccessRequest) => (
               <AskingRow key={r.login} r={r} busy={busy} add={(role) => void act(() => p.api.addUser(r.login, role))} dismiss={() => void act(() => p.api.dismissRequest(r.login))} />
@@ -145,13 +145,13 @@ function People(p: { api: Api; me: Me; changed?: () => void }) {
             if (l) void act(() => p.api.addUser(l, role)).then((ok) => ok && setLogin(""));
           }}
         >
-          <input className="vf-input" value={login} onChange={(e) => setLogin(e.target.value)} placeholder="Their GitHub login" aria-label="GitHub login" spellCheck={false} />
+          <input className="vf-input" value={login} onChange={(e) => setLogin(e.target.value)} placeholder="Their login" aria-label="Login" spellCheck={false} />
           <RolePicker value={role} set={setRole} label="Their role" />
           <button className="button" disabled={busy || !login.trim()}>
             Add
           </button>
         </form>
-        <p className="muted small">They sign in with that GitHub account; until they're added, sign-in refuses them.</p>
+        <p className="muted small">Their GitHub login, or with single sign-on, their user name there (before any @). They sign in as that; until they're added, sign-in refuses them.</p>
       </section>
       {refused && <p className="vf-bad" role="alert">{refused}</p>}
       <section className="panel">

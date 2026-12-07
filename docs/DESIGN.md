@@ -760,7 +760,7 @@ In `@thek42/sapwood-core` this is the `Sapwood` class: reads, writes, validation
 
 | Area | Commands |
 |---|---|
-| Auth | `login` (GitHub device flow), `logout`, `whoami`, `token create` |
+| Auth | `login` (device flow: GitHub or single sign-on), `logout`, `whoami`, `token create` |
 | Branches | `branch list/create/switch/merge/sync/discard` |
 | Tasks | `task new/list/switch/status/name/rebase/land/abandon/reopen`, `undo`, `redo` |
 | History | `log [<branch>] [-n <count>]`, `revert <commit>`, `restore <commit>` |
@@ -916,6 +916,13 @@ Plugins are configured by an Admin and run in-process on the server as **trusted
   - **Device flow:** the CLI talks only to the Sapwood server. `POST /auth/device` asks GitHub for a code; the CLI shows it, then polls `POST /auth/device/token`, which polls GitHub, waiting as GitHub says. Once the person approves, the answer is a new Sapwood token, named for the machine unless `--name` says otherwise.
   - **Web:** `GET /auth/github` sends the browser to GitHub with a random state, kept in an HTTP-only cookie. `GET /auth/github/callback` checks the state, exchanges the code, and sets the session cookie: HTTP-only, `SameSite=Lax`, `Secure` when the server is on HTTPS, for 30 days. A session is a token kept on the server, named "Web sign-in", so it shows in the token list and can be revoked; `POST /auth/logout` revokes it. A write made with the cookie must carry the header `X-Sapwood-Request: 1`, which a page on another site can't send.
   - **Who is who:** a user is bound to the GitHub account's numeric ID at first sign-in, and matched by it after. A renamed GitHub account is still its user; someone who later takes the old login is refused. GitHub accounts that aren't users are refused. Sign-ins and refusals go in the audit log.
+- **Single sign-on (OpenID Connect, 2026-12-06):** for studios whose people sign in with Okta, Microsoft Entra, Google Workspace, Auth0, Keycloak or another OpenID Connect provider, beside GitHub or instead of it.
+  - **Setup:** a web app at the provider, its sign-in redirect URI the public URL plus `/auth/oidc/callback`. `serve` reads `$SAPWOOD_OIDC_ISSUER`, `$SAPWOOD_OIDC_CLIENT_ID` and `$SAPWOOD_OIDC_CLIENT_SECRET`, with `$SAPWOOD_OIDC_NAME` for the button ("Sign in with Okta") and `$SAPWOOD_OIDC_LOGIN_CLAIM` for the claim a login comes from. The rest is read from the issuer's discovery document (`server/src/oidc.ts`).
+  - **Web:** `GET /auth/oidc` sends the browser to the provider by the code flow with PKCE (S256) and a nonce, scopes `openid profile email`; the state, nonce and verifier wait in an HTTP-only cookie. `GET /auth/oidc/callback` checks the state, trades the code (with the secret, by HTTP Basic where the provider takes it), and checks the ID token: its issuer, that it's for this client, not expired, and its nonce. It comes straight from the provider's token endpoint over TLS, so its signature isn't checked (OIDC Core 3.1.3.7). A refusal at the provider ("not assigned to this app") goes back to the sign-in page, saying so.
+  - **CLI:** `POST /auth/device` uses the provider's device flow where its discovery document offers one, else GitHub's; the device code it gives out says whose (`oidc:`, `github:`), and its `provider` names it for `sapwood login`.
+  - **Logins:** made from `preferred_username`, else `email` (or the claim set): the part before any @, lower-cased, anything but letters, digits, dots, hyphens and underscores made a hyphen (`Ada.Lovelace@studio.com` is `ada.lovelace`). Logins may have dots and underscores now. Admins add users by that login.
+  - **Who is who:** as with GitHub, a user is bound at first sign-in to the provider's subject for them (`user_identities`, database version 6), and matched by it after, so a changed address is still them and a new holder of an old address isn't. Removing a user forgets their identities. Unknown people ask for access, or join with open sign-up's role.
+  - **Not yet:** groups or roles from the provider (Admins set roles here), SAML, SCIM, and more than one provider at once.
 
 ### 11.2 Roles
 

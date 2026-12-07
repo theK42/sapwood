@@ -150,6 +150,8 @@ export interface Health {
   ok: boolean;
   initialized: boolean;
   github: boolean;
+  /** Single sign-on's name (Okta…), if the server has it. */
+  oidc?: string | null;
 }
 
 /** What the server refused, with its error code (`stale`, `bad-op`, `invalid`…) and any detail. */

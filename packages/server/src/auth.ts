@@ -1,6 +1,7 @@
 // Users, roles, personal access tokens and sign-in (DESIGN §11). The first Admin is named
-// when the server is set up and Admins add users by GitHub login. People sign in with
-// GitHub (github.ts), which gives them a token here; `sapwood-server token` makes one too.
+// when the server is set up and Admins add users by login. People sign in with GitHub
+// (github.ts) or an OpenID Connect provider (oidc.ts), which gives them a token here;
+// `sapwood-server token` makes one too.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { now, type Db } from "./db.ts";
@@ -72,9 +73,12 @@ export type Action = "read" | "write" | "land";
 const rank = (r: Role): number => ROLES.indexOf(r);
 export const isRole = (r: unknown): r is Role => typeof r === "string" && (ROLES as readonly string[]).includes(r);
 
-/** GitHub logins are case-insensitive. */
+/**
+ * Logins are case-insensitive: a GitHub login, or one made from what an OpenID Connect
+ * provider calls someone (oidcLogin), so dots and underscores too.
+ */
 const loginKey = (login: string): string => {
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login)) throw new RepoError("bad-request", `Not a GitHub login: ${JSON.stringify(login)}`);
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,63})$/.test(login)) throw new RepoError("bad-request", `Not a login: ${JSON.stringify(login)} (letters, digits, dots, hyphens and underscores)`);
   return login.toLowerCase();
 };
 
@@ -213,22 +217,46 @@ export class Auth {
    * who takes its old login isn't let in. Unknown accounts are refused.
    */
   signIn(gh: { login: string; id: number }, how: string): User {
-    const byId = this.db.one<{ login: string }>("SELECT login FROM users WHERE github_id = ?", gh.id);
-    let login: string;
-    if (byId) login = byId.login;
-    else {
-      const key = loginKey(gh.login);
-      let u = this.db.one<{ login: string; github_id: number | null }>("SELECT login, github_id FROM users WHERE login = ?", key);
-      if (!u && this.signupRole) {
+    return this.admit(loginKey(gh.login), { github: gh }, how, {
+      find: () => this.db.one<{ login: string }>("SELECT login FROM users WHERE github_id = ?", gh.id)?.login,
+      bound: (login) => this.db.one<{ github_id: number | null }>("SELECT github_id FROM users WHERE login = ?", login)?.github_id != null,
+      bind: (login) => this.db.run("UPDATE users SET github_id = ? WHERE login = ?", gh.id, login),
+      other: "GitHub account",
+    });
+  }
+
+  /**
+   * Who someone an OpenID Connect provider signed in is, as signIn for GitHub: the first
+   * sign-in binds the user to the provider's subject for them, which later ones match by.
+   */
+  signInOidc(o: { issuer: string; subject: string; login: string }, how: string): User {
+    return this.admit(loginKey(o.login), { oidc: o }, how, {
+      find: () => this.db.one<{ login: string }>("SELECT login FROM user_identities WHERE issuer = ? AND subject = ?", o.issuer, o.subject)?.login,
+      bound: (login) => this.db.one("SELECT 1 FROM user_identities WHERE issuer = ? AND login = ?", o.issuer, login) !== undefined,
+      bind: (login) => this.db.run("INSERT INTO user_identities (issuer, subject, login) VALUES (?, ?, ?)", o.issuer, o.subject, login),
+      other: "account",
+    });
+  }
+
+  private admit(
+    key: string,
+    detail: Record<string, unknown>,
+    how: string,
+    id: { find(): string | undefined; bound(login: string): boolean; bind(login: string): void; other: string },
+  ): User {
+    let login = id.find();
+    if (login === undefined) {
+      let known = this.db.one("SELECT 1 FROM users WHERE login = ?", key) !== undefined;
+      if (!known && this.signupRole) {
         // Open sign-up: in, with the server's sign-up role.
         this.db.tx(() => {
           this.db.run("INSERT INTO users (login, role, created_at) VALUES (?, ?, ?)", key, this.signupRole, now());
           this.db.run("DELETE FROM access_requests WHERE login = ?", key);
-          this.db.audit(key, "user.signup", { login: key, role: this.signupRole, github: gh });
+          this.db.audit(key, "user.signup", { login: key, role: this.signupRole, ...detail });
         });
-        u = { login: key, github_id: null };
+        known = true;
       }
-      if (!u) {
+      if (!known) {
         // Not a user: their request is kept for an Admin to grant.
         this.db.tx(() => {
           const t = now();
@@ -236,18 +264,18 @@ export class Auth {
             "INSERT INTO access_requests (login, first_at, last_at, tries) VALUES (?, ?, ?, 1) ON CONFLICT(login) DO UPDATE SET last_at = excluded.last_at, tries = tries + 1",
             key, t, t,
           );
-          this.db.audit(key, "signin.refused", { github: gh, how });
+          this.db.audit(key, "signin.refused", { ...detail, how });
         });
         throw new RepoError("forbidden", `${key} isn't a user of this server yet. Your request for access has gone to its Admins: sign in again once they've added you.`);
       }
-      if (u.github_id !== null) {
-        this.db.audit(gh.login.toLowerCase(), "signin.refused", { github: gh, how });
-        throw new RepoError("forbidden", `${key} here belongs to another GitHub account`);
+      if (id.bound(key)) {
+        this.db.audit(key, "signin.refused", { ...detail, how });
+        throw new RepoError("forbidden", `${key} here belongs to another ${id.other}`);
       }
-      this.db.run("UPDATE users SET github_id = ? WHERE login = ?", gh.id, key);
+      id.bind(key);
       login = key;
     }
-    this.db.audit(login, "signin", { github: gh, how });
+    this.db.audit(login, "signin", { ...detail, how });
     return this.user(login);
   }
 
