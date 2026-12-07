@@ -68,6 +68,54 @@ describe("the repo", () => {
     expect(docs.has(base)).toBe(false);
   });
 
+  it("keeps no more than docsKept, bases or not, and takes a base let go back when it's needed", () => {
+    const db = new Db(":memory:");
+    const repo = new Repo(db, { docsKept: 20 });
+    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.head("main");
+    const behind: { id: number; base: string }[] = [];
+    for (let i = 0; i < 25; i++) {
+      const b = repo.createTask("main", "ben", `Behind ${i}`);
+      repo.write(b.id, "ben", (s) => s.set("a1", { speed: 900 + i }));
+      behind.push({ id: b.id, base: repo.task(b.id).base });
+      const t = repo.createTask("main", "ada", `Edit ${i}`);
+      repo.write(t.id, "ada", (s) => s.set("w1", { damage: 40 + i }));
+      repo.land(t.id, "ada");
+    }
+    const docs = (repo as unknown as { docs: Map<string, unknown> }).docs;
+    expect(docs.size).toBeLessThanOrEqual(20);
+    expect(docs.has(behind[0]!.base)).toBe(false); // the least recently used base
+    expect(docs.has(behind[24]!.base)).toBe(true);
+    db.run("DELETE FROM snapshot_pieces WHERE commit_id <> (SELECT id FROM commits WHERE parent IS NULL)");
+    repo.rebaseTask(behind[0]!.id, "ben");
+    const v = repo.view(behind[0]!.id);
+    expect(v.get("a1").speed).toBe(900);
+    expect(v.get("w1").damage).toBe(64);
+  });
+
+  it("keeps no more than wholeKept documents read from a snapshot", () => {
+    const db = new Db(":memory:");
+    const repo = new Repo(db, { snapshotEvery: 2, wholeKept: 1 });
+    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const t = repo.createTask("main", "ada", `Edit ${i}`);
+      repo.write(t.id, "ada", (s) => s.set("w1", { damage: 40 + i }));
+      ids.push(repo.land(t.id, "ada").commit.id);
+    }
+    const r = repo as unknown as { docs: Map<string, unknown>; whole: Set<string> };
+    r.docs.clear();
+    r.whole.clear();
+    db.run("DELETE FROM commit_inverses");
+    repo.stateAt(ids[0]!);
+    repo.stateAt(ids[1]!);
+    expect([...r.whole]).toEqual([ids[1]]);
+    expect(r.docs.has(ids[0]!)).toBe(false);
+    // One worked out from a kept one isn't read from a snapshot: it doesn't count.
+    expect(repo.stateAt(ids[2]!)).toBeDefined();
+    expect([...r.whole]).toEqual([ids[1]]);
+  });
+
   it("starts on main, and a landed task moves the head", () => {
     const { repo } = setup();
     expect(repo.branches().map((b) => b.name)).toEqual(["main"]);

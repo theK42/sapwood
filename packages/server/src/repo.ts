@@ -192,6 +192,10 @@ export interface RepoOptions {
   snapshotEvery?: number;
   /** A task with more ops than this gets a project of its own (default OVERLAY_OPS; for tests). */
   overlayOps?: number;
+  /** At most this many documents kept, bases included (default DOC_KEPT_MAX; for tests). */
+  docsKept?: number;
+  /** At most this many of them read from a snapshot (default WHOLE_KEPT_MAX; for tests). */
+  wholeKept?: number;
   /** Long validations in the background (default: a new one of its own). */
   background?: Background;
 }
@@ -211,11 +215,23 @@ export type RepoEvent =
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/;
 /**
  * Documents kept by commit, the last used first to go; past these, only those still a base (an
- * open task's, or a branch's), which rebasing and showing a branch on its parent's read again
- * and again: read from a snapshot, a large project's takes seconds (15 s at 2M rows). Copies
+ * open task's, or a branch's) or a branch's head, up to DOC_KEPT_MAX. Bases are what rebasing
+ * and showing a branch on its parent's read again and again: read from a snapshot, a large
+ * project's takes seconds (15 s at 2M rows). Copies
  * share the sheets neither has changed, so one kept costs about the sheets changed since.
  */
 const DOC_CACHE = 16;
+/**
+ * At most this many kept in all, bases included: past it, the least recently used go even if
+ * still a base, to be taken back from a later one when next needed (backFrom: about 0.1 s at
+ * 2M rows). One taken back costs about the sheets changed since (15-26 MB at 2M rows, one commit apart).
+ */
+const DOC_KEPT_MAX = 48;
+/**
+ * At most this many kept that were read from a snapshot, bases included: one shares nothing
+ * with the rest (1.65 GB at 2M rows), so past it, the least recently used goes.
+ */
+const WHOLE_KEPT_MAX = 2;
 /**
  * A task with more ops than this gets a project of its own; others are shown on their branch's
  * (an overlay: their ops applied over the head, and undone to leave), as switching costs about
@@ -328,12 +344,16 @@ export const DIFF_LIMIT = 200;
 export class Repo {
   private readonly snapshotEvery: number;
   private readonly overlayLimit: number;
+  private readonly docsKept: number;
+  private readonly wholeKept: number;
   /** How long the last project built took (ms): the cost of one built otherwise, as for a land. */
   private lastCost = 0;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heads = new Map<string, HeadEntry>();
   private readonly views = new Map<number, { base: string; s: Sapwood; read: number; cost: number }>();
   private readonly docs = new Map<string, Doc>();
+  /** The kept documents read from a snapshot, sharing nothing with the rest (WHOLE_KEPT_MAX). */
+  private readonly whole = new Set<string>();
   /** Ops between commits, worked out once (route): the most recent ROUTES_KEPT. */
   private readonly routes = new Map<string, { ops: Op[][]; size: number } | null>();
   /** Open tasks found not to rebase on their own, and at what (the head and the task's rev): not tried again until either changes. */
@@ -347,6 +367,8 @@ export class Repo {
     this.db = db;
     this.snapshotEvery = opts.snapshotEvery ?? 50;
     this.overlayLimit = opts.overlayOps ?? OVERLAY_OPS;
+    this.docsKept = opts.docsKept ?? DOC_KEPT_MAX;
+    this.wholeKept = opts.wholeKept ?? WHOLE_KEPT_MAX;
     this.background = opts.background ?? new Background();
   }
 
@@ -640,7 +662,7 @@ export class Repo {
       doc = readSnapshot(this.db, snapAt)!;
     }
     for (const c of chain.reverse()) applyOps(doc, this.commitOps(c));
-    this.remember(id, cloneDoc(doc));
+    this.remember(id, cloneDoc(doc), snapAt !== null);
     return doc;
   }
 
@@ -1480,14 +1502,31 @@ export class Repo {
     return true;
   }
 
-  private remember(commit: string, doc: Doc): void {
+  /**
+   * Keep a commit's document, the last used first to go: past DOC_CACHE, only bases (and branch
+   * heads, which the next commit's inverse is worked out from); past WHOLE_KEPT_MAX read from a
+   * snapshot, or DOC_KEPT_MAX in all, the least recently used, bases or not.
+   */
+  private remember(commit: string, doc: Doc, whole = false): void {
     this.docs.delete(commit);
     this.docs.set(commit, doc);
+    if (whole) this.whole.add(commit);
+    else this.whole.delete(commit);
+    const drop = (k: string) => (this.docs.delete(k), this.whole.delete(k));
+    for (const k of [...this.whole]) {
+      if (this.whole.size <= this.wholeKept) break;
+      if (k !== commit) drop(k);
+    }
     if (this.docs.size <= DOC_CACHE) return;
-    const bases = this.basesInUse();
+    const keep = this.basesInUse();
+    for (const r of this.db.all<{ head: string }>("SELECT head FROM branches WHERE archived = 0")) keep.add(r.head);
     for (const k of [...this.docs.keys()]) {
       if (this.docs.size <= DOC_CACHE) break;
-      if (k !== commit && !bases.has(k)) this.docs.delete(k);
+      if (k !== commit && !keep.has(k)) drop(k);
+    }
+    for (const k of [...this.docs.keys()]) {
+      if (this.docs.size <= this.docsKept) break;
+      if (k !== commit) drop(k);
     }
   }
 
