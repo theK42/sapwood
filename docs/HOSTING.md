@@ -188,6 +188,20 @@ seconds, so a demo costs little; Fly's free allowance ($5 of usage a month) cove
 The project lives on one volume. Fly takes daily snapshots of volumes
 (`fly volumes snapshots list`), which is enough for a demo; for more, see [Backups](#backups).
 
+### A large project
+
+A project of hundreds of thousands of rows or more needs a bigger machine, and two Node
+settings, passed in `NODE_OPTIONS` (`-e NODE_OPTIONS=...` with Docker, `[env]` in
+`fly.toml`):
+
+- `--max-old-space-size=<MB>`: how much memory the server may use; Node's own limit is lower
+  than a large project needs. At 2 million rows the server holds 6 to 10 GB under a team's
+  load, so give it about 16000 on a 24 GB machine.
+- `--max-semi-space-size=256`: room for new objects before Node collects them. At 2 million
+  rows, under twice a 49-person team's pace, it cut the time spent collecting from 46 s to
+  15 s in 10 minutes, and the server's slowest requests by up to half, for about 0.75 GB more
+  memory at most. Leave it out on a small machine like the one above.
+
 ## Running it elsewhere
 
 Anywhere with Docker:

@@ -1,7 +1,7 @@
 // A load test: a team at work on one large project, through a real server, over HTTP.
 //
 //   node packages/server/bench/load.ts setup <dir> [rows] [formula share]
-//   node packages/server/bench/load.ts run <dir> [--minutes 10] [--speed 1] [--branches 3] [--hot 0] [--profile seconds] [--heap 24000] [--port 8431]
+//   node packages/server/bench/load.ts run <dir> [--minutes 10] [--speed 1] [--branches 3] [--hot 0] [--profile seconds] [--heap 24000] [--port 8431] [--node "<node flags>"]
 //
 // setup makes the project (core's generated large project), its users and their tokens in <dir>.
 // run starts a server on it (memory and event-loop delay logged by memlog.ts), waits for its
@@ -97,16 +97,17 @@ interface Stat {
 async function run(): Promise<void> {
   const minutes = flag("minutes", 10), speed = flag("speed", 1), branches = flag("branches", 3), heap = flag("heap", 24000), port = flag("port", 8431), hot = flag("hot", 0), profile = flag("profile", 0);
   const base = `http://127.0.0.1:${port}`;
+  const nodeFlags = process.argv.includes("--node") ? (process.argv[process.argv.indexOf("--node") + 1] ?? "").split(" ").filter(Boolean) : [];
   const tokens = JSON.parse(readFileSync(join(dir, "tokens.json"), "utf8")) as Record<string, { kind: string; token: string }>;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const memlog = join(dir, `mem-${stamp}.jsonl`);
   const out = join(dir, `run-${stamp}.txt`);
   const say = (s: string) => (console.log(s), appendFileSync(out, s + "\n"));
-  say(`speed ${speed}, ${minutes} min, ${branches} engineer branches, heap ${heap} MB${hot ? `, a quarter of web edits on the first ${hot} rows of a sheet` : ""}`);
+  say(`speed ${speed}, ${minutes} min, ${branches} engineer branches, heap ${heap} MB${nodeFlags.length ? `, node ${nodeFlags.join(" ")}` : ""}${hot ? `, a quarter of web edits on the first ${hot} rows of a sheet` : ""}`);
 
   const server: ChildProcess = spawn(
     process.execPath,
-    [`--max-old-space-size=${heap}`, "--import", pathToFileURL(join(import.meta.dirname, "memlog.ts")).href, join(import.meta.dirname, "../src/main.ts"), "serve", "--port", String(port), "--db", join(dir, "load.sqlite")],
+    [`--max-old-space-size=${heap}`, ...nodeFlags, "--import", pathToFileURL(join(import.meta.dirname, "memlog.ts")).href, join(import.meta.dirname, "../src/main.ts"), "serve", "--port", String(port), "--db", join(dir, "load.sqlite")],
     { env: { ...process.env, SAPWOOD_MEMLOG: memlog, ...(profile ? { SAPWOOD_PROFILE: `${join(dir, `cpu-${stamp}.cpuprofile`)}:${profile}` } : {}) }, stdio: ["ignore", "pipe", "pipe"] },
   );
   const serverLog = join(dir, `server-${stamp}.txt`);
@@ -369,13 +370,15 @@ async function run(): Promise<void> {
     say("why requests were refused (the first few of each):");
     for (const [k, v] of why) for (const m of v) say(`  ${k}: ${m}`);
   }
-  const mem = existsSync(memlog) ? readFileSync(memlog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { t: number; heap: number; rss: number; lagMax: number }).filter((m) => m.t >= start) : [];
+  const mem = existsSync(memlog) ? readFileSync(memlog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { t: number; heap: number; rss: number; lagMax: number; minor?: number; major?: number; gcMax?: number }).filter((m) => m.t >= start) : [];
   if (mem.length) {
     const gb = (n: number) => `${(n / 2 ** 30).toFixed(1)} GB`;
     const lags = mem.map((m) => m.lagMax);
     say("");
     say(`server heap: ${gb(mem[0]!.heap)} at the start, ${gb(Math.max(...mem.map((m) => m.heap)))} at most, ${gb(mem.at(-1)!.heap)} at the end; rss at most ${gb(Math.max(...mem.map((m) => m.rss)))}`);
     say(`event loop held up: at most ${s(Math.max(...lags))}; seconds held over 1 s: ${lags.filter((x) => x > 1000).length}, over 5 s: ${lags.filter((x) => x > 5000).length} (of ${mem.length})`);
+    const sum = (k: "minor" | "major") => mem.reduce((a, m) => a + (m[k] ?? 0), 0);
+    say(`garbage collection: minor ${s(sum("minor"))}, major ${s(sum("major"))}, longest pause ${s(Math.max(0, ...mem.map((m) => m.gcMax ?? 0)))}`);
   }
   if (serverExit) say(serverExit);
   if (profile) {
