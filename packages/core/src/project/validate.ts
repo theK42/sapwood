@@ -808,19 +808,6 @@ export function idCandidates(project: Project, id: string): { defining: Location
   return { defining, referring, singletonSheets };
 }
 
-/**
- * Every entity, commented-out ones too, as validation holds them: where it is, its type, ID
- * and pack (DESIGN §12.4 step 5: search by ID without reading every row). Null while a full
- * validation is due.
- */
-export function heldEntities(project: Project): Iterable<{ at: Location; type: string; id: string | null; active: boolean; pack: PackId }> | null {
-  if (longValidationDue(project)) return null;
-  const h = current(project);
-  return (function* () {
-    for (const recs of h.recs.values()) yield* recs.values();
-  })();
-}
-
 /** An entity's row on its sheet, as validation holds it. */
 export interface HeldRow {
   row: RowId;
@@ -863,6 +850,30 @@ export function heldTypeRows(project: Project, sheet: SheetId, type: string): re
   return had.types.get(type) ?? NONE;
 }
 const typeRows = new WeakMap<Held, Map<SheetId, { epoch: number; order: readonly string[]; types: Map<string, HeldRow[]> }>>();
+
+/**
+ * A sheet's entities as validation holds them, rows down from the top, read as they're taken: a
+ * reader wanting the first few stops there, rather than every row read (or sorted). Null while
+ * a long validation is due.
+ */
+export function heldDown(project: Project, sheet: SheetId): Iterable<{ at: Location; type: string; id: string | null; active: boolean; pack: PackId }> | null {
+  if (longValidationDue(project)) return null;
+  const recs = current(project).recs.get(sheet);
+  if (!recs) return [];
+  const order = project.wb.sheet(sheet).rows.liveIds();
+  return (function* () {
+    for (const row of order) {
+      const r = recs.get(row);
+      if (r) yield r;
+    }
+  })();
+}
+
+/** The entities with an ID, case ignored, in document order, as validation holds them; null while a long validation is due. */
+export function heldAnyCase(project: Project, id: string): readonly { at: Location; type: string; id: string | null; active: boolean; pack: PackId }[] | null {
+  if (longValidationDue(project)) return null;
+  return idList(current(project), id.toLowerCase());
+}
 
 /** A sheet's log of changed entities, made if it has none, so a reader can follow it from now. */
 function logOf(h: Held, sheet: SheetId): RecLog {
@@ -942,11 +953,20 @@ const names = new WeakMap<Project, Map<SheetId, { log: RecLog; len: number; base
  * is due. A sheet's counts are kept, and followed as its rows change.
  */
 export function entityCounts(project: Project): Record<string, number> | null {
+  const bySheet = sheetEntityCounts(project);
+  if (!bySheet) return null;
+  const out: Record<string, number> = {};
+  for (const types of bySheet.values()) for (const t in types) out[t] = (out[t] ?? 0) + types[t]!;
+  return out;
+}
+
+/** How many entities of each type each sheet has, as validation holds them, followed as rows change (entityCounts). Null while a long validation is due. */
+export function sheetEntityCounts(project: Project): ReadonlyMap<SheetId, Readonly<Record<string, number>>> | null {
   if (longValidationDue(project)) return null;
   const h = current(project);
   let bySheet = typeCounts.get(h);
   if (!bySheet) typeCounts.set(h, (bySheet = new Map()));
-  const out: Record<string, number> = {};
+  const out = new Map<SheetId, Record<string, number>>();
   for (const [sheet, recs] of h.recs) {
     const log = logOf(h, sheet);
     let had = bySheet.get(sheet);
@@ -963,7 +983,7 @@ export function entityCounts(project: Project): Record<string, number> | null {
       for (const r of recs.values()) types[r.type] = (types[r.type] ?? 0) + 1;
       bySheet.set(sheet, (had = { log, len: log.changes.length, types }));
     }
-    for (const t in had.types) out[t] = (out[t] ?? 0) + had.types[t]!;
+    out.set(sheet, had.types);
   }
   for (const sheet of bySheet.keys()) if (!h.recs.has(sheet)) bySheet.delete(sheet);
   return out;

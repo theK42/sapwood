@@ -31,7 +31,7 @@ import { canSplit, canSpread, fieldColumns, sheetLayout, type FieldColumns, type
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
-import { checkRuleSteps as checkRuleOn, drain, heldNames, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
+import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -2239,27 +2239,11 @@ function isFormula(v: JsonValue | undefined): v is { $formula: JsonValue } {
 
 /**
  * An entity's ID that's `id` but for case, for a "did you mean": from the IDs validation holds
- * (heldNames), not every row read, which at 2M rows took seconds; read afresh only while a
- * full validation is due.
+ * by lower case (heldAnyCase), not every row read, which at 2M rows took seconds; read afresh
+ * only while a full validation is due.
  */
 function nearId(project: Project, id: string): string | undefined {
-  const held = heldNames(project);
-  if (!held) return project.project().entities.find((e) => e.id?.toLowerCase() === id.toLowerCase())?.id ?? undefined;
-  const want = id.toLowerCase();
-  for (const h of held)
-    for (let at = h.text.indexOf(want); at >= 0; at = h.text.indexOf(want, at + 1)) {
-      const end = at + want.length;
-      if ((at > 0 && h.text[at - 1] !== "\n") || (end < h.text.length && h.text[end] !== "\n")) continue;
-      // Which one starts there: the last start at or before it.
-      let lo = 0;
-      let hi = h.starts.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (h.starts[mid]! <= at) lo = mid;
-        else hi = mid - 1;
-      }
-      const r = h.recs[lo];
-      if (r?.id && !h.skip?.has(r.at.row)) return r.id;
-    }
-  return undefined;
+  const held = heldAnyCase(project, id);
+  if (held) return held[0]?.id ?? undefined;
+  return project.project().entities.find((e) => e.id?.toLowerCase() === id.toLowerCase())?.id ?? undefined;
 }

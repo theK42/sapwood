@@ -9,7 +9,7 @@ import { display } from "../formula/values.ts";
 import type { ColId, PackId, RowId, SheetId } from "../formula/model.ts";
 import { valueJson, type JsonOut } from "../export/json.ts";
 import type { Entity, Issue, Location, Project } from "../project/project.ts";
-import { heldEntities, idCandidates } from "../project/validate.ts";
+import { heldAnyCase, heldDown, heldNames, idCandidates, sheetEntityCounts } from "../project/validate.ts";
 import { refAccepts } from "../schema/resolve.ts";
 import { currentValidation, issuesByRow, sheetOrder } from "./view.ts";
 
@@ -149,6 +149,8 @@ export interface IdSuggestionsJson {
 
 export const ID_SUGGESTIONS = 8;
 export const MAX_ID_SUGGESTIONS = 500;
+/** Rows read down from the tops of sheets, over all of them, for IDs a text starts, before their IDs are looked through whole (idSuggestions). */
+const ID_WALK = 4096;
 
 /**
  * The IDs a ref may point at that hold `prefix` (any case; blank for all): active entities of
@@ -156,8 +158,12 @@ export const MAX_ID_SUGGESTIONS = 500;
  * while a long validation is due (the IDs come from it).
  */
 export function idSuggestions(project: Project, t: IdTarget, prefix: string, limit = ID_SUGGESTIONS): IdSuggestionsJson | null {
-  const entities = heldEntities(project);
-  if (!entities) return null;
+  // What validation holds (DESIGN §12.4 step 5): each sheet's IDs, lowered once and kept
+  // (heldNames), and how many of each type each sheet has, so a keystroke reads no rows and
+  // lowers no IDs. At 2M rows, reading every entity took 140-630 ms a keystroke.
+  const names = heldNames(project);
+  const counts = sheetEntityCounts(project);
+  if (!names || !counts) return null;
   const n = Math.max(0, Math.min(MAX_ID_SUGGESTIONS, Math.floor(limit) || 0));
   const wb = project.wb;
   const p = prefix.toLowerCase();
@@ -168,37 +174,111 @@ export function idSuggestions(project: Project, t: IdTarget, prefix: string, lim
     return ok;
   };
   const accepts = new Map<string, boolean>();
+  const accepted = (type: string) => {
+    let ok = accepts.get(type);
+    if (ok === undefined) accepts.set(type, (ok = refAccepts(project.schema, t.targets, type)));
+    return ok;
+  };
+  type Held = { at: Location; type: string; id: string | null; active: boolean; pack: PackId };
+  const offered = (e: Held): e is Held & { id: string } => e.active && e.id !== null && accepted(e.type) && reachable(e.pack);
+  // Typed in full (looked up by the ID, as the reading below may stop before it's met): it isn't offered again.
+  const exact = (heldAnyCase(project, prefix) ?? []).some((e) => e.id === prefix && offered(e));
   const order = sheetOrder(project.doc);
-  type Found = { e: { at: Location; type: string; id: string; pack: PackId }; s: number; o: number; r: number };
-  const by = (a: Found, b: Found) => a.s - b.s || a.o - b.o || a.r - b.r;
-  let found: Found[] = [];
-  let exact = false;
-  const cut = Math.max(4 * n, 256);
-  for (const e of entities) {
-    if (!e.active || e.id === null) continue;
-    let ok = accepts.get(e.type);
-    if (ok === undefined) accepts.set(e.type, (ok = refAccepts(project.schema, t.targets, e.type)));
-    if (!ok || !reachable(e.pack)) continue;
-    if (e.id === prefix) {
-      exact = true;
-      continue; // the ID typed in full isn't offered again
-    }
-    const id = e.id.toLowerCase();
-    const at = id.indexOf(p);
-    if (at < 0) continue;
-    // A word break: after _ or . or the like, or where camelCase starts a word (HeavyBolt).
-    const word = at > 0 && (/[^A-Za-z0-9]/.test(e.id[at - 1]!) || (/[A-Z]/.test(e.id[at]!) && /[a-z0-9]/.test(e.id[at - 1]!)));
-    found.push({ e: { at: e.at, type: e.type, id: e.id, pack: e.pack }, s: at === 0 ? 0 : word ? 1 : 2, o: order.get(e.at.sheet) ?? 0, r: wb.sheet(e.at.sheet).rows.posOf(e.at.row) ?? 0 });
-    if (found.length > cut) found = found.sort(by).slice(0, cut / 2);
-  }
+  const o = (sheet: SheetId) => order.get(sheet) ?? 0;
+  // The sheets that may hold one, in document order.
+  const sheets = [...counts]
+    .filter(([sheet, types]) => reachable(wb.sheet(sheet).pack) && Object.keys(types).some(accepted))
+    .map(([sheet]) => sheet)
+    .sort((a, b) => o(a) - o(b));
   const seen = new Set<string>();
   const items: IdCandidateJson[] = [];
+  const add = (e: Held & { id: string }) => {
+    if (seen.has(e.id)) return;
+    seen.add(e.id);
+    const sheet = wb.sheet(e.at.sheet);
+    items.push({ id: e.id, type: e.type, where: e.pack === wb.root ? sheet.name : `${wb.packName(e.pack)} / ${sheet.name}` });
+  };
+
+  // Blank: every one, in document order; rows read down from the top until there are enough.
+  if (p === "") {
+    for (const sheet of sheets)
+      for (const e of heldDown(project, sheet) ?? []) {
+        if (items.length >= n) return { items, exact };
+        if (offered(e)) add(e);
+      }
+    return { items, exact };
+  }
+
+  // Else each sheet's IDs are looked through all at once for the text, and only those holding
+  // it looked at further: those it starts first, then those with it after a word break, then
+  // any; each in document order. Once enough it starts are found, later sheets can't do better.
+  type Found = { e: Held & { id: string }; s: number; o: number; r: number };
+  const by = (a: Found, b: Found) => a.s - b.s || a.o - b.o || a.r - b.r;
+  let found: Found[] = [];
+  let worst: Found | null = null; // once some are let go: none worse than this is kept
+  const cut = Math.max(4 * n, 256);
+  const enough = 2 * n; // starting with it, with room for an ID defined twice
+  const wanted = new Set(sheets);
+  const entries = names.filter((x) => x.recs.length > 0 && wanted.has(x.recs[0]!.at.sheet)).sort((a, b) => o(a.recs[0]!.at.sheet) - o(b.recs[0]!.at.sheet));
+  let walked: SheetId | null = null;
+  let walk = ID_WALK; // rows to read down, over all the sheets
+  for (const { recs, text, starts, skip } of entries) {
+    const sheet = recs[0]!.at.sheet;
+    const so = o(sheet);
+    found.sort(by);
+    if (found.length >= enough && found[enough - 1]!.s === 0 && found[enough - 1]!.o < so) break;
+    if (walked !== sheet && walk > 0) {
+      // Its rows down from the top first, a few: when many start with it (a short text, on a
+      // large sheet), the first are the answer, and the rest needn't be looked through.
+      walked = sheet;
+      const zeros = found.filter((f) => f.s === 0).length;
+      const hits: Found[] = [];
+      let k = 0;
+      for (const e of heldDown(project, sheet) ?? []) {
+        if (zeros + hits.length >= enough || walk-- <= 0) break;
+        k++;
+        if (offered(e) && e.id !== prefix && e.id.toLowerCase().startsWith(p)) hits.push({ e, s: 0, o: so, r: k });
+      }
+      if (zeros + hits.length >= enough) {
+        found.push(...hits);
+        break;
+      }
+    }
+    const rows = wb.sheet(sheet).rows;
+    let i = 0;
+    for (let at = text.indexOf(p); at >= 0; ) {
+      // The ID holding it: the last to start at or before it (met in order, so from the last on).
+      let lo = i;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid]! <= at) lo = mid;
+        else hi = mid - 1;
+      }
+      i = lo;
+      const start = starts[i]!;
+      const end = i + 1 < starts.length ? starts[i + 1]! - 1 : text.length;
+      const k0 = at - start; // the first place this ID holds it
+      at = text.indexOf(p, end + 1);
+      const e = recs[i]!;
+      if (skip?.has(e.at.row) || !offered(e) || e.id === prefix) continue;
+      const id = e.id;
+      const k = end - start === id.length ? k0 : id.toLowerCase().indexOf(p); // lowering moved its characters: the long way
+      // A word break: after _ or . or the like, or where camelCase starts a word (HeavyBolt).
+      const s = k === 0 ? 0 : /[^A-Za-z0-9]/.test(id[k - 1]!) || (/[A-Z]/.test(id[k]!) && /[a-z0-9]/.test(id[k - 1]!)) ? 1 : 2;
+      if (worst && (s > worst.s || (s === worst.s && so > worst.o))) continue;
+      const f: Found = { e, s, o: so, r: rows.posOf(e.at.row) ?? 0 };
+      if (worst && by(f, worst) >= 0) continue;
+      found.push(f);
+      if (found.length > cut) {
+        found = found.sort(by).slice(0, cut / 2);
+        worst = found[found.length - 1]!;
+      }
+    }
+  }
   for (const f of found.sort(by)) {
     if (items.length >= n) break;
-    if (seen.has(f.e.id)) continue;
-    seen.add(f.e.id);
-    const sheet = wb.sheet(f.e.at.sheet);
-    items.push({ id: f.e.id, type: f.e.type, where: f.e.pack === wb.root ? sheet.name : `${wb.packName(f.e.pack)} / ${sheet.name}` });
+    add(f.e);
   }
   return { items, exact };
 }
