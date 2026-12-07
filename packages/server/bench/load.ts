@@ -116,6 +116,9 @@ async function run(): Promise<void> {
   server.on("exit", (code, sig) => (serverExit = `server exited: ${code ?? sig}`));
 
   const stats = new Map<string, Stat>();
+  /** What the server said, for each kind of refusal: the first few, with when and what was sent. */
+  const why = new Map<string, string[]>();
+  const t00 = performance.now();
   const record = (label: string, ms: number, error?: string) => {
     let s = stats.get(label);
     if (!s) stats.set(label, (s = { ms: [], errors: new Map() }));
@@ -143,10 +146,17 @@ async function run(): Promise<void> {
     const ms = performance.now() - t;
     if (!res.ok) {
       let code = String(res.status);
+      let message = text.slice(0, 300);
       try {
-        code += ` ${(JSON.parse(text) as { error: { code: string } }).error.code}`;
+        const e = (JSON.parse(text) as { error: { code: string; message?: string } }).error;
+        code += ` ${e.code}`;
+        message = e.message ?? message;
       } catch {}
       record(label, ms, code);
+      const seen = why.get(`${label}: ${code}`) ?? [];
+      const sent = body === undefined ? "" : ` (sent ${JSON.stringify(body).slice(0, 300)})`;
+      if (seen.length < 5) seen.push(`at ${((performance.now() - t00) / 1000).toFixed(0)} s, ${login}, ${method} ${path}: ${message}${sent}`);
+      why.set(`${label}: ${code}`, seen);
       throw Object.assign(new Error(`${label}: ${code}`), { recorded: true });
     }
     record(label, ms);
@@ -204,24 +214,32 @@ async function run(): Promise<void> {
   async function webUser(login: string, branch: string, o: { edit: number; land: number | null; cells: number; scroll: number }): Promise<void> {
     let task = (await call<Task | null>(login, "task: current", "GET", `/api/branches/${branch}/tasks/current`)) ?? (await call<Task>(login, "task: new", "POST", `/api/branches/${branch}/tasks`, {}));
     let sheet = pick(sheets);
-    let window: RowsJson | null = null;
+    // The rows last read, with their sheet: `sheet` may change while a read is under way, and
+    // an edit must name the sheet its row is on (else the server rightly refuses it).
+    let window: { on: typeof sheet; rows: RowsJson["rows"] } | null = null;
     const at = () => `/api/tasks/${task.id}`;
+    const read = async (label: string) => {
+      const on = sheet;
+      window = { on, rows: (await call<RowsJson>(login, label, "GET", `${at()}/sheets/${on.id}/rows?from=${Math.floor(Math.random() * Math.max(1, on.rows - 60))}&count=60`)).rows };
+    };
     const look = async (why: string) => {
       await call(login, `web: outline (${why})`, "GET", `${at()}/outline?shape=${shape}`);
-      window = await call<RowsJson>(login, `web: rows (${why})`, "GET", `${at()}/sheets/${sheet.id}/rows?from=${Math.floor(Math.random() * Math.max(1, sheet.rows - 60))}&count=60`);
+      await read(`web: rows (${why})`);
     };
     await look("open");
     landed.add(() => void sleep(Math.random() * 2000).then(() => look("after a land")).catch(() => {}));
     const loops = [
       every(o.scroll, async () => {
         if (Math.random() < 0.1) sheet = pick(sheets);
-        window = await call<RowsJson>(login, "web: rows (scroll)", "GET", `${at()}/sheets/${sheet.id}/rows?from=${Math.floor(Math.random() * Math.max(1, sheet.rows - 60))}&count=60`);
+        await read("web: rows (scroll)");
       }),
       every(o.edit, async () => {
         // Now and then (with --hot) on rows others are editing too: the first few of one sheet.
         const hotOne = hot > 0 && Math.random() < 0.25;
-        const on = hotOne ? hotSheet : sheet;
-        const rows = hotOne ? (await call<RowsJson>(login, "web: rows (scroll)", "GET", `${at()}/sheets/${on.id}/rows?from=0&count=${hot}`)).rows : window?.rows;
+        const w = window;
+        if (!hotOne && !w) return;
+        const on = hotOne ? hotSheet : w!.on;
+        const rows = hotOne ? (await call<RowsJson>(login, "web: rows (scroll)", "GET", `${at()}/sheets/${on.id}/rows?from=0&count=${hot}`)).rows : w!.rows;
         const row = (hotOne ? [pick(rows ?? [])] : rows)?.find((r) => r?.cells[0] && FIELD[(r.cells[0] as { input: string }).input] !== undefined);
         if (!row) return;
         const col = on.cols[2 + FIELD[(row.cells[0] as { input: string }).input]!]!;
@@ -345,6 +363,11 @@ async function run(): Promise<void> {
     const q = (p: number) => (v.length ? s(v[Math.min(v.length - 1, Math.floor(p * v.length))]!) : "-");
     const errs = [...st.errors].map(([k, n]) => `${k} ×${n}`).join(", ");
     say(`${label.padEnd(44)} ${String(v.length).padStart(6)} ${q(0.5).padStart(8)} ${q(0.95).padStart(8)} ${q(0.99).padStart(8)} ${q(1).padStart(8)}  ${errs}`);
+  }
+  if (why.size) {
+    say("");
+    say("why requests were refused (the first few of each):");
+    for (const [k, v] of why) for (const m of v) say(`  ${k}: ${m}`);
   }
   const mem = existsSync(memlog) ? readFileSync(memlog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { t: number; heap: number; rss: number; lagMax: number }).filter((m) => m.t >= start) : [];
   if (mem.length) {
