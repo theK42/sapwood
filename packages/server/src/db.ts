@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { docFromJson, SAPWOOD_VERSION } from "@thek42/sapwood-core";
+import { indexAllCommits } from "./historyIndex.ts";
 import { writeSnapshot } from "./snapshots.ts";
 
 /**
@@ -155,6 +156,16 @@ export const MIGRATIONS: readonly Migration[] = [
       // The ops that take a commit back to its first parent, as a JSON list; none for commits
       // from before, or made while the parent's document wasn't at hand (Repo.addCommit).
       db.sql.exec("CREATE TABLE commit_inverses (commit_id TEXT PRIMARY KEY, ops TEXT NOT NULL);");
+    },
+  },
+  {
+    to: 5,
+    what: "an index of what each commit touched, so an entity's or a cell's history needn't replay every commit",
+    up(db) {
+      // Keys from core's applyIndexed (`e:<id>`, `c:<sheet>|<row>|<col>`, …, `*`), each commit's
+      // written as it's made; those from before are indexed now, replaying the commits once.
+      db.sql.exec("CREATE TABLE commit_keys (key TEXT NOT NULL, commit_id TEXT NOT NULL, PRIMARY KEY (key, commit_id)) WITHOUT ROWID;");
+      indexAllCommits(db);
     },
   },
 ];

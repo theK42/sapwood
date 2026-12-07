@@ -28,15 +28,33 @@ interface Props {
 
 export function HistoryPanel(p: Props) {
   const [list, setList] = useState<(EntityChange | CellChange)[] | null>(null);
+  // Older changes, past what the server reads quickly: how many commits may have, and where to read on from.
+  const [rest, setRest] = useState<{ older: number; next: string | null }>({ older: 0, next: null });
+  const [readingOlder, setReadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const key = p.of.kind === "entity" ? p.of.id : `${p.of.sheet}|${p.of.row}|${p.of.col}`;
+  const read = (from?: string) => (p.of.kind === "entity" ? p.api.entityHistory(p.branch, p.of.id, from) : p.api.cellHistory(p.branch, p.of.sheet, p.of.row, p.of.col, from));
   useEffect(() => {
+    let live = true;
     setList(null);
+    setRest({ older: 0, next: null });
     setError(null);
-    const get = p.of.kind === "entity" ? p.api.entityHistory(p.branch, p.of.id) : p.api.cellHistory(p.branch, p.of.sheet, p.of.row, p.of.col);
-    get.then(setList, (e: unknown) => setError((e as Error).message));
+    read().then(
+      (h) => live && (setList(h.changes), setRest(h)),
+      (e: unknown) => live && setError((e as Error).message),
+    );
+    return () => void (live = false);
   }, [p.branch, key]);
+
+  const readOlder = () => {
+    if (!rest.next) return;
+    setReadingOlder(true);
+    read(rest.next).then(
+      (h) => (setList((l) => [...(l ?? []), ...h.changes]), setRest(h), setReadingOlder(false)),
+      (e: unknown) => (setError((e as Error).message), setReadingOlder(false)),
+    );
+  };
 
   /** Write it, saying so: what was done, or why not. */
   const run = (patches: Patch[], done: string) =>
@@ -79,7 +97,7 @@ export function HistoryPanel(p: Props) {
         {said && <p className="small" role="status">{said}</p>}
         {error && <p className="vf-bad small">{error}</p>}
         {!list && !error && <p className="muted small">Reading the history…</p>}
-        {list && list.length === 0 && <p className="small">No commit has changed it.</p>}
+        {list && list.length === 0 && rest.older === 0 && <p className="small">No commit has changed it.</p>}
         <ol className="history-list">
           {list?.map((c, n) => (
             <li key={c.commit.id + n}>
@@ -102,6 +120,16 @@ export function HistoryPanel(p: Props) {
             </li>
           ))}
         </ol>
+        {list && rest.older > 0 && (
+          <p className="small">
+            <span className="muted">
+              {rest.older === 1 ? "1 older commit" : `${rest.older} older commits`} may have changed it too (or made it). Reading further back takes a while on a large project.{" "}
+            </span>
+            <button className="link" onClick={readOlder} disabled={readingOlder}>
+              {readingOlder ? "Reading older changes…" : "Read older changes"}
+            </button>
+          </p>
+        )}
       </div>
     </aside>
   );

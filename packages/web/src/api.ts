@@ -87,6 +87,16 @@ export interface CellChange {
   after: CellState | null;
 }
 
+/**
+ * A history, newest first: the changes read, and how many commits further back may have changed
+ * it but weren't read (they're slow to read on a large project): ask again from `next` for them.
+ */
+export interface History<T> {
+  changes: T[];
+  older: number;
+  next: string | null;
+}
+
 export interface CommitInfo {
   id: string;
   branch: string;
@@ -216,11 +226,15 @@ export class Api {
   branch = (b: string) => this.call<BranchInfo>("GET", `/api/branches/${seg(b)}`);
   commits = (b: string, limit = 50) => this.call<CommitInfo[]>("GET", `/api/branches/${seg(b)}/commits?limit=${limit}`);
   commit = (id: string) => this.call<CommitInfo>("GET", `/api/commits/${seg(id)}`);
-  /** An entity's history on a branch, newest first (DESIGN §8.7). */
-  entityHistory = (b: string, id: string) => this.call<EntityChange[]>("GET", `/api/branches/${seg(b)}/history/entities/${seg(id)}`);
-  /** A cell's history on a branch, by stable IDs. */
-  cellHistory = (b: string, sheet: string, row: string, col: string) =>
-    this.call<CellChange[]>("GET", `/api/branches/${seg(b)}/history/cell?sheet=${encodeURIComponent(sheet)}&row=${encodeURIComponent(row)}&col=${encodeURIComponent(col)}`);
+  /** An entity's history on a branch, newest first (DESIGN §8.7); `from` a previous answer's `next`, for older changes. */
+  entityHistory = (b: string, id: string, from?: string) =>
+    this.call<History<EntityChange>>("GET", `/api/branches/${seg(b)}/history/entities/${seg(id)}${from ? `?from=${encodeURIComponent(from)}` : ""}`);
+  /** A cell's history on a branch, by stable IDs; `from` as entityHistory's. */
+  cellHistory = (b: string, sheet: string, row: string, col: string, from?: string) =>
+    this.call<History<CellChange>>(
+      "GET",
+      `/api/branches/${seg(b)}/history/cell?sheet=${encodeURIComponent(sheet)}&row=${encodeURIComponent(row)}&col=${encodeURIComponent(col)}${from ? `&from=${encodeURIComponent(from)}` : ""}`,
+    );
   commitDoc = (id: string) => this.call<{ doc: DocJson }>("GET", `/api/commits/${seg(id)}/doc`);
   /** What a commit changed against its first parent: only the sheets it touched, at most `limit` entities and cells per sheet. */
   commitDiff = (id: string) => this.call<DocDiff>("GET", `/api/commits/${seg(id)}/diff`);

@@ -404,13 +404,17 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     may(c, "viewer", "read", b);
     return c.json(repo.log(b, Math.min(Number(c.req.query("limit") ?? 50) || 50, 1000)));
   });
-  /** An entity's history on the branch (DESIGN §8.7), newest first: each commit that changed it, before and after. */
+  /**
+   * An entity's history on the branch (DESIGN §8.7), newest first: each commit that changed it,
+   * before and after; `older` commits further back weren't read, quick to read as they aren't:
+   * `?from=` the answer's `next` reads them (slowly: a project built).
+   */
   app.get("/api/branches/:b/history/entities/:id", (c) => {
     const b = c.req.param("b");
     may(c, "viewer", "read", b);
-    return c.json(repo.entityHistory(b, c.req.param("id")!, Math.min(Number(c.req.query("limit") ?? 50) || 50, 500)));
+    return c.json(repo.entityHistory(b, c.req.param("id")!, Math.min(Number(c.req.query("limit") ?? 50) || 50, 500), c.req.query("from") || undefined));
   });
-  /** A cell's history on the branch, by stable IDs: `?sheet=&row=&col=`. */
+  /** A cell's history on the branch, by stable IDs: `?sheet=&row=&col=`, and `from` as an entity's. */
   app.get("/api/branches/:b/history/cell", (c) => {
     const b = c.req.param("b");
     may(c, "viewer", "read", b);
@@ -419,7 +423,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
       if (!v) throw new RepoError("bad-request", `Say which cell: ${k} is missing`);
       return v;
     };
-    return c.json(repo.cellHistory(b, q("sheet"), q("row"), q("col"), Math.min(Number(c.req.query("limit") ?? 50) || 50, 500)));
+    return c.json(repo.cellHistory(b, q("sheet"), q("row"), q("col"), Math.min(Number(c.req.query("limit") ?? 50) || 50, 500), c.req.query("from") || undefined));
   });
   /** What a commit changed against its first parent: `?limit=` entities and cells per sheet at most. */
   app.get("/api/commits/:c/diff", (c) => {

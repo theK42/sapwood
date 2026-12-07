@@ -112,6 +112,11 @@ describe("reads", () => {
   it("unknown and mistyped IDs", () => {
     const s = krbsg();
     expect(fails("not-found", () => s.get("blaster"))).toContain('did you mean "Blaster"');
+    // After edits: the IDs as they are now, not as they were.
+    s.set("Blaster", { $id: "Zapper" });
+    expect(fails("not-found", () => s.get("zapper"))).toContain('did you mean "Zapper"');
+    expect(fails("not-found", () => s.get("blaster"))).not.toContain("did you mean");
+    expect(fails("not-found", () => s.get("zap"))).not.toContain("did you mean");
   });
 
   it("query by type or trait, with a predicate and a pack", () => {

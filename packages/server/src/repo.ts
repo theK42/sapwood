@@ -10,11 +10,12 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  applyOps, ApiError, cellTouches, cloneDoc, conflictId, diffProjects, display, docsEqual, emptyDoc, entityTouches, numberToCol, Project, rebase, reconcile, restoreChecks, Sapwood, sheetsTouched,
+  applyIndexed, applyOps, ApiError, cellHistoryKeys, cellTouches, cloneDoc, conflictId, diffProjects, display, docsEqual, emptyDoc, entityHistoryKey, entityTouches, HISTORY_ALL, numberToCol, Project, rebase, reconcile, restoreChecks, Sapwood, sheetsTouched,
   type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidatingJson, type ValidationJson,
 } from "@thek42/sapwood-core";
 import { now, type Db } from "./db.ts";
 import { Background } from "./background.ts";
+import { writeHistoryKeys } from "./historyIndex.ts";
 import { hasChecks, hasSnapshot, readSnapshot, readValues, writeSnapshot, writeValues } from "./snapshots.ts";
 
 export type RepoErrorCode = "not-found" | "exists" | "conflict" | "invalid" | "state" | "bad-request" | "forbidden" | "upstream" | "stale";
@@ -196,6 +197,8 @@ export interface RepoOptions {
   docsKept?: number;
   /** At most this many of them read from a snapshot (default WHOLE_KEPT_MAX; for tests). */
   wholeKept?: number;
+  /** How far back a history is read on the branch's project, in ops (default HISTORY_OPS; for tests). */
+  historyOps?: number;
   /** Long validations in the background (default: a new one of its own). */
   background?: Background;
 }
@@ -240,6 +243,11 @@ const WHOLE_KEPT_MAX = 2;
 const OVERLAY_OPS = 100_000;
 /** Past this many ops landed since, a branch's project is built again rather than moved forward. */
 const MOVE_OPS = 200_000;
+/**
+ * A history read on the branch's project goes back by at most this many ops of inverses (about
+ * a second at 2M rows); past it, the rest is read on request, the slow way (Repo.recent).
+ */
+const HISTORY_OPS = 100_000;
 /** A document is taken back from a later one by at most this many ops of inverses; past it, it's read from a snapshot. */
 const BACK_OPS = 200_000;
 /** How long a project built for a past commit is kept after its last read. */
@@ -331,6 +339,17 @@ export interface CellChange {
   after: CellState | null;
 }
 
+/**
+ * A history, newest first: the changes read, and how many commits further back may have changed
+ * it but weren't read, being past what's quick to read (HISTORY_OPS): read on from `next`.
+ */
+export interface History<T> {
+  changes: T[];
+  older: number;
+  /** The commit to read on from (it and those before it) when `older` isn't 0; else null. */
+  next: string | null;
+}
+
 /** An entity's ID before a run of steps, from its ID after them: renames followed back. */
 function idAtStart(steps: readonly HistoryStep[], id: string): string {
   let cur = id;
@@ -346,6 +365,7 @@ export class Repo {
   private readonly overlayLimit: number;
   private readonly docsKept: number;
   private readonly wholeKept: number;
+  private readonly historyOps: number;
   /** How long the last project built took (ms): the cost of one built otherwise, as for a land. */
   private lastCost = 0;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -369,6 +389,7 @@ export class Repo {
     this.overlayLimit = opts.overlayOps ?? OVERLAY_OPS;
     this.docsKept = opts.docsKept ?? DOC_KEPT_MAX;
     this.wholeKept = opts.wholeKept ?? WHOLE_KEPT_MAX;
+    this.historyOps = opts.historyOps ?? HISTORY_OPS;
     this.background = opts.background ?? new Background();
   }
 
@@ -720,10 +741,7 @@ export class Repo {
    * with the entity as it was before and after (null where it wasn't there). Followed by ID
    * through renames and moves; the first commit, if it's there from the start.
    */
-  entityHistory(branch: string, id: string, limit = 50): EntityChange[] {
-    const { root, steps } = this.history(branch);
-    const touches = entityTouches(this.stateAt(root), steps, id).reverse().slice(0, limit);
-    const ids = new Map(touches.map((t) => [t.index, t]));
+  entityHistory(branch: string, id: string, limit = 50, from?: string): History<EntityChange> {
     const get = (s: Sapwood, eid: string): EntityJson | null => {
       try {
         return s.get(eid);
@@ -732,20 +750,149 @@ export class Repo {
         throw e;
       }
     };
+    if (from !== undefined) return this.olderEntityHistory(branch, id, limit, from, get);
+    let cur = id; // its ID where the project is: followed back through renames
+    return this.recent(branch, limit, {
+      keys: () => [entityHistoryKey(cur), HISTORY_ALL],
+      read: (s) => get(s, cur),
+      back: (ops) => {
+        for (let i = ops.length - 1; i >= 0; i--) {
+          const op = ops[i]!;
+          if (op.kind === "renameId" && op.to === cur) cur = op.from;
+        }
+      },
+      same: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+    });
+  }
+
+  /** entityHistory from `from` back, read the slow way: a project built at the first commit and walked forward. */
+  private olderEntityHistory(branch: string, id: string, limit: number, from: string, get: (s: Sapwood, id: string) => EntityJson | null): History<EntityChange> {
+    const { root, steps } = this.history(branch);
+    const upTo = this.upTo(steps, root, from);
+    const all = entityTouches(this.stateAt(root), steps, id).filter((t) => t.index <= upTo).reverse();
+    const touches = all.slice(0, limit);
+    const ids = new Map(touches.map((t) => [t.index, t]));
     const { first, at } = this.walk(root, steps, new Set(ids.keys()), (s, i, when) => (i < 0 ? get(s, idAtStart(steps, id)) : get(s, when === "before" ? ids.get(i)!.idBefore : ids.get(i)!.idAfter)));
     const out: EntityChange[] = touches.map((t) => ({ commit: this.commit(t.commit), ...at.get(t.index)! }));
     // There from the start: the first commit made it.
-    if (out.length < limit && first) out.push({ commit: this.commit(root), before: null, after: first });
-    return out;
+    const made = first !== null;
+    if (out.length < limit && made) out.push({ commit: this.commit(root), before: null, after: first });
+    return this.rest(out, all.length - touches.length + (made && out.length === touches.length ? 1 : 0), steps, root, touches);
   }
+
+  /** The index in `steps` of `from` (−1: the first commit itself); a bad-request if it isn't on the branch. */
+  private upTo(steps: readonly HistoryStep[], root: string, from: string): number {
+    const id = this.resolveCommit(from);
+    if (id === root) return -1;
+    const i = steps.findIndex((s) => s.commit === id);
+    if (i < 0) throw new RepoError("bad-request", `Commit ${short(id)} isn't in the branch's history`);
+    return i;
+  }
+
+  /** An older history read: what's left past `limit`, and where to go on from (the commit before the oldest shown). */
+  private rest<T>(changes: T[], older: number, steps: readonly HistoryStep[], root: string, shown: readonly { index: number }[]): History<T> {
+    if (older <= 0) return { changes, older: 0, next: null };
+    const i = shown[shown.length - 1]!.index - 1;
+    return { changes, older, next: i < 0 ? root : steps[i]!.commit };
+  }
+
+  /**
+   * The newest changes to something (DESIGN §8.7), read on the branch's own project: taken back
+   * commit by commit by their inverses from its head, reading before and after each commit the
+   * history index (commit_keys) says may have changed it, then brought forward again. Costs
+   * about the ops of the commits gone back over, not a project built; past HISTORY_OPS of them
+   * (or at a commit without an inverse), it stops, and says how many commits further back may
+   * have changed it (`older`) and where to go on from (`next`: read the slow way).
+   */
+  private recent<T>(
+    branch: string,
+    limit: number,
+    f: { keys(): string[]; read(s: Sapwood): T | null; back?(ops: readonly Op[]): void; same(a: T | null, b: T | null): boolean; atStart?(first: T): boolean },
+  ): History<{ commit: CommitInfo; before: T | null; after: T | null }> {
+    // The branch's line, head first, by first parents.
+    const line = this.db
+      .all<{ id: string }>(
+        "WITH RECURSIVE line(id, parent, depth) AS (SELECT id, parent, depth FROM commits WHERE id = ? UNION ALL SELECT c.id, c.parent, c.depth FROM commits c JOIN line ON c.id = line.parent) SELECT id FROM line ORDER BY depth DESC",
+        this.branch(branch).head,
+      )
+      .map((r) => r.id);
+    const place = new Map(line.map((c, i) => [c, i]));
+    const root = line.length - 1;
+    /** The places on the line, from `from` back (the first commit's not among them), of the commits under its keys now. */
+    const candidates = (from: number): number[] => {
+      const out = new Set<number>();
+      for (const k of f.keys())
+        for (const r of this.db.all<{ commit_id: string }>("SELECT commit_id FROM commit_keys WHERE key = ?", k)) {
+          const i = place.get(r.commit_id);
+          if (i !== undefined && i >= from && i < root) out.add(i);
+        }
+      return [...out].sort((a, b) => a - b);
+    };
+    const p = this.place(branch);
+    this.go(p.h, p.steps);
+    const s = p.h.s;
+    const step: Step = { key: `history#${++this.historySeq}`, leave: [] };
+    p.h.at.push(step);
+    const changes: { commit: CommitInfo; before: T | null; after: T | null }[] = [];
+    let pending = candidates(0);
+    let i = 0; // the project is at line[i]
+    let spent = 0;
+    let stopped = false;
+    try {
+      while (pending.length && changes.length < limit) {
+        const looking = pending[0] === i;
+        const after = looking ? f.read(s) : null;
+        const inv = this.db.one<{ ops: string }>("SELECT ops FROM commit_inverses WHERE commit_id = ?", line[i]!);
+        const ops = inv ? (JSON.parse(inv.ops) as Op[]) : null;
+        if (!ops || spent + ops.length > this.historyOps) {
+          stopped = true;
+          break;
+        }
+        if (ops.length) step.leave.push(s.project.apply(ops));
+        spent += ops.length;
+        const keys = f.keys().join("\n");
+        // Its own ops, to follow it back (a commit that renames it is always under its key).
+        if (looking && f.back) f.back(this.commitOps(line[i]!));
+        if (looking) {
+          pending.shift();
+          const before = f.read(s);
+          if (!f.same(before, after)) changes.push({ commit: this.commit(line[i]!), before, after });
+        }
+        i++;
+        if (f.keys().join("\n") !== keys) pending = candidates(i);
+      }
+      // Nothing left to look at: on to the first commit (what it holds is as here, but not
+      // what other cells hold, so neither its values), and as it is there, it was made then.
+      while (!pending.length && !stopped && changes.length < limit && i < root) {
+        const inv = this.db.one<{ ops: string }>("SELECT ops FROM commit_inverses WHERE commit_id = ?", line[i]!);
+        const ops = inv ? (JSON.parse(inv.ops) as Op[]) : null;
+        if (!ops || spent + ops.length > this.historyOps) {
+          stopped = true;
+          break;
+        }
+        if (ops.length) step.leave.push(s.project.apply(ops));
+        spent += ops.length;
+        i++;
+      }
+      if (!pending.length && !stopped && changes.length < limit) {
+        const first = f.read(s);
+        if (first !== null && (f.atStart?.(first) ?? true)) changes.push({ commit: this.commit(line[root]!), before: null, after: first });
+      }
+    } finally {
+      this.go(p.h, p.steps);
+    }
+    // Past what was read: the commits that may have changed it, and the first, if it wasn't reached.
+    const older = pending.length + (stopped && !pending.length ? 1 : 0);
+    return older ? { changes, older, next: line[i]! } : { changes, older: 0, next: null };
+  }
+  private historySeq = 0;
 
   /**
    * A cell's history on a branch (DESIGN §8.7), newest first: each commit that changed what's
    * in it (or its format), or took its row or column away, with what it held before and after
    * (null: not there). By stable IDs, so it follows the cell as rows and columns move.
    */
-  cellHistory(branch: string, sheet: string, row: string, col: string, limit = 50): CellChange[] {
-    const { root, steps } = this.history(branch);
+  cellHistory(branch: string, sheet: string, row: string, col: string, limit = 50, from?: string): History<CellChange> {
     const read = (s: Sapwood): CellState | null => {
       const sh = s.project.wb.sheets.get(sheet);
       const r = sh?.rows.posOf(row);
@@ -757,11 +904,24 @@ export class Repo {
       const shown = v === null ? "" : display(v);
       return { input: formula ?? shown, shown, cell: `${sh.name}!${a1}` };
     };
-    const touches = cellTouches(this.stateAt(root), steps, sheet, row, col).reverse().slice(0, limit);
+    if (from === undefined)
+      return this.recent(branch, limit, {
+        keys: () => cellHistoryKeys(sheet, row, col),
+        read,
+        // What's in it, not where it is: a row moved isn't a change to the cell.
+        same: (a, b) => (a === null ? b === null : b !== null && a.input === b.input && a.shown === b.shown),
+        atStart: (first) => first.input !== "",
+      });
+    // Older: the slow way, a project built at the first commit and walked forward.
+    const { root, steps } = this.history(branch);
+    const upTo = this.upTo(steps, root, from);
+    const all = cellTouches(this.stateAt(root), steps, sheet, row, col).filter((t) => t.index <= upTo).reverse();
+    const touches = all.slice(0, limit);
     const { first, at } = this.walk(root, steps, new Set(touches.map((t) => t.index)), (s) => read(s));
     const out: CellChange[] = touches.map((t) => ({ commit: this.commit(t.commit), ...at.get(t.index)! }));
-    if (out.length < limit && first && first.input !== "") out.push({ commit: this.commit(root), before: null, after: first });
-    return out;
+    const made = first !== null && first.input !== "";
+    if (out.length < limit && made) out.push({ commit: this.commit(root), before: null, after: first });
+    return this.rest(out, all.length - touches.length + (made && out.length === touches.length ? 1 : 0), steps, root, touches);
   }
 
   /**
@@ -1662,15 +1822,16 @@ export class Repo {
     const depth = this.commitRow(parent).depth + 1;
     this.db.run("INSERT INTO commits (id, branch, depth, parent, parent2, task, author, message, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, branch, depth, parent, parent2, task, author, message, now());
     ops.forEach((op, i) => this.db.run("INSERT INTO commit_ops (commit_id, seq, op) VALUES (?, ?, ?)", id, i, JSON.stringify(op)));
-    // Its inverse, while the parent's document is at hand (it nearly always is: the head's is kept).
-    const before = this.docs.get(parent);
-    let inverse: Op[] | null = null;
+    // Its inverse and its history keys, from the parent's document: nearly always at hand (the
+    // head's is kept); worked out if not, as the index must have every commit.
+    let done: { inverse: Op[]; keys: Set<string> } | null = null;
     try {
-      inverse = before ? applyOps(cloneDoc(before), ops) : null;
+      done = applyIndexed(cloneDoc(this.docs.get(parent) ?? this.stateAt(parent)), ops);
     } catch {
-      inverse = null; // only a way to read the past quicker: without it, a snapshot is read
+      done = null; // without an inverse, a snapshot is read; without keys, every history looks at it
     }
-    if (inverse) this.db.run("INSERT INTO commit_inverses (commit_id, ops) VALUES (?, ?)", id, JSON.stringify(inverse));
+    if (done) this.db.run("INSERT INTO commit_inverses (commit_id, ops) VALUES (?, ?)", id, JSON.stringify(done.inverse));
+    writeHistoryKeys(this.db, id, done ? done.keys : [HISTORY_ALL]);
     if (depth % this.snapshotEvery === 0) writeSnapshot(this.db, id, state);
     this.db.run("UPDATE branches SET head = ? WHERE name = ?", id, branch);
     if (addToNet && this.branch(branch).parent !== null) {

@@ -11,7 +11,7 @@
 import { contentKey } from "../formula/content.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import { cellKey, cloneDoc, hasId, liveIds, type Doc } from "./doc.ts";
-import { applyOp, type Op } from "./ops.ts";
+import { applyOp, undoAll, type Op } from "./ops.ts";
 
 export interface HistoryStep {
   /** The commit's ID, passed through. */
@@ -113,6 +113,81 @@ export function entityTouches(start: Doc, steps: readonly HistoryStep[], id: str
     found = before[i + 1] === after[i] ? now : null;
   });
   return out;
+}
+
+// ---------------------------------------------------------------- the index
+//
+// What each commit touched, as keys a server keeps (DESIGN §8.7), so an entity's or a cell's
+// history is the commits under its keys, not a replay of every commit. A key may name more
+// than changed (the reader compares before and after); it never names less. Ops on rows and
+// cells name them; anything else (columns, sheets, packs, the schema, renames) is HISTORY_ALL:
+// it may have changed anything, so every history looks at it.
+
+/** Any entity or cell: a commit with ops other than on rows and cells. */
+export const HISTORY_ALL = "*";
+/** The commits that touched an entity, by its ID (before or after the commit). */
+export const entityHistoryKey = (id: string): string => `e:${id}`;
+/** A cell's own keys: its contents or format, its row coming or going, its column's. */
+export function cellHistoryKeys(sheet: SheetId, row: RowId, col: ColId): string[] {
+  return [`c:${sheet}|${row}|${col}`, `r:${sheet}|${row}`, `k:${sheet}|${col}`, HISTORY_ALL];
+}
+
+/** The ID in a data sheet's row (column B), if it holds one. */
+function rowEntity(doc: Doc, sheet: SheetId, row: RowId): string | null {
+  const s = doc.sheets.get(sheet);
+  if (!s || s.kind !== "data") return null;
+  const b = liveIds(s.cols)[1];
+  if (b === undefined) return null;
+  const c = s.cells.get(cellKey(row, b));
+  return c && "v" in c && typeof c.v === "string" && c.v !== "" ? c.v : null;
+}
+
+/** Apply ops to a document, as applyOps does: their inverse, and the history keys of what they touched. */
+export function applyIndexed(doc: Doc, ops: readonly Op[]): { inverse: Op[]; keys: Set<string> } {
+  const keys = new Set<string>();
+  const inverses: Op[][] = [];
+  const entities = (sheet: SheetId, rows: readonly RowId[]) => {
+    for (const r of rows) {
+      const id = rowEntity(doc, sheet, r);
+      if (id !== null) keys.add(entityHistoryKey(id));
+    }
+  };
+  for (const op of ops) {
+    let rows: readonly RowId[] = [];
+    let sheet: SheetId | null = null;
+    switch (op.kind) {
+      case "setCell":
+      case "setFormat":
+        keys.add(`c:${op.sheet}|${op.row}|${op.col}`);
+        [sheet, rows] = [op.sheet, [op.row]];
+        break;
+      case "setRowFlag":
+        [sheet, rows] = [op.sheet, [op.row]];
+        break;
+      case "insert":
+      case "delete":
+      case "move":
+      case "purge":
+      case "restore":
+        if (op.axis === "col") {
+          for (const c of op.ids) keys.add(`k:${op.sheet}|${c}`);
+          keys.add(HISTORY_ALL); // every entity on the sheet reads its fields anew
+        } else {
+          for (const r of op.ids) keys.add(`r:${op.sheet}|${r}`);
+          [sheet, rows] = [op.sheet, op.ids];
+        }
+        break;
+      case "renameId":
+        keys.add(entityHistoryKey(op.from)).add(entityHistoryKey(op.to)).add(HISTORY_ALL); // and refs to it, anywhere
+        break;
+      default:
+        keys.add(HISTORY_ALL);
+    }
+    if (sheet !== null) entities(sheet, rows);
+    inverses.push(applyOp(doc, op));
+    if (sheet !== null) entities(sheet, rows);
+  }
+  return { inverse: undoAll(inverses), keys };
 }
 
 /** A cell's contents, or that it's gone (its row or column deleted). */

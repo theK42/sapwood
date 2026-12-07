@@ -605,6 +605,7 @@ To resolve a conflict, the user picks *mine*, *theirs*, or edits the cell, per c
   - **Restore** makes a new task on the head whose one change takes the branch back to the earlier commit's state exactly. The change is the difference said plainly (`reconcile`: rows added since are removed, deleted ones restored, cells set back), not every commit since undone one by one; only when schema nodes or sheets were added or removed since does it fall back to the full inverse. Named `Restore to <id> "<message>"`. Refused when the branch is already as it was then.
   - When two sides both bring back the same row (a revert and a restore, say), the rebase keeps the one already on the head.
   - A commit can be named by a unique start of its ID, 4 characters or more, as `sapwood log` shows it.
+  - **Entity and cell history** (2026-12-06) come from an index of what each commit touched (`commit_keys`, database version 5): an entity's ID (before and after), a cell, its row coming or going, its column's; any other op (columns, sheets, packs, the schema, renames) is `*`, which every history looks at. Keys may name more than changed, never less: the history compares before and after. They are worked out as each commit lands (core's `applyIndexed`, alongside its inverse); the commits from before were indexed once, on moving to version 5 (21 s at 2M rows). A history is read on the branch's own project: taken back commit by commit by the inverses, reading before and after each commit under its keys, then brought forward again, so it costs about the ops gone back over (up to 100,000), not a project built. Past that, it gives how many older commits may have changed it (`older`) and where to go on from (`next`); asked again `?from=` that, the older changes are read the old way, a project built at the first commit and walked forward (tens of seconds at 2M rows), which the history panel does only when asked ("Read older changes"). At 2M rows: a cell's history went from 26 s to under 0.1 s, an entity's from 35 s to 0.3 s (22 ms read again).
 - **Read any commit:** browse and export the state at any commit.
 
 ## 9. Views
@@ -985,6 +986,8 @@ At ≤100k entities, a branch's full state fits comfortably in memory (at 2M row
 | `branches` | name, parent, fork commit, head, archived |
 | `commits` | id, branch, parents, task, author, message, timestamp |
 | `commit_ops` | commit id, sequence, op (JSON) |
+| `commit_inverses` | commit id, the ops that take it back to its first parent (JSON) |
+| `commit_keys` | history key, commit id: what each commit touched (§8.7) |
 | `tasks` | id, branch, owner, name, base commit, state |
 | `task_changes` | task id, sequence, ops and their inverse (JSON), undone. One row per change, for undo and redo |
 | `current_tasks` | user, branch → task: each user's current task per branch |
