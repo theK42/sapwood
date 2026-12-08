@@ -30,7 +30,7 @@ Designers work in a real spreadsheet: formulas, cross-sheet references, scratch 
 - Catching content bugs that are valid data (an off-by-one texture, an unused entity). That is QA's job.
 - Hot reload into a running client. There is no client yet.
 - Codegen and binary formats as built-in features. A plugin hook is a stretch goal (§10.4).
-- Localization. Loc keys are planned as a field type later (§5.3).
+- Localization, platform and version variants, and experiments are proposed in §15, not built.
 
 ### Target scale
 
@@ -146,7 +146,6 @@ Type, trait and field names can't contain `.`, because `.` separates names in si
 | `json` | JSON text. Edited in a JSON editor panel (§9.2) | Raw JSON value | Optional JSON Schema |
 | `struct<S>` | Panel form editor, or flattened sub-columns (§5.6) | JSON object | Field constraints of `S` |
 | `union<U>` | Panel form editor: pick a variant, then fill its fields (§5.6) | JSON object with a discriminator field | Valid variant; that variant's field constraints |
-| *(later)* `lockey` | Key into a localization table | String | Key exists |
 
 A `pattern` is a regular expression or a preset's name. The one preset, `identifier`, is a C-style name: a letter or `_`, then letters, digits or `_` (so camelCase, PascalCase, snake_case and SCREAMING_SNAKE_CASE all pass). Wizard parameters take the same `pattern`, and `identifier` is what the MCP server's wizard guide tells an LLM to use for anything that becomes an ID or a pack or sheet name.
 
@@ -1100,7 +1099,12 @@ KRBSG's `CollisionShapes` and `Starfield` designs are explicitly **not** models 
 
 ## 14. Open questions
 
-None currently. New questions get added here as they come up.
+From the variants proposal (§15):
+
+- **Q15.** When a row changes between client versions, should it always be one entity with version overrides? Or may one ID have several rows, each where it exists, as long as those places don't overlap? The proposal is one entity.
+- **Q16.** Should platform and version export with their conditions in the file, or pre-resolved per target? The leaning is pre-resolved, with files named by content hash (§15.7).
+- **Q17.** When overrides on two dimensions both match, which wins? The proposal: the most specific wins, and an overlap that neither settles is an error (§15.2).
+- **Q18.** May an experiment arm override a value only for some platforms or versions, or only for all of them? The proposal: for all of them, until a need shows up.
 
 ### Resolved
 
@@ -1122,3 +1126,170 @@ None currently. New questions get added here as they come up.
 | Q14 | Sheet name scope | Unique **per pack**. Formula sheet references resolve as in §6.5 |
 | — | Keyless types | Dropped. Every entity has an ID (§5.2) |
 | — | Blank optional fields | Omitted from export |
+
+## 15. Variants (proposed, 2026-12-07)
+
+**Status: a proposal, not decided.** Nothing here is built. Questions still open are Q15–Q18 in §14.
+
+A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
+- about 2,900 pages have just the default;
+- about 670 have 16, one per locale, which is the bulk;
+- about 160 have 2 to 15, mostly experiments and client-version or platform splits.
+
+Its team agrees that the one mechanism suits localization and suits experiments badly. So Sapwood splits them:
+- **Dimensions** (§15.1–§15.5) are the lasting ways data varies: locale, platform, client version, and any other audience the project names. A field varies, or an entity exists, depending on the dimension's value.
+- **Experiments** (§15.6) are temporary. Each one has arms, which are overlays on the base data. The live-ops platform decides which player gets which arm, and an experiment ends by being promoted into the base or discarded.
+
+What the two share is **overrides that know what they override** (§15.4).
+
+### 15.1 Dimensions
+
+A dimension is declared in the schema: a name and its values, either unordered or ordered.
+
+```yaml
+dimensions:
+  locale:        { values: [en, fr, de, pt-BR, pt, ja], base: en, fallback: { pt-BR: pt } }
+  platform:      { values: [ios, android, switch] }
+  clientVersion: { ordered: true, values: ["1.0", "1.4", "2.0"] }
+```
+
+- **Unordered** dimensions (`locale`, `platform`) are a set of names. `locale` has a base, which is the source language, and fallbacks, so `pt-BR` falls back to `pt` and then to the base.
+- **Ordered** dimensions (`clientVersion`) compare their values. An override on an ordered dimension means "from this value on", not "at exactly this value", so a change that ships in 1.4 is entered once rather than once per later version.
+- **Audiences** are other player states the project selects data by, such as whether the player has finished the tutorial. They are unordered dimensions like any other.
+- **Adding a value is a schema change.** Removing one first shows the overrides that would go with it.
+
+### 15.2 Fields that vary
+
+A field opts in with `varies` and lists the dimensions it varies by:
+
+```yaml
+Weapon:
+  fields:
+    displayName: { type: string, varies: [locale] }
+    damage:      { type: int, varies: [platform, clientVersion] }
+```
+
+- **Base and overrides.** The cell holds the base value. Overrides are kept beside it, each keyed by a **condition**: `fr`, `ios`, `≥1.4`, or `ios ≥1.4` for two dimensions at once.
+- **On a sheet**, each override is a column you choose to show, named `damage@ios`, `damage@≥1.4` or `displayName@fr`. It is shown blank where there's no override.
+- **In the form**, a field that varies shows its base value, plus a list of its overrides that can be expanded.
+- **Each override is validated as the field is.** A required field's override can't be blank, because a blank override is no override.
+- **Which override wins** when a player matches several (proposed; Q17): the most specific wins. `ios ≥1.4` beats `ios`, and on an ordered dimension `≥1.4` beats `≥1.0`. Two overrides that both match some context with neither more specific than the other, such as `ios` and `≥1.4` on the same field, are a validation error until an override for the overlap (`ios ≥1.4`) settles it. There are no priorities to remember: a conflict is made visible and resolved once.
+- **Formulas** compute in the base context. An override cell may hold a formula, which is also computed there, so `damage@switch` can be `=damage * 0.8`. Evaluating each formula in every context is out of scope.
+
+### 15.3 Entities that exist in some places
+
+An entity can say where it exists:
+- a list of values for an unordered dimension, such as `platform: [ios, android]`;
+- a range for an ordered dimension, such as `clientVersion: ≥1.4 <2.0`.
+
+The rules:
+- **Storage and editing.** This is kept on the row, like the "don't suggest moving" flag (§7.4). It is shown in a column of its own and in the form. It is changed by an op.
+- **The default** is everywhere.
+- **Removing a row** for some platform or version means narrowing where it exists.
+- **Adding a row** for one context means a new entity that exists only there.
+- **One ID, one entity** (proposed; Q15). When the content of a row changes between client versions, its fields get version overrides. It does not become a second row with the same ID. The importer folds rows that repeat an ID under different conditions into overrides.
+- **Reference validation by containment.** A ref from A to B is valid if B exists everywhere A exists while the ref holds that value. For an overridden ref, "everywhere" is A's existence narrowed by the override's condition. Lists of values and version ranges make this a cheap containment check. Validation never needs to walk the product of every platform with every version.
+- **The rules of §7.2 still apply.** Packs and existence are independent: a ref must reach by pack and be contained by where things exist.
+
+### 15.4 Overrides that know what they override
+
+When an override is set, it records a hash of the base value at that time. If the base later changes, the override is marked **stale**:
+- **A translation** made from text that has since changed gets a warning.
+- **A platform or version override** whose base has moved gets a note.
+- **An experiment arm's override** whose base has moved under a live experiment gets a warning, since the experiment is no longer measuring what it was set up to measure.
+
+Clearing the mark is an op: you confirm that the override still stands, or you edit it.
+
+### 15.5 Localization
+
+Localization is the `locale` dimension, plus the following:
+- **What varies.** A localized field is a `string` field with `varies: [locale]`. The base locale's value is the source text.
+- **Fallback.** A missing translation falls back through the locale's fallback chain to the base. A missing translation in a locale the project ships is a warning, never an error, so new text can land before it is translated.
+- **The planned `lockey` field type (§5.3) is dropped.** A project that keeps its text in one table does so with a type that has a localized `text` field, and points at it with `ref<…>`. The ref validation comes free.
+- **Export and import for translators.**
+  - For each target locale, the export lists entity, field, source text, the current translation, its stale mark, and the field's description for context. It comes as XLIFF 2.0 for translation tools, or as CSV or a spreadsheet.
+  - Import matches by entity, field and the hash of the source text. A translation of source text that has changed since the export is listed, not applied silently.
+  - Import goes into a task like any other change, so it is reviewed before it lands.
+- **Game export: pre-resolved per locale.** The pack file leaves out localized fields. Each locale gets `<pack>.<locale>.json` in the same `types → id → fields` shape, holding only localized fields with fallbacks already applied. A device loads its pack files plus its one locale's files.
+- **Scale.**
+  - The 2M-row ceiling (§2) was measured on one locale. In the large project, the one text table is about 770k rows, so 16 locales add about 11.5M cells of text.
+  - Translations are constants, so they stay out of the formula engine and out of each task's copy (§12.4). They are stored by locale and read by page when shown or exported.
+  - The targets of §12.4 must hold with all locales loaded.
+
+### 15.6 Experiments
+
+An experiment is an object in the branch, versioned and landed like the rest. It has:
+- an ID;
+- arms: `control` is the base, plus one or more others;
+- a state: draft, live or ended.
+
+**What an arm can hold.** An arm is an overlay with three kinds of change:
+- changed fields on existing entities;
+- new entities;
+- removed entities.
+
+Its limits:
+- **It never goes outside the schema.**
+- **IDs** of new entities are unique across the base and every arm, so promoting an arm never collides.
+- **References.** An arm's entities may refer to the base and to their own arm. The base never refers to an arm's entities, since it must be valid without any of them.
+- **Packs.** Each new entity belongs to a pack, as any entity does, and the §7.2 rules apply.
+
+**Validation** checks the base with each arm overlaid. It costs what the arm touched: the arm's own entities, plus whatever refers to an entity the arm changed or removed.
+
+**Overlaps.** Two live experiments that change the same field of the same entity get a warning. Which arm a player sees there depends on the live-ops platform's assignment, which Sapwood can't know.
+
+**Editing.** You pick an experiment and an arm. The sheets and forms then show that arm, with the arm's cells marked, and your edits go into the arm. Ops say which arm they act on, so arms can be changed in tasks, branched, rebased and conflicted like everything else.
+
+**Ending.**
+- **Promote** applies an arm's overlay to the base in one change and ends the experiment.
+- **Discard** ends it and drops the overlay.
+
+Either way, history keeps what the experiment was.
+
+**Export.** Each arm of a live experiment exports as one overlay file, `experiments/<experiment>/<arm>.json`:
+- changed fields and new entities in the pack shape, grouped by pack;
+- the IDs of removed entities under `$removed`.
+
+The client applies the overlay on top of the base it loaded. Experiments don't multiply the number of files: the cost is one overlay per arm, not one export per combination. The base has no experiment conditions in it.
+
+### 15.7 Exporting platform and version
+
+This is undecided (Q16). There are two shapes:
+- **Conditions in the file.** One export per pack. Fields that vary carry their overrides, and entities carry where they exist. The client resolves them at startup. There is one set of files, but every client must implement the same specificity rule as Sapwood.
+- **Pre-resolved per target.** The project lists the targets it ships, such as `ios 1.4` and `android 1.4`, and each target gets resolved pack files. A pack that doesn't vary for a target resolves the same as for every other target. Files are named by content hash, so the manifest of each target points at shared files, and only packs that really differ are stored and sent twice. The large project's delivery already works this way: each page variant is a file named by its hash.
+
+The leaning is pre-resolved, as for locale. With experiments moved out into overlays, what's left to multiply is platform × version, which is small, and hashing removes most of the duplicates.
+
+### 15.8 Importing the large project's variants
+
+How its variant maps map onto this design:
+
+| Its concept | Sapwood |
+|---|---|
+| A locale map and the per-locale text column | The `locale` dimension and localized fields |
+| An app or platform filter | The `platform` dimension, with field overrides or where an entity exists |
+| A client version minimum and maximum | The `clientVersion` dimension: version overrides, and ranges for where an entity exists |
+| Other player filters | Audience dimensions |
+| A row limited to some maps | Where the entity exists |
+| A column overriding a field in some maps | A field override with that condition |
+| Experiment columns and rows | Experiment arms |
+| Map priority | Specificity. Where the priorities settle an overlap that specificity doesn't, the importer adds the override for the overlap and reports it |
+
+### 15.9 Order of work
+
+1. **Dimensions, with locale first:**
+   - the schema;
+   - storage, sized for every locale at 2M rows;
+   - override columns and the form;
+   - validation and stale marks;
+   - export per locale;
+   - translator export and import.
+2. **Platform and clientVersion:**
+   - breakpoints on ordered dimensions;
+   - where an entity exists;
+   - containment validation;
+   - export, once Q16 is decided.
+3. **Experiments.**
+4. **The large project's importer**, done on the converter's side.
+
+New storage is a database migration. On the large-projects line that is version 7.

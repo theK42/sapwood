@@ -484,7 +484,7 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 ## Stretch and later
 
 - Export plugins (custom binary, codegen) from private packages.
-- `lockey` field type and a localization table.
+- Variants: localization, platform and client version, and experiments (proposed in DESIGN §15).
 - Asset validation against a build manifest.
 - Protected branches, review/approval.
 - Hot reload into a running client, webhooks, git mirror of exports.
