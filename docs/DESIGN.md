@@ -1262,8 +1262,13 @@ The client applies the overlay on top of the base it loaded. Experiments don't m
   - only the entities that exist there.
 - **Files are named by content hash.** A pack that resolves the same for several variants is one file, and only packs that really differ are stored and sent more than once. The large project's delivery already works this way: each page variant is a file named by its hash.
 - **Each variant has a manifest** naming its file for each pack. A deprecated variant is marked as such in its manifest.
-- **Locale files** (§15.5) are resolved per variant too, and shared the same way when they come out the same.
-- **The number of files** is what the variants page shows (§15.8): for each pack, how many distinct files it resolves to. Experiments are overlays (§15.6), so they don't multiply anything. What's left to multiply is platform × version, which is small, and hashing removes most of the duplicates.
+- **Locale is not part of a variant.** Translated text goes in locale files of its own (§15.5), next to the variant's data files. A client on `ios 1.4` playing in French loads two files per pack, both named in its manifest:
+  - **the pack's file for `ios 1.4`:** every field except translated text, with platform and version overrides applied;
+  - **the pack's `fr` file for `ios 1.4`:** only the translated strings, keyed by entity and field, with fallback already applied (`fr-CA` → `fr` → base).
+
+  If locale were a dimension of the variant, every data file would be repeated once per locale, and the copies would differ only in their text. Kept apart, the numbers and refs are stored once per platform × version, only the text is multiplied by locale, and a translation change never changes a data file's hash.
+- **Locale files are resolved per variant too,** because a string exists only where its entity does: an entity that exists only on iOS has no strings in the Android locale files. Most variants come out the same, and hashing turns those into one shared file. In practice a pack has about one locale file per language, plus a few where platform or version changes what exists.
+- **The number of files** is what the variants page shows (§15.8): for each pack, how many distinct files it resolves to. Experiments are overlays (§15.6), so they don't multiply anything. What's left to multiply is platform × version, which is small, and hashing removes most of the duplicates. The files come to about packs × distinct platform-version files, plus packs × locales, not a product of all three.
 
 ### 15.8 The variants page
 
