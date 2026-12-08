@@ -30,6 +30,10 @@ RUN apt-get update \
  && install -m 0755 "$(find /tmp/litestream -type f -name litestream)" /usr/local/bin/litestream
 
 FROM node:26-slim
+# A stale base image would bring a Node that predates the October 2026 security release
+# (26.12.1): it trusts the compromised eMudhra intermediates (CVE-2026-111943) and has the
+# Brotli RCE (CVE-2026-111497). Refuse to build on one.
+RUN node -e 'const [, m, p] = process.versions.node.split(".").map(Number); if (m < 12 || (m === 12 && p < 1)) { console.error(`Node ${process.version} is older than 26.12.1`); process.exit(1); }'
 WORKDIR /app
 COPY --from=build /app /app
 COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
