@@ -12,7 +12,7 @@ import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { differing, markAll, multiFormOf, setAll, type MultiField } from "./multi.ts";
 import { summary } from "./panel.ts";
-import { RefScope, Value } from "./ValuePanel.tsx";
+import { nameColumn, RefScope, Value } from "./ValuePanel.tsx";
 
 interface Props {
   source: Source;
@@ -129,7 +129,7 @@ export function MultiForm(p: Props) {
           {form.type === null ? (
             <p className="muted small">They're of different types: pick entities of one type to edit their fields together.</p>
           ) : (
-            <div className="vf-fields">
+            <div className="vf-fields" style={nameColumn(form.fields.map((f) => f.def.name))}>
               {ids.length > 0 && (
                 <label className="vf-row vf-keep small">
                   <input
