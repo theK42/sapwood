@@ -16,7 +16,7 @@ import { aOrAn, entityAt, formOf, placing, refusal, type FormField } from "./for
 import type { Source } from "./head.ts";
 import { useSource } from "./hooks.ts";
 import { issuesByPath, summary } from "./panel.ts";
-import { Fields, Issues, RefScope, Value } from "./ValuePanel.tsx";
+import { Fields, Issues, nameColumn, RefScope, Value } from "./ValuePanel.tsx";
 
 /** The row of the entity the form shows, by stable IDs, so it stays on it as rows move. */
 export interface FormRow {
@@ -153,7 +153,7 @@ export function FormPanel(p: Props) {
           )}
           {error && <p className="vf-bad small" role="alert">{error}</p>}
           <Issues list={form.rowIssues} />
-          <div className="vf-fields">
+          <div className="vf-fields" style={nameColumn(["ID", ...form.fields.map((f) => f.def.name)])}>
             <div className="vf-field">
               <label className="vf-row">
                 <span className="vf-name">ID</span>

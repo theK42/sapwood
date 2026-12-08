@@ -7,7 +7,7 @@
 // not on each key. Nothing is drawn for parts the value doesn't have yet, only a button to
 // add them, so a recursive type unfolds only as far as its value goes.
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   formatType, parseJson, validate,
   type ColId, type PackId, type FieldDef, type FieldType, type Issue, type Op, type Project, type ResolvedSchema, type RowId, type SheetId,
@@ -261,6 +261,15 @@ function Absent(p: ValueProps) {
 const nested = (t: FieldType) => t.kind === "struct" || t.kind === "union" || t.kind === "list" || t.kind === "json";
 
 /** A struct's fields, or a union variant's: one row each, nested ones in sections that fold. */
+/**
+ * The width of a form's name column, from its longest name, so every input in it starts at the same place.
+ * About 7 px a character at the names' 12 px; capped, and a longer name wraps.
+ */
+export function nameColumn(names: readonly string[]): CSSProperties {
+  const longest = names.reduce((n, s) => Math.max(n, s.length), 0) + 2; // room for a required mark
+  return { "--vf-name": `${Math.min(200, Math.max(66, longest * 7))}px` } as CSSProperties;
+}
+
 export function Fields(p: ValueProps & { fields: readonly FieldDef[]; obj: Obj }) {
   const known = new Set(p.fields.map((f) => f.name));
   const extra = Object.keys(p.obj).filter((k) => !known.has(k) && !(p.type.kind === "union" && k === p.schema.unions.get(p.type.name)?.discriminator));
@@ -271,7 +280,7 @@ export function Fields(p: ValueProps & { fields: readonly FieldDef[]; obj: Obj }
     p.set(next);
   };
   return (
-    <div className="vf-fields">
+    <div className="vf-fields" style={nameColumn([...p.fields.map((f) => f.name), ...extra])}>
       {p.fields.map((f) => {
         const path = pathIn(p.path, f.name);
         const v = p.obj[f.name];
@@ -516,7 +525,7 @@ function JsonValue(p: ValueProps & { js: unknown }) {
     };
     const extra = Object.keys(obj).filter((k) => !(k in props));
     return (
-      <div className="vf-fields">
+      <div className="vf-fields" style={nameColumn([...Object.keys(props), ...extra])}>
         {[...Object.keys(props), ...extra].map((k) => {
           const path = pathIn(p.path, k);
           const ps = props[k] ?? (isObj(s.additionalProperties) ? s.additionalProperties : {});

@@ -212,7 +212,8 @@ button.link { border: 0; background: none; padding: 0; font: inherit; color: var
 .entities-types button { justify-content: space-between; padding: 4px 16px; }
 .entities-types button:hover, .entities-rows button:hover { background: color-mix(in srgb, var(--line) 50%, transparent); }
 .entities-types button.on, .entities-rows button.on { background: var(--line); }
-.entities-list { display: grid; grid-template-rows: auto auto minmax(0, 1fr); border-right: 1px solid var(--line); }
+/* One column no wider than the list's own: without it, the bar's nowrap buttons widen the column past 300 px, into the form. */
+.entities-list { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); border-right: 1px solid var(--line); }
 .entities-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; }
 .entities-bar input { flex: 1; }
 .entities-bar:last-of-type { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
@@ -227,7 +228,8 @@ button.link { border: 0; background: none; padding: 0; font: inherit; color: var
 .entity-form .vf { max-width: 640px; }
 @media (max-width: 900px) {
   .entities { grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .entities-types { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--line); }
+  /* Capped, so hundreds of types can't take the height the entity list needs. */
+  .entities-types { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--line); max-height: 30vh; }
   .entities-types h2 { display: none; }
   .entities-types ul { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 8px; }
   .entities-types li button { width: auto; padding: 2px 10px; border-radius: 5px; gap: 6px; }
@@ -276,7 +278,8 @@ button.link.muted:hover { text-decoration: underline; }
 .vf { padding: 8px 16px 16px; font-size: 13px; }
 .vf-fields, .vf-list { display: grid; gap: 4px; }
 .vf-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.vf-name { flex: 0 0 auto; min-width: 5.5em; color: var(--muted); font-size: 12px; }
+/* Names share one column per form: --vf-name is set from its longest name (nameColumn), and a longer name wraps. */
+.vf-name { flex: 0 0 var(--vf-name, auto); min-width: 5.5em; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .vf-req { color: var(--error); }
 .vf-input, .vf select, .vf textarea { font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; min-width: 0; }
 .vf-input { flex: 1; }
@@ -300,7 +303,7 @@ button.link.muted:hover { text-decoration: underline; }
 .vf-tools { display: inline-flex; gap: 2px; margin-left: auto; }
 .vf .button.small { padding: 1px 7px; font-size: 12px; }
 .vf-union { display: grid; gap: 4px; }
-.issues-list .vf-issues { list-style: none; margin: 2px 0 4px; padding: 0 0 0 calc(5.5em + 8px); font-size: 12px; }
+.issues-list .vf-issues { list-style: none; margin: 2px 0 4px; padding: 0 0 0 calc(max(5.5em, var(--vf-name, 0px)) + 8px); font-size: 12px; }
 .issues-list.vf > .vf-issues { padding-left: 0; }
 .vf-issues .error { color: var(--error); }
 .vf-issues .warning { color: var(--warn); }
@@ -312,9 +315,9 @@ button.link.muted:hover { text-decoration: underline; }
 .vf-input[readonly]:focus { outline: 0; }
 
 /* The form view: an entity's fields, and a new entity */
-.vf-hint { margin: 0 0 4px calc(5.5em + 8px); }
+.vf-hint { margin: 0 0 4px calc(max(5.5em, var(--vf-name, 0px)) + 8px); }
 .vf-note { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
-.vf-formula { display: grid; gap: 2px; margin: 2px 0 4px calc(5.5em + 8px); }
+.vf-formula { display: grid; gap: 2px; margin: 2px 0 4px calc(max(5.5em, var(--vf-name, 0px)) + 8px); }
 .vf-formula code { color: var(--accent); overflow-wrap: anywhere; }
 .vf-formula .vf-actions { flex-wrap: wrap; gap: 4px 12px; }
 .vf-h { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 14px 0 6px; }
@@ -394,7 +397,8 @@ button.link.muted:hover { text-decoration: underline; }
 .multi-ids .chip { padding: 1px 9px; }
 .multi-mixed .vf-buttons { margin-top: 4px; }
 .multi-draft { margin-top: 4px; padding: 6px 8px; border-left: 2px solid var(--accent); }
-.entities-bar.small > * { white-space: nowrap; }
+.entities-bar.small { flex-wrap: wrap; }
+.entities-bar.small > * { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-align: left; display: block; }
 
 /* The top bar's search */
 .search { position: relative; flex: 0 1 280px; min-width: 160px; }
