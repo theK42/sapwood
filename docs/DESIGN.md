@@ -1102,7 +1102,6 @@ KRBSG's `CollisionShapes` and `Starfield` designs are explicitly **not** models 
 From the variants proposal (§15):
 
 - **Q15.** When a row changes between client versions, should it always be one entity with version overrides? Or may one ID have several rows, each where it exists, as long as those places don't overlap? The proposal is one entity.
-- **Q16.** Should platform and version export with their conditions in the file, or pre-resolved per target? The leaning is pre-resolved, with files named by content hash (§15.7).
 - **Q17.** When overrides on two dimensions both match, which wins? The proposal: the most specific wins, and an overlap that neither settles is an error (§15.2).
 - **Q18.** May an experiment arm override a value only for some platforms or versions, or only for all of them? The proposal: for all of them, until a need shows up.
 
@@ -1124,12 +1123,13 @@ From the variants proposal (§15):
 | Q12 | Restricting types to packs | No general feature; no solid use case. Singletons already declare their pack (§5.2) |
 | Q13 | Traits including traits; nested unions | Traits can include traits (§5.5). Union variants are always structs; recursion through struct fields is supported (§5.6) |
 | Q14 | Sheet name scope | Unique **per pack**. Formula sheet references resolve as in §6.5 |
+| Q16 | Exporting platform and version variants | Pre-resolved, like locale: one file per pack per unique variant, named by content hash (§15.7) |
 | — | Keyless types | Dropped. Every entity has an ID (§5.2) |
 | — | Blank optional fields | Omitted from export |
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, not decided.** Nothing here is built. Questions still open are Q15–Q18 in §14.
+**Status: a proposal, not decided.** Nothing here is built. Questions still open are Q15, Q17 and Q18 in §14.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1254,12 +1254,52 @@ The client applies the overlay on top of the base it loaded. Experiments don't m
 
 ### 15.7 Exporting platform and version
 
-This is undecided (Q16). There are two shapes:
-- **Conditions in the file.** One export per pack. Fields that vary carry their overrides, and entities carry where they exist. The client resolves them at startup. There is one set of files, but every client must implement the same specificity rule as Sapwood.
-- **Pre-resolved per target.** The project lists the targets it ships, such as `ios 1.4` and `android 1.4`, and each target gets resolved pack files. A pack that doesn't vary for a target resolves the same as for every other target. Files are named by content hash, so the manifest of each target points at shared files, and only packs that really differ are stored and sent twice. The large project's delivery already works this way: each page variant is a file named by its hash.
+**Decided (2026-12-07): pre-resolved, as for locale.** Each pack exports one file per unique variant.
 
-The leaning is pre-resolved, as for locale. With experiments moved out into overlays, what's left to multiply is platform × version, which is small, and hashing removes most of the duplicates.
+- **A variant** is one value of each dimension other than locale, such as `ios 1.4`. The variants are every combination of the values that are still shipped: active or deprecated, but not retired (§15.8).
+- **For each variant**, the pack's file holds what a client of that variant sees:
+  - fields with their overrides already applied;
+  - only the entities that exist there.
+- **Files are named by content hash.** A pack that resolves the same for several variants is one file, and only packs that really differ are stored and sent more than once. The large project's delivery already works this way: each page variant is a file named by its hash.
+- **Each variant has a manifest** naming its file for each pack. A deprecated variant is marked as such in its manifest.
+- **Locale files** (§15.5) are resolved per variant too, and shared the same way when they come out the same.
+- **The number of files** is what the variants page shows (§15.8): for each pack, how many distinct files it resolves to. Experiments are overlays (§15.6), so they don't multiply anything. What's left to multiply is platform × version, which is small, and hashing removes most of the duplicates.
 
+### 15.8 The variants page
+
+Old client versions can be dropped soon after players move off them, if retiring one is easy and safe. A page of its own, **Variants**, next to Schema, manages which values of each dimension are still valid. Everyone can read it. Changing it needs the Developer role, as a schema change does.
+
+**What it shows**, for each dimension and each of its values:
+- **its state:** active, deprecated or retired;
+- **what depends on it:**
+  - the overrides that name it;
+  - the entities that exist only there;
+  - for `locale`, how complete its translations are;
+- **the variants it is part of**, and how many distinct files each pack resolves to.
+
+`clientVersion` is shown as a timeline, with the oldest version still shipped marked.
+
+**Values move through three states:**
+- **Active:** exported and edited as normal.
+- **Deprecated:** still exported, because old clients still load it. It is shown greyed out. Adding an override that applies only to deprecated values gets a warning. A deprecated value may have a "retire after" date: the page lists the values past their date, as a reminder. Sapwood never retires anything by itself.
+- **Retired:** gone from the data and the export. Retiring is one change with a preview first, made in a task and landed like any other, so it is reviewed. History keeps everything it removed, so reverting the commit brings it all back.
+
+**What retiring does:**
+- **An unordered value**, such as the platform `switch`:
+  - the overrides that name it are removed;
+  - the value comes off the lists of where entities exist;
+  - entities that existed only there are deleted. Anything that refers to them existed only there too, by containment (§15.3), so it goes with them. The preview lists all of it.
+- **Old client versions.** Retiring every version below 1.4 makes 1.4 the oldest. The data gets simpler as it does:
+  - a "from 1.4 on" override covers every version still shipped, so it becomes the base value, and the old base value goes;
+  - an override from an earlier version on stops being needed;
+  - entities that existed only before 1.4 are deleted;
+  - ranges that started before 1.4 lose their lower bound.
+- **A locale:** its translations are removed.
+- **Formulas** that read anything removed show `#REF!`. The preview lists them first, as moving entities does (§7.4).
+
+**Adding a value** happens on the same page. A new client version goes at the end of the timeline. Overrides "from" earlier versions already cover it, so nothing is copied. A new platform or locale starts with no overrides: it sees the base values, or its locale's fallback chain.
+
+### 15.9 Importing the large project's variants
 ### 15.8 Importing the large project's variants
 
 How its variant maps map onto this design:
@@ -1275,7 +1315,7 @@ How its variant maps map onto this design:
 | Experiment columns and rows | Experiment arms |
 | Map priority | Specificity. Where the priorities settle an overlap that specificity doesn't, the importer adds the override for the overlap and reports it |
 
-### 15.9 Order of work
+### 15.10 Order of work
 
 1. **Dimensions, with locale first:**
    - the schema;
@@ -1288,8 +1328,9 @@ How its variant maps map onto this design:
    - breakpoints on ordered dimensions;
    - where an entity exists;
    - containment validation;
-   - export, once Q16 is decided.
+   - export per unique variant;
+   - the variants page, with deprecation and retiring.
 3. **Experiments.**
 4. **The large project's importer**, done on the converter's side.
 
-New storage is a database migration. On the large-projects line that is version 7.
+New storage is a database migration: version 7.
