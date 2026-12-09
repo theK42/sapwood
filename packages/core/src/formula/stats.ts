@@ -228,7 +228,7 @@ STATS["MODE.SNGL"] = (args, ctx) => {
   for (const a of args) {
     const xs = numberList(a, ctx.eval(a));
     if (isErr(xs)) return xs;
-    all.push(...xs);
+    for (const x of xs) all.push(x); // one by one: a column can be past the stack's limit
   }
   const count = new Map<number, number>();
   for (const x of all) count.set(x, (count.get(x) ?? 0) + 1);
@@ -282,7 +282,7 @@ function allNumbers(args: Expr[], ctx: Ctx): number[] | FError {
   for (const a of args) {
     const xs = numberList(a, ctx.eval(a));
     if (isErr(xs)) return xs;
-    out.push(...xs);
+    for (const x of xs) out.push(x);
   }
   return out;
 }

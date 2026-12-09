@@ -391,7 +391,7 @@ export function validate(project: Project): Validation {
   const rules = project.schema.schema.rules;
   if (rules.length) {
     const active = heldActive(project, h);
-    for (const r of rules) issues.push(...runRule(project, r, active, uniqueIn(h)).issues);
+    for (const r of rules) for (const i of runRule(project, r, active, uniqueIn(h)).issues) issues.push(i); // one by one: a rule can find 800k
   }
 
   let errors = 0;

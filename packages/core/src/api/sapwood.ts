@@ -488,7 +488,7 @@ export class Sapwood {
       for (const t of types) {
         const rows = heldTypeRows(this.project, s.id, t);
         if (!rows) return null;
-        on.push(...rows);
+        for (const r of rows) on.push(r); // not push(...rows): a sheet can hold 800k of a type, past the stack's limit
       }
       if (types.length > 1) on.sort((a, b) => a.pos - b.pos);
       for (const r of on) out.push({ sheet: s.id, row: r.row });
