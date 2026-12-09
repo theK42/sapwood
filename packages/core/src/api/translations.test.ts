@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { docFromJson, docToJson, docsEqual } from "../ops/doc.ts";
 import { ApiError, Sapwood, type ApiErrorCode } from "./sapwood.ts";
+import { basisOf } from "../project/translations.ts";
 
 const SCHEMA = `
 dimensions:
@@ -233,6 +234,12 @@ describe("reading as a locale sees it", () => {
     expect(s.get("sword", { locale: "en" }).displayName).toBe("Long sword");
     expect(s.query("Weapon", { locale: "fr" }).map((e) => e.displayName)).toEqual(["Épée", "Bow", "Axe"]);
     expect(fails("bad-value", () => s.get("sword", { locale: "es" }))).toMatch(/isn't one of the schema's locales/);
+  });
+});
+
+describe("stale marks' hash", () => {
+  it("is fixed: other implementations must compute the same", () => {
+    expect([basisOf(""), basisOf("Sword"), basisOf("Épée 🗡")]).toEqual(["488bdcb81aee8d83", "adb98379131d71b8", "19d67c12a983825f"]);
   });
 });
 

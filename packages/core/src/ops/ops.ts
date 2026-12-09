@@ -9,6 +9,7 @@ import { sameContent, type Content } from "../formula/content.ts";
 import { anchorIndex, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
 import { CellStore } from "./cellstore.ts";
+import { formatInterner } from "./doc.ts";
 import { axisOf, cellKey, OpError, hasId, insertInto, isLive, own, placeInMap, posIn, takeOut, sheetContents, siblingBefore, splitCellKey, type Axis, type Doc, type Format, type RowFlag, type SheetContents, type SheetDoc } from "./doc.ts";
 import type { Id } from "../schema/model.ts";
 import { renameEnumMemberOps, renameFieldOps, renameIdWrites, renameTypeOps } from "./rename.ts";
@@ -147,7 +148,7 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
       }
       const prev = s.formats.get(k) ?? null;
       if (op.format === null || !Object.keys(op.format).length) s.formats.delete(k);
-      else s.formats.set(k, { ...op.format });
+      else s.formats.set(k, sharedFormat(op.format));
       return [{ ...op, format: prev }];
     }
     case "insert": {
@@ -396,3 +397,6 @@ function checkPackName(doc: Doc, name: string): void {
   if (!name.trim()) throw new OpError("A pack needs a name");
   for (const p of doc.packs.values()) if (p.name === name) throw new OpError(`There is already a pack called ${name}`);
 }
+
+/** Formats set one after another that are equal share one object (doc.ts, formatInterner). */
+const sharedFormat = formatInterner();

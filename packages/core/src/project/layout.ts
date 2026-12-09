@@ -185,12 +185,23 @@ export function translationColumns(schema: ResolvedSchema, sheet: Pick<SheetDoc,
   const custom = sheet.layouts.get(type);
   const t = schema.types.get(type);
   if (!custom || !t || !schema.locale) return [];
-  return custom.filter((c) => {
-    if (!isTranslation(c) || sheet.cols.dead.has(c.col)) return false;
-    const f = t.fields.find((x) => x.def.id === c.field);
-    return !!f && translationProblem(schema, f.def, c.locale!) === null;
-  });
+  // Read for every row: worked out once per layout and schema (a layout is replaced, never changed).
+  let known = validTranslations.get(custom);
+  if (known?.schema !== schema) {
+    known = {
+      schema,
+      cols: Object.freeze(custom.filter((c) => {
+        if (!isTranslation(c)) return false;
+        const f = t.fields.find((x) => x.def.id === c.field);
+        return !!f && translationProblem(schema, f.def, c.locale!) === null;
+      })) as Layout,
+    };
+    validTranslations.set(custom, known);
+  }
+  const dead = sheet.cols.dead;
+  return dead.size === 0 ? known.cols : known.cols.filter((c) => !dead.has(c.col));
 }
+const validTranslations = new WeakMap<Layout, { schema: ResolvedSchema; cols: Layout }>();
 
 /** The layout and its translation columns: what a sheet's header names. */
 export const fullLayout = (schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout => [

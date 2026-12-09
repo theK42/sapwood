@@ -445,8 +445,42 @@ export function docFromJson(json: unknown): Doc {
     sheets: new Map(
       j.sheets!.map((s) => [
         s.id,
-        { id: s.id, name: s.name, pack: s.pack, kind: s.kind, rows: axis(s.rows), cols: axis(s.cols), cells: new CellStore(s.cells), formats: new Map(s.formats), layouts: new Map(s.layouts), rowFlags: new Map((s.rowFlags ?? []).map(([r, f]) => [r, new Set(f)])) },
+        { id: s.id, name: s.name, pack: s.pack, kind: s.kind, rows: axis(s.rows), cols: axis(s.cols), cells: new CellStore(s.cells), formats: internedFormats(s.formats), layouts: new Map(s.layouts), rowFlags: new Map((s.rowFlags ?? []).map(([r, f]) => [r, new Set(f)])) },
       ]),
     ),
   };
+}
+
+/**
+ * Formats as they're stored: one equal to the last one given is that one, so a row's
+ * translations, each holding the same stale mark (§15.5), share one object instead of 15.
+ * Shared ones are frozen: a stored format is replaced, never changed in place.
+ */
+export function formatInterner(): (f: Format) => Format {
+  let last: Format | null = null;
+  return (f) => {
+    if (last !== null && sameFlat(f, last)) return last;
+    return (last = Object.isFrozen(f) ? f : Object.freeze({ ...f }));
+  };
+}
+
+/** The same keys with the same values, compared as stableJson would compare them; without serializing either (12M of them on a large project). */
+function sameFlat(a: Format, b: Format): boolean {
+  if (a === b) return true;
+  let n = 0;
+  for (const k in a) {
+    const x = a[k];
+    const y = b[k];
+    if (x !== y && (typeof x !== "object" || x === null || typeof y !== "object" || y === null || stableJson(x) !== stableJson(y))) return false;
+    n++;
+  }
+  for (const k in b) if (--n < 0 || !(k in a)) return false;
+  return n === 0;
+}
+
+function internedFormats(entries: Iterable<[string, Format]>): Map<string, Format> {
+  const intern = formatInterner();
+  const out = new Map<string, Format>();
+  for (const [k, f] of entries) out.set(k, intern(f));
+  return out;
 }

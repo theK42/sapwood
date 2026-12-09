@@ -20,7 +20,7 @@ import type { RowId, SheetId, SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
 import { emptySchema, type Schema } from "../schema/model.ts";
 import { CellStore } from "./cellstore.ts";
-import { type AxisDoc, type Doc, DOC_VERSION, docFromJson, type Format, type PackDoc, type RowFlag, type SheetDoc, splitCellKey, upgradeDocJson } from "./doc.ts";
+import { type AxisDoc, type Doc, DOC_VERSION, docFromJson, type Format, formatInterner, type PackDoc, type RowFlag, type SheetDoc, splitCellKey, upgradeDocJson } from "./doc.ts";
 
 /** About how many rows a piece holds. */
 export const PIECE_ROWS = 2048;
@@ -149,6 +149,7 @@ export function isDocHeaderLine(line: string): boolean {
 export function docFromLines(lines: Iterable<string>): Doc {
   let doc: Doc | undefined;
   let sheet: SheetDoc | undefined;
+  const intern = formatInterner(); // a row's translations share their stale mark
   let n = 0;
   for (const raw of lines) {
     n++;
@@ -181,7 +182,7 @@ export function docFromLines(lines: Iterable<string>): Doc {
       for (const r of p.rows) sheet.rows.order.push(r);
       for (const r of p.dead) sheet.rows.dead.add(r);
       for (const [r, cs] of p.cells) for (const [c, v] of cs) sheet.cells.set(`${r}|${c}`, v);
-      for (const [r, fs] of p.formats) for (const [c, v] of fs) sheet.formats.set(`${r}|${c}`, v);
+      for (const [r, fs] of p.formats) for (const [c, v] of fs) sheet.formats.set(`${r}|${c}`, intern(v));
       for (const [r, fl] of p.rowFlags) sheet.rowFlags.set(r, new Set(fl));
     } else throw new Error(`Line ${n}: not a part of a Sapwood document`);
   }
