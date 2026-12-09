@@ -27,12 +27,13 @@ import { formatSchema, parseSchema } from "../schema/yaml.ts";
 import type { FieldDef, FieldType, RuleDef, Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
-import { canSplit, canSpread, fieldColumns, sheetLayout, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
+import { canSplit, canSpread, fieldColumns, keptTranslations, sheetLayout, translationColumns, translationProblem, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseJson } from "../project/values.ts";
+import { basisOf, isStale, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
 import { formAt, formById, idSuggestions, type FormJson, type IdSuggestionsJson, type IdTarget } from "./form.ts";
@@ -296,7 +297,7 @@ export interface QueryOptions {
   inactive?: boolean;
 }
 
-const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere"]);
+const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere", "$stale", "$confirmed"]);
 /** How long each step of a long validation runs in previewSchemaSteps and checkRuleSteps. */
 const VALIDATION_STEP_MS = 20;
 
@@ -1636,8 +1637,9 @@ export class Sapwood {
     const ops: Op[] = [];
     for (const [name, value] of Object.entries(fields)) {
       if (META.has(name)) continue;
-      ops.push(...this.fieldOps(e, name, value, force));
+      ops.push(...(name.includes("@") ? this.translationOps(e, name, value, fields, force) : this.fieldOps(e, name, value, force)));
     }
+    if ("$confirmed" in fields) ops.push(...this.confirmOps(e, fields.$confirmed, fields));
     if ("$active" in fields) {
       const active = fields.$active;
       if (typeof active !== "boolean") throw new ApiError("bad-value", "$active is true or false");
@@ -1678,7 +1680,8 @@ export class Sapwood {
       this.cellOp(sheet, row, this.colAt(sheet, 2), { v: id }),
     ];
     const e: Entity = { type, id, pack: this.project.wb.sheet(sheet).pack, at: { sheet, row }, active, fields: new Map() };
-    for (const [name, value] of Object.entries(fields)) if (!META.has(name) && value !== null) ops.push(...this.fieldOps(e, name, value, false));
+    for (const [name, value] of Object.entries(fields))
+      if (!META.has(name) && value !== null) ops.push(...(name.includes("@") ? this.translationOps(e, name, value, fields, false) : this.fieldOps(e, name, value, false)));
     return { ops };
   }
 
@@ -1892,6 +1895,78 @@ export class Sapwood {
     return ops;
   }
 
+  /** A translation (§15.5): `field@locale` written, its column added if the sheet has none. */
+  private translationOps(e: Entity, spec: string, value: JsonValue, fields: Record<string, JsonValue>, force: boolean): Op[] {
+    const { def, locale } = this.translationField(e.type, spec);
+    if (value !== null && typeof value !== "string" && !isFormula(value)) throw new ApiError("bad-value", `${spec} is text`);
+    const { sheet, row } = e.at;
+    const col = this.translationColumn(sheet, e.type, def, locale, value !== null);
+    if (col === null) return [];
+    if (!force && !isFormula(value) && this.project.engine.cellById(sheet, row, col).formula)
+      throw new ApiError("formula", `${e.id}.${spec} is computed by a formula (${this.formulaAt(sheet, row, col)}); pass force to replace it`);
+    const content = this.content(sheet, def.type, value, spec);
+    const format = this.project.doc.sheets.get(sheet)!.formats.get(cellKey(row, col)) ?? null;
+    const basis = content === null ? null : basisOf(this.baseText(e, def, fields));
+    const ops: Op[] = [this.cellOp(sheet, row, col, content)];
+    const next = withBasis(format, basis);
+    if (JSON.stringify(next) !== JSON.stringify(format)) ops.push({ kind: "setFormat", sheet, row, col, format: next });
+    return ops;
+  }
+
+  /** Confirm translations still stand (§15.4): each takes the base text as it is now (or as this set makes it) as its basis. */
+  private confirmOps(e: Entity, list: JsonValue | undefined, fields: Record<string, JsonValue>): Op[] {
+    if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) throw new ApiError("bad-value", '$confirmed is a list of translations, such as ["displayName@fr"]');
+    const ops: Op[] = [];
+    for (const spec of list as string[]) {
+      const { def, locale } = this.translationField(e.type, spec);
+      const col = this.translationColumn(e.at.sheet, e.type, def, locale, false);
+      if (col === null || !(spec in fields || this.project.engine.cellById(e.at.sheet, e.at.row, col).value !== null))
+        throw new ApiError("bad-value", `${e.id} has no ${spec} to confirm`);
+      if (spec in fields) continue; // written in this set: it takes the basis already
+      const format = this.project.doc.sheets.get(e.at.sheet)!.formats.get(cellKey(e.at.row, col)) ?? null;
+      ops.push({ kind: "setFormat", sheet: e.at.sheet, row: e.at.row, col, format: withBasis(format, basisOf(this.baseText(e, def, fields))) });
+    }
+    return ops;
+  }
+
+  /** A field's base text as a set leaves it: the value it writes, or the value now. */
+  private baseText(e: Entity, def: FieldDef, fields: Record<string, JsonValue>): string {
+    const v = fields[def.name];
+    if (def.name in fields && !isFormula(v)) return sourceText(v);
+    return sourceText(e.fields.get(def.name)?.value);
+  }
+
+  private translationField(type: string, spec: string): { def: FieldDef; locale: string } {
+    const at = spec.indexOf("@");
+    const name = spec.slice(0, at);
+    const locale = spec.slice(at + 1);
+    const def = this.schema.types.get(type)!.fieldByName.get(name)?.def;
+    if (!def) throw new ApiError("unknown-field", `${type} has no field ${name}`);
+    const why = translationProblem(this.schema, def, locale);
+    if (why) throw new ApiError("bad-value", `${spec}: ${why}`);
+    return { def, locale };
+  }
+
+  /**
+   * The column holding a field's translation into `locale` on a sheet; with none, one made after
+   * the sheet's last column if `add`, else null. Making one pins the layouts of the sheet's
+   * types that have none (as columnsOps does), so the new column shifts no other type's fields.
+   */
+  private translationColumn(sheet: SheetId, type: string, def: FieldDef, locale: string, add: boolean): ColId | null {
+    const doc = () => this.project.doc.sheets.get(sheet)!;
+    const have = translationColumns(this.schema, doc(), type).find((c) => c.field === def.id && c.locale === locale);
+    if (have) return have.col;
+    if (!add) return null;
+    for (const name of this.project.entityTypesOn(sheet))
+      if (!doc().layouts.has(name)) this.stage({ kind: "setLayout", sheet, type: name, layout: this.project.layout(sheet, name) });
+    if (!doc().layouts.has(type)) this.stage({ kind: "setLayout", sheet, type, layout: this.project.layout(sheet, type) });
+    const [col] = this.project.wb.sheet(sheet).cols.freshIds(1);
+    this.stage({ kind: "insert", sheet, axis: "col", after: doc().cols.order.at(-1) ?? null, ids: [col!] });
+    const layout = [...this.project.layout(sheet, type), ...keptTranslations(doc(), type).filter((c) => !(c.field === def.id && c.locale === locale)), { col: col!, field: def.id, path: [], locale }];
+    this.stage({ kind: "setLayout", sheet, type, layout });
+    return col!;
+  }
+
   /** Every sub-field given in a struct value must have a column. */
   private checkCovered(def: FieldDef, v: JsonValue, path: string[], covered: Set<string>, top: string): void {
     if (path.length && covered.has(path.join("."))) return;
@@ -2035,7 +2110,7 @@ export class Sapwood {
     const placed: LayoutColumn[] = made.map((m, i) => ({ ...m, col: cols[i]! }));
     const at = layout.findIndex((c) => c.field === def.id);
     const rest = layout.filter((c) => c.field !== def.id);
-    const next: Layout = at < 0 ? [...rest, ...placed] : [...rest.slice(0, at), ...placed, ...rest.slice(at)];
+    const next: Layout = [...(at < 0 ? [...rest, ...placed] : [...rest.slice(0, at), ...placed, ...rest.slice(at)]), ...keptTranslations(this.project.doc.sheets.get(sheet)!, type)];
     this.stage({ kind: "setLayout", sheet, type, layout: next });
 
     // Clear the old cells, then write each value to the new ones.
@@ -2160,6 +2235,16 @@ export class Sapwood {
         out[f.def.name] = { $invalid: raw === undefined || typeof raw === "object" ? null : raw };
       } else if (v !== null) out[f.def.name] = v;
     }
+    // Translations (§15.5): `field@locale`, and which are stale.
+    const stale: string[] = [];
+    for (const tr of rowTranslations(this.project, e.at.sheet, e.at.row, e.type)) {
+      const key = `${tr.field.name}@${tr.locale}`;
+      if (tr.error !== undefined) out[key] = { $invalid: null };
+      else if (tr.text === null) continue;
+      else out[key] = tr.formula ? { $value: tr.text, $formula: this.formulaAt(e.at.sheet, e.at.row, tr.col) } : tr.text;
+      if (isStale(tr, e.fields.get(tr.field.name)?.value)) stale.push(key);
+    }
+    if (stale.length) out.$stale = stale;
     return out;
   }
 

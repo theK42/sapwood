@@ -321,6 +321,9 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     if (t.pack !== undefined && !t.singleton) issue(`${path}.pack`, '"pack" only applies to singletons; other types live wherever their rows are');
     if (t.singleton && t.pack !== undefined && t.pack === "") issue(`${path}.pack`, "Name the pack");
     out.types.set(t.name, { def: t, ...flatten(t.name, path, t.traits, t.fields) });
+    if (t.singleton)
+      for (const f of out.types.get(t.name)!.fields)
+        if (f.def.varies?.length) issue(`${path}.fields.${f.def.name}.varies`, "A singleton's fields can't vary yet: put the text in an entity, and refer to it");
   }
   // A trait's own flattened set must also be collision-free, even if no type uses it yet.
   for (const t of schema.traits) if (!inCycle.has(t.name)) flatten(`trait ${t.name}`, `traits.${t.name}`, t.traits, t.fields);

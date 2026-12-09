@@ -11,7 +11,7 @@ import { OpError, type Axis, type Format } from "../ops/doc.ts";
 import { numberToCol } from "../formula/parse.ts";
 import { moveFormula } from "../formula/bind.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
-import { columnSpecs, defaultSpecs, sheetLayout, type FieldColumns } from "../project/layout.ts";
+import { columnSpecs, defaultSpecs, fullLayout, sheetLayout, type FieldColumns } from "../project/layout.ts";
 import type { Edit, Project } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
 import type { FieldType } from "../schema/model.ts";
@@ -142,7 +142,7 @@ export class SheetEditor {
     const c = this.colIds[col];
     if (c !== undefined) {
       let m = this.specs.get(type!);
-      if (!m) this.specs.set(type!, (m = columnSpecs(this.project.schema, t, sheetLayout(this.project.schema, this.project.doc.sheets.get(this.sheet)!, type!))));
+      if (!m) this.specs.set(type!, (m = columnSpecs(this.project.schema, t, fullLayout(this.project.schema, this.project.doc.sheets.get(this.sheet)!, type!))));
       return m.get(c) ?? "";
     }
     // A column the sheet doesn't have yet: the default layout's, by position.

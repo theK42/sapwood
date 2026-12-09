@@ -21,7 +21,7 @@ import {
 import { defByName, schemaNodes, siblings, type SchemaDef, type Section } from "../ops/schema.ts";
 import { parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
 import type { ResolvedField, ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
-import { buildLayout, sheetLayout, type Layout, type LayoutColumn } from "./layout.ts";
+import { buildLayout, keptTranslations, sheetLayout, type Layout, type LayoutColumn } from "./layout.ts";
 import { classify, type RowClass } from "./rows.ts";
 import { parseCell, type FieldValue } from "./values.ts";
 
@@ -272,7 +272,9 @@ function readView(schema: ResolvedSchema): Map<string, string> {
       for (const name of u?.variants ?? []) walk({ kind: "struct", name });
     };
     for (const f of t.fields) walk(f.def.type);
-    const view = { def: { ...t.def, fields: undefined }, fields: t.fields.map((f) => [f.from, f.def]), traits: [...t.traits].sort(), deps: [...deps].sort((a, b) => (a[0] < b[0] ? -1 : 1)) };
+    // Its translation columns read by the locales (§15.5): which there are, and which is the base.
+    const locale = schema.locale && t.fields.some((f) => f.def.varies?.includes("locale")) ? [schema.locale.base, ...schema.locale.others] : null;
+    const view = { def: { ...t.def, fields: undefined }, fields: t.fields.map((f) => [f.from, f.def]), traits: [...t.traits].sort(), deps: [...deps].sort((a, b) => (a[0] < b[0] ? -1 : 1)), locale };
     v.set(name, JSON.stringify(view, (k, x) => (k === "description" ? undefined : x)));
   }
   readViews.set(schema, v);
@@ -464,7 +466,9 @@ export class Project {
       case "setCell":
         return e.setContent(op.sheet, op.row, op.col, op.content);
       case "setFormat":
-        return; // formats live in the document only
+        // Formats live in the document only; a translation's holds its basis (§15.4), which validation reads.
+        if (this.isTranslationCol(op.sheet, op.col)) this.forgetReads(op.sheet, [op.row]);
+        return;
       case "insert":
         e.insertIds(op.sheet, op.axis, op.after, op.ids);
         break;
@@ -641,6 +645,17 @@ export class Project {
    * of each row (pinLayouts, schemaTouched), on the largest projects millions of rows. Kept
    * until a cell on the sheet changes, or its rows or first column do.
    */
+  /** The entity types with rows on a data sheet, commented out or not, as column A reads now. */
+  entityTypesOn(sheet: SheetId): Set<string> {
+    const out = new Set<string>();
+    if (this.wb.sheet(sheet).kind !== "data" || this.wb.sheet(sheet).cols.length < 1) return out;
+    for (const text of this.columnATexts(sheet)) {
+      const rc = classify(this.schema, text);
+      if (rc.kind === "entity") out.add(rc.type);
+    }
+    return out;
+  }
+
   private columnATexts(sheet: SheetId): ReadonlySet<string> {
     const s = this.wb.sheet(sheet);
     const colA = s.cols.idAt(1);
@@ -741,6 +756,12 @@ export class Project {
 
   layout(sheet: SheetId, type: string): Layout {
     return sheetLayout(this.schema, this.doc.sheets.get(sheet)!, type);
+  }
+
+  /** Whether a column holds translations (§15.5) for some type on the sheet. */
+  private isTranslationCol(sheet: SheetId, col: ColId): boolean {
+    for (const l of this.doc.sheets.get(sheet)?.layouts.values() ?? []) for (const c of l) if (c.col === col && c.locale !== undefined) return true;
+    return false;
   }
 
   /** Tell the engine which column holds each single-cell field, for `ENTITY(id).field`. */
@@ -855,7 +876,9 @@ export class Project {
         const fresh = t.fields.filter((f) => !known.has(f.def.id));
         const live = s.cols.liveIds();
         const at = (c: LayoutColumn) => live.indexOf(c.col) + 1;
-        let pos = Math.max(2, ...layout.map(at)) + 1;
+        // A custom layout's translation columns (§15.5) stay, and new fields go after them too.
+        const translations = custom ? keptTranslations(doc, key) : [];
+        let pos = Math.max(2, ...layout.map(at), ...translations.map(at)) + 1;
         const freshAt = fresh.map(() => pos++);
         if (custom && !fresh.length) continue; // removed fields already drop out of custom layouts
         // Already the new default: fields in order, one whole column each, from C.
@@ -868,7 +891,7 @@ export class Project {
           while (s.cols.length + extra.length < p) extra.push(...s.cols.freshIds(1));
           layout.push({ col: p <= s.cols.length ? s.cols.idAt(p) : extra[p - s.cols.length - 1]!, field: f.def.id, path: [] });
         });
-        pins.push({ kind: "setLayout", sheet: s.id, type: key, layout });
+        pins.push({ kind: "setLayout", sheet: s.id, type: key, layout: [...layout, ...translations] });
       }
       if (extra.length) out.push({ kind: "insert", sheet: s.id, axis: "col", after: doc.cols.order.at(-1) ?? null, ids: extra });
       out.push(...pins);

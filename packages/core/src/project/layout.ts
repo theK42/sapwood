@@ -4,7 +4,11 @@
 // A column holds one of:
 //  - a whole field (`cooldown`), including lists, structs and unions as JSON;
 //  - one sub-field of a flattened struct (`price.amount`);
-//  - one element of a list spread over repeated columns (`projectiles[0]`).
+//  - one element of a list spread over repeated columns (`projectiles[0]`);
+//  - a localized field's text in one locale other than the base (`displayName@fr`, §15.5).
+//
+// Translation columns are read apart: `sheetLayout` leaves them out, so everything that
+// reads a field's value (entities, formulas, validation) reads the base locale's column.
 //
 // Layouts are stored against stable IDs: columns by column ID and fields by field ID,
 // so moving columns or renaming fields never breaks them.
@@ -22,7 +26,11 @@ export interface LayoutColumn {
   path: string[];
   /** Element of a repeated-column list. */
   index?: number;
+  /** A translation: the field's text in this locale (never the base). */
+  locale?: string;
 }
+
+export const isTranslation = (c: LayoutColumn): boolean => c.locale !== undefined;
 
 export type Layout = LayoutColumn[];
 
@@ -48,11 +56,20 @@ export function buildLayout(
   specs.forEach((spec, i) => {
     if (spec === "") return; // a deliberately unmapped (scratch) column
     if (cols[i] === undefined) return; // the sheet doesn't have this column yet
-    const m = /^([A-Za-z_]\w*)((?:\.[A-Za-z_]\w*)*)(?:\[(\d+)\])?$/.exec(spec.trim());
-    if (!m) return errors.push({ spec, message: `"${spec}" isn't a column: write field, field.sub or field[0]` });
-    const [, name, rest, idx] = m;
+    const m = /^([A-Za-z_]\w*)((?:\.[A-Za-z_]\w*)*)(?:\[(\d+)\])?(?:@([A-Za-z0-9][A-Za-z0-9_-]*))?$/.exec(spec.trim());
+    if (!m) return errors.push({ spec, message: `"${spec}" isn't a column: write field, field.sub, field[0] or field@locale` });
+    const [, name, rest, idx, locale] = m;
     const top = type.fieldByName.get(name!);
     if (!top) return errors.push({ spec, message: `${type.def.name} has no field "${name}"` });
+    if (locale !== undefined) {
+      if (rest || idx !== undefined) return errors.push({ spec, message: `"${spec}": a translation is of a whole field, such as ${name}@${locale}` });
+      const why = translationProblem(schema, top.def, locale);
+      if (why) return errors.push({ spec, message: why });
+      const key = `${top.def.id}@${locale}`;
+      if (seen.has(key)) return errors.push({ spec, message: `"${spec}" appears twice` });
+      seen.add(key);
+      return layout.push({ col: cols[i]!, field: top.def.id, path: [], locale });
+    }
     let def: FieldDef = top.def;
     const path: string[] = [];
     for (const sub of (rest ?? "").split(".").filter(Boolean)) {
@@ -73,7 +90,7 @@ export function buildLayout(
     layout.push(col);
   });
   // A field can be one whole column, or split, but not both.
-  const whole = new Set(layout.filter((c) => !c.path.length && c.index === undefined).map((c) => c.field));
+  const whole = new Set(layout.filter((c) => !c.path.length && c.index === undefined && !isTranslation(c)).map((c) => c.field));
   for (const c of layout)
     if ((c.path.length || c.index !== undefined) && whole.has(c.field)) {
       const name = type.fields.find((f) => f.def.id === c.field)!.def.name;
@@ -96,9 +113,19 @@ export function columnSpecs(schema: ResolvedSchema, type: ResolvedType, layout: 
       spec += `.${f.name}`;
       def = f;
     }
-    out.set(c.col, c.index === undefined ? spec : `${spec}[${c.index}]`);
+    out.set(c.col, c.locale !== undefined ? `${spec}@${c.locale}` : c.index === undefined ? spec : `${spec}[${c.index}]`);
   }
   return out;
+}
+
+/** Why a field can't have a column for `locale`, or null if it can. */
+export function translationProblem(schema: ResolvedSchema, def: FieldDef, locale: string): string | null {
+  if (!def.varies?.includes("locale")) return `"${def.name}" isn't localized: add varies: [locale] to it in the schema`;
+  const loc = schema.locale;
+  if (!loc) return "The schema declares no locales";
+  if (locale === loc.base) return `${locale} is the base locale: its text is in ${def.name}'s own column`;
+  if (!loc.others.includes(locale)) return `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`;
+  return null;
 }
 
 /**
@@ -144,7 +171,38 @@ export function sheetLayout(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layou
   if (custom) {
     // A field the type no longer has (removed, §5.9) holds nothing: its column is scratch.
     const fields = new Set(t.fields.map((f) => f.def.id));
-    return custom.filter((c) => !sheet.cols.dead.has(c.col) && fields.has(c.field));
+    return custom.filter((c) => !isTranslation(c) && !sheet.cols.dead.has(c.col) && fields.has(c.field));
   }
   return buildLayout(schema, t, defaultSpecs(t), liveIds(sheet.cols).slice(2)).layout;
+}
+
+/**
+ * The translation columns in force for `type` on a sheet (§15.5): those of its custom layout
+ * whose field is still localized and whose locale is still one of the schema's, other than
+ * the base. The rest hold nothing: their cells are scratch until the locale comes back.
+ */
+export function translationColumns(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout {
+  const custom = sheet.layouts.get(type);
+  const t = schema.types.get(type);
+  if (!custom || !t || !schema.locale) return [];
+  return custom.filter((c) => {
+    if (!isTranslation(c) || sheet.cols.dead.has(c.col)) return false;
+    const f = t.fields.find((x) => x.def.id === c.field);
+    return !!f && translationProblem(schema, f.def, c.locale!) === null;
+  });
+}
+
+/** The layout and its translation columns: what a sheet's header names. */
+export const fullLayout = (schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout => [
+  ...sheetLayout(schema, sheet, type),
+  ...translationColumns(schema, sheet, type),
+];
+
+/**
+ * A custom layout's translation columns as they are, valid now or not: kept when the rest of
+ * the layout is written again (a field added, a field's columns changed), so a locale taken
+ * out of the schema and put back finds its columns where they were.
+ */
+export function keptTranslations(sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout {
+  return (sheet.layouts.get(type) ?? []).filter((c) => isTranslation(c) && !sheet.cols.dead.has(c.col));
 }

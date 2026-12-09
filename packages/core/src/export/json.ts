@@ -1,4 +1,6 @@
-// JSON export (DESIGN §10): one file per pack plus a manifest.
+// JSON export (DESIGN §10): one file per pack plus a manifest. With locales (§15.5), each
+// pack's localized fields go in a file per locale instead, `<pack>.<locale>.json`, in the same
+// `types → id → fields` shape, each text already resolved through the locale's fallbacks.
 //
 // Deterministic: the same project state gives byte-identical files. Types and entity
 // IDs are sorted, fields follow schema order, and nothing depends on the clock (the
@@ -12,6 +14,7 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 import { parseCell, Json, Ref, type FieldValue } from "../project/values.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
+import { resolveText, rowTranslations, sourceText } from "../project/translations.ts";
 import { Sha256 } from "./sha256.ts";
 
 export interface ExportOptions {
@@ -166,23 +169,49 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
   const out = (type: FieldType, x: FieldValue): JsonOut => valueJson(schema, type, x, { ref, defaults: true });
   const defaultOf = (f: FieldDef): FieldValue | undefined => fieldDefault(schema, f);
 
-  // ---- entities by pack, then type, then ID
+  // ---- entities by pack, then type, then ID; localized fields by locale, then pack, type and ID
+  const locale = schema.locale;
+  const localized = (f: FieldDef): boolean => locale !== null && f.varies?.includes("locale") === true;
   const packs = new Map<PackId, Map<string, Map<string, JsonOut>>>();
+  const texts = new Map<string, Map<PackId, Map<string, Map<string, JsonOut>>>>();
   for (const p of project.wb.packs.keys()) packs.set(p, new Map());
+  for (const l of locale?.values ?? []) texts.set(l, new Map([...project.wb.packs.keys()].map((p) => [p, new Map()])));
   for (const e of v.projection.entities) {
     if (!e.active || e.id === null) continue;
     const byType = packs.get(e.pack)!;
     if (!byType.has(e.type)) byType.set(e.type, new Map());
     byType.get(e.type)!.set(e.id, entityJson(e));
+    if (locale && schema.types.get(e.type)!.fields.some((f) => localized(f.def))) localize(e);
   }
   function entityJson(e: Entity): JsonOut {
     const t = schema.types.get(e.type)!;
     const res: { [k: string]: JsonOut } = {};
     for (const f of t.fields) {
+      if (localized(f.def)) continue;
       const val = e.fields.get(f.def.name)?.value ?? defaultOf(f.def);
       if (val !== undefined) res[f.def.name] = out(f.def.type, val);
     }
     return res;
+  }
+  /** An entity's localized fields into each locale's file, through the fallbacks. */
+  function localize(e: Entity): void {
+    const t = schema.types.get(e.type)!;
+    const byField = new Map<string, Map<string, string>>();
+    for (const tr of rowTranslations(project, e.at.sheet, e.at.row, e.type))
+      if (tr.text !== null) (byField.get(tr.field.name) ?? byField.set(tr.field.name, new Map()).get(tr.field.name)!).set(tr.locale, tr.text);
+    for (const l of locale!.values) {
+      const res: { [k: string]: JsonOut } = {};
+      for (const f of t.fields) {
+        if (!localized(f.def)) continue;
+        const val = e.fields.get(f.def.name)?.value ?? defaultOf(f.def);
+        const text = resolveText(schema, l, val === undefined ? null : sourceText(val), byField.get(f.def.name) ?? new Map());
+        if (text !== null) res[f.def.name] = text;
+      }
+      if (!Object.keys(res).length) continue;
+      const byType = texts.get(l)!.get(e.pack)!;
+      if (!byType.has(e.type)) byType.set(e.type, new Map());
+      byType.get(e.type)!.set(e.id!, res);
+    }
   }
 
   // ---- singletons, into their pack; a singleton with no entries is omitted (§10.1)
@@ -210,7 +239,7 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
 
   // ---- files, packs in tree order (parents first, siblings by name)
   const files: ExportFile[] = [];
-  const listed: { name: string; parent: string | null; file: string; sha256: string }[] = [];
+  const listed: { name: string; parent: string | null; file: string; sha256: string; locales?: { [l: string]: JsonOut } }[] = [];
   for (const pack of treeOrder(project)) {
     const p = project.wb.packs.get(pack)!;
     const doc: { [k: string]: JsonOut } = { pack: p.name, parent: p.parent };
@@ -220,7 +249,19 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
     if (s) doc.singletons = sorted(s, (x) => x);
     const f = fileOf(`${p.name}.json`, prettyParts(doc));
     files.push(f);
-    listed.push({ name: p.name, parent: p.parent, file: f.path, sha256: f.sha256 });
+    const entry: (typeof listed)[number] = { name: p.name, parent: p.parent, file: f.path, sha256: f.sha256 };
+    if (locale) {
+      entry.locales = {};
+      for (const l of locale.values) {
+        const ld: { [k: string]: JsonOut } = { pack: p.name, locale: l };
+        if (opts.commit !== undefined) ld.commit = opts.commit;
+        ld.types = sorted(texts.get(l)!.get(pack)!, (byId) => sorted(byId, (x) => x));
+        const lf = fileOf(`${p.name}.${l}.json`, prettyParts(ld));
+        files.push(lf);
+        entry.locales[l] = { file: lf.path, sha256: lf.sha256 };
+      }
+    }
+    listed.push(entry);
   }
   const manifest: { [k: string]: JsonOut } = {};
   if (opts.branch !== undefined) manifest.branch = opts.branch;
@@ -228,6 +269,7 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
   if (opts.exportedAt !== undefined) manifest.exportedAt = opts.exportedAt;
   if (opts.schemaVersion !== undefined) manifest.schemaVersion = opts.schemaVersion;
   if (v.errors > 0) manifest.invalid = { errors: v.errors };
+  if (locale) manifest.locales = { base: locale.base, values: locale.values };
   manifest.packs = listed;
   files.unshift(exportFile("manifest.json", JSON.stringify(manifest, null, 2) + "\n"));
   return files;

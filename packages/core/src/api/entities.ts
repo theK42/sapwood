@@ -7,7 +7,7 @@
 // so none of this reads every row.
 
 import type { PackId, RowId, SheetId } from "../formula/model.ts";
-import { columnSpecs, defaultSpecs, sheetLayout } from "../project/layout.ts";
+import { columnSpecs, defaultSpecs, fullLayout, sheetLayout } from "../project/layout.ts";
 import type { Project } from "../project/project.ts";
 import { heldTypeRows, validationProgress, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { formAt, type FormJson } from "./form.ts";
@@ -122,7 +122,7 @@ export function typeView(project: Project, type: string): TypeViewJson | null {
     if (issues?.size) for (const r of rows) for (const i of issues.get(r.row) ?? []) i.level === "error" ? errors++ : warnings++;
     const colIndex = new Map(project.wb.sheet(sheet).cols.liveIds().map((id, i) => [id, i]));
     const cols: Record<string, number> = {};
-    for (const [col, spec] of columnSpecs(project.schema, t, sheetLayout(project.schema, project.doc.sheets.get(sheet)!, type))) {
+    for (const [col, spec] of columnSpecs(project.schema, t, fullLayout(project.schema, project.doc.sheets.get(sheet)!, type))) {
       const i = colIndex.get(col);
       if (i === undefined) continue;
       cols[spec] = i;

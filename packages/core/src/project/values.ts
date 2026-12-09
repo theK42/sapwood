@@ -232,6 +232,6 @@ function showJson(j: unknown): string {
   return s === undefined ? String(j) : s.length > 40 ? s.slice(0, 40) + "…" : s;
 }
 
-function errorText(e: FError): string {
+export function errorText(e: FError): string {
   return e.detail ? `${e.code} ${e.detail}` : e.code;
 }

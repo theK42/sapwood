@@ -1,0 +1,208 @@
+// Translations through the API (DESIGN §15.4, §15.5): columns per locale, read and written as
+// `field@locale`, checked, and marked stale when the base text changes.
+
+import { describe, expect, it } from "vitest";
+import { docFromJson, docToJson, docsEqual } from "../ops/doc.ts";
+import { ApiError, Sapwood, type ApiErrorCode } from "./sapwood.ts";
+
+const SCHEMA = `
+dimensions:
+  locale: { values: [en, fr, de, pt, pt-BR], base: en, fallback: { pt-BR: pt } }
+types:
+  Weapon:
+    fields:
+      displayName: { type: string, varies: [locale], required: true, maxLength: 12 }
+      damage: int
+  Ammo:
+    fields:
+      label: { type: string, varies: [locale] }
+      speed: int
+      weight: int
+`;
+
+const load = () =>
+  Sapwood.load(SCHEMA, {
+    sheets: [
+      {
+        name: "Weapons",
+        layouts: { Weapon: ["displayName", "damage", "displayName@fr"] },
+        rows: [
+          ["Weapon", "sword", "Sword", 10, "Épée"],
+          ["Weapon", "bow", "Bow", 4, ""],
+        ],
+      },
+      {
+        name: "Mixed",
+        rows: [
+          ["Ammo", "arrow", "Arrow", 3, 1],
+          ["Weapon", "axe", "Axe", 12],
+        ],
+      },
+    ],
+  });
+
+function fails(code: ApiErrorCode, fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    expect(e).toBeInstanceOf(ApiError);
+    expect((e as ApiError).code).toBe(code);
+    return (e as ApiError).message;
+  }
+  throw new Error(`expected ${code}`);
+}
+
+const issues = (s: Sapwood, code?: string) => s.validate().issues.filter((i) => code === undefined || i.code === code);
+
+describe("translation columns", () => {
+  it("read as field@locale, apart from the field's own value", () => {
+    const s = load();
+    expect(s.get("sword")).toMatchObject({ displayName: "Sword", "displayName@fr": "Épée", damage: 10 });
+    expect(s.get("bow")).not.toHaveProperty("displayName@fr");
+    expect(s.validate().errors).toBe(0);
+  });
+
+  it("are refused for the base locale, an unknown one, or a field that isn't localized", () => {
+    expect(() => Sapwood.load(SCHEMA, { sheets: [{ name: "W", layouts: { Weapon: ["displayName", "displayName@en"] }, rows: [] }] })).toThrow(/base locale/);
+    const s = load();
+    expect(fails("bad-value", () => s.set("sword", { "displayName@es": "Espada" }))).toMatch(/"es" isn't one of the schema's locales/);
+    expect(fails("bad-value", () => s.set("sword", { "damage@fr": "10" }))).toMatch(/isn't localized/);
+    expect(fails("unknown-field", () => s.set("sword", { "nom@fr": "x" }))).toMatch(/no field nom/);
+    expect(fails("bad-value", () => s.set("sword", { "displayName@fr": 3 }))).toMatch(/is text/);
+  });
+
+  it("are added by a set, after the sheet's last column, shifting no other type's fields", () => {
+    const s = load();
+    s.set("axe", { "displayName@de": "Axt" });
+    s.set("arrow", { "label@fr": "Flèche" });
+    expect(s.get("axe")).toMatchObject({ displayName: "Axe", damage: 12, "displayName@de": "Axt" });
+    expect(s.get("arrow")).toMatchObject({ label: "Arrow", speed: 3, weight: 1, "label@fr": "Flèche" });
+    // A new Ammo field goes after every column of the type, translations too.
+    s.applySchema(s.schemaYaml().replace(/( +)weight: .*\n/, (line, pad: string) => `${line}${pad}rarity: int\n`));
+    s.set("arrow", { rarity: 2 });
+    expect(s.get("arrow")).toMatchObject({ label: "Arrow", weight: 1, rarity: 2, "label@fr": "Flèche" });
+    expect(s.get("axe")).toMatchObject({ displayName: "Axe", damage: 12, "displayName@de": "Axt" });
+  });
+
+  it("are written by create too, and cleared with null", () => {
+    const s = load();
+    s.create("Weapon", { $id: "spear", displayName: "Spear", "displayName@fr": "Lance" }, { sheet: "Weapons" });
+    expect(s.get("spear")).toMatchObject({ "displayName@fr": "Lance" });
+    expect(s.get("spear").$stale).toBeUndefined();
+    s.set("spear", { "displayName@fr": null });
+    expect(s.get("spear")).not.toHaveProperty("displayName@fr");
+  });
+
+  it("are checked as the field's text is, bar presence", () => {
+    const s = load();
+    s.set("sword", { "displayName@fr": "Épée très longue" });
+    const [i] = issues(s, "field.constraint");
+    expect(i).toMatchObject({ level: "error", message: "displayName@fr: must be at most 12 characters" });
+    expect(i).toMatchObject({ sheet: "Weapons", cell: "E1" });
+  });
+
+  it("go out of use when their locale leaves the schema, and come back with it", () => {
+    const s = load();
+    const yaml = s.schemaYaml();
+    s.applySchema(yaml.replace("values: [en, fr, de, pt, pt-BR]", "values: [en, de, pt, pt-BR]"));
+    expect(s.get("sword")).not.toHaveProperty("displayName@fr");
+    s.applySchema(yaml);
+    expect(s.get("sword")).toMatchObject({ "displayName@fr": "Épée" });
+  });
+});
+
+describe("stale translations", () => {
+  const written = () => {
+    const s = load();
+    s.set("sword", { "displayName@fr": "Épée" }); // written through the API: it has a basis
+    return s;
+  };
+
+  it("are marked when the base text changes, and not before", () => {
+    const s = written();
+    expect(s.get("sword").$stale).toBeUndefined();
+    expect(issues(s, "translation.stale")).toEqual([]);
+    s.set("sword", { displayName: "Long sword" });
+    expect(s.get("sword").$stale).toEqual(["displayName@fr"]);
+    const [w] = issues(s, "translation.stale");
+    expect(w).toMatchObject({ level: "warning", sheet: "Weapons", cell: "E1" });
+    expect(w!.message).toMatch(/displayName@fr was translated from other text/);
+  });
+
+  it("are cleared by confirming, by editing, or by the base changing back", () => {
+    const s = written();
+    s.set("sword", { displayName: "Long sword" });
+    s.set("sword", { $confirmed: ["displayName@fr"] });
+    expect(s.get("sword").$stale).toBeUndefined();
+    s.set("sword", { displayName: "Sword" });
+    expect(s.get("sword").$stale).toEqual(["displayName@fr"]);
+    s.set("sword", { "displayName@fr": "Épée longue" });
+    expect(s.get("sword").$stale).toBeUndefined();
+    s.set("sword", { displayName: "Blade" });
+    s.set("sword", { displayName: "Sword" });
+    expect(s.get("sword").$stale).toBeUndefined();
+  });
+
+  it("take the new base when it's written in the same set", () => {
+    const s = written();
+    s.set("sword", { displayName: "Long sword", "displayName@fr": "Épée longue" });
+    expect(s.get("sword").$stale).toBeUndefined();
+    s.set("sword", { displayName: "Blade", $confirmed: ["displayName@fr"] });
+    expect(s.get("sword").$stale).toBeUndefined();
+  });
+
+  it("come back with undo", () => {
+    const s = written();
+    s.set("sword", { displayName: "Long sword" });
+    s.set("sword", { $confirmed: ["displayName@fr"] });
+    s.undo();
+    expect(s.get("sword").$stale).toEqual(["displayName@fr"]);
+  });
+
+  it("can't confirm what isn't there", () => {
+    const s = written();
+    expect(fails("bad-value", () => s.set("bow", { $confirmed: ["displayName@fr"] }))).toMatch(/no displayName@fr to confirm/);
+    expect(fails("bad-value", () => s.set("bow", { $confirmed: "displayName@fr" }))).toMatch(/list of translations/);
+  });
+
+  it("aren't marked without a basis (text pasted in from elsewhere)", () => {
+    const s = load();
+    s.set("sword", { displayName: "Long sword" });
+    expect(s.get("sword").$stale).toBeUndefined();
+  });
+
+  it("keep their basis through the document's stored form", () => {
+    const s = written();
+    s.set("sword", { displayName: "Long sword" });
+    const doc = docFromJson(JSON.parse(JSON.stringify(docToJson(s.doc))));
+    expect(docsEqual(doc, s.doc)).toBe(true);
+    expect(Sapwood.fromDoc(doc).get("sword").$stale).toEqual(["displayName@fr"]);
+  });
+});
+
+describe("export per locale", () => {
+  it("leaves localized fields out of the pack's file, and writes a file per locale, resolved through the fallbacks", () => {
+    const s = load();
+    s.set("sword", { "displayName@pt": "Espada" });
+    s.set("axe", { "displayName@pt-BR": "Machado" });
+    const files = new Map(s.export({ refs: "id" }).map((f) => [f.path, JSON.parse(f.parts.join(""))]));
+    expect([...files.keys()]).toEqual(["manifest.json", "root.json", "root.en.json", "root.fr.json", "root.de.json", "root.pt.json", "root.pt-BR.json"]);
+    expect(files.get("root.json").types.Weapon.sword).toEqual({ damage: 10 });
+    expect(files.get("root.en.json")).toEqual({
+      pack: "root",
+      locale: "en",
+      types: { Ammo: { arrow: { label: "Arrow" } }, Weapon: { axe: { displayName: "Axe" }, bow: { displayName: "Bow" }, sword: { displayName: "Sword" } } },
+    });
+    const name = (l: string, id: string) => files.get(`root.${l}.json`).types.Weapon[id].displayName;
+    expect([name("fr", "sword"), name("fr", "bow"), name("de", "sword")]).toEqual(["Épée", "Bow", "Sword"]);
+    expect([name("pt-BR", "sword"), name("pt-BR", "axe"), name("pt", "axe")]).toEqual(["Espada", "Machado", "Axe"]);
+    const m = files.get("manifest.json");
+    expect(m.locales).toEqual({ base: "en", values: ["en", "fr", "de", "pt", "pt-BR"] });
+    expect(m.packs[0].locales.fr).toEqual({ file: "root.fr.json", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  });
+
+  it("is as before for a schema with no locales", () => {
+    const s = Sapwood.load("types: { A: { fields: { x: string } } }", { sheets: [{ name: "A", rows: [["A", "a", "hi"]] }] });
+    expect(s.export().map((f) => f.path)).toEqual(["manifest.json", "root.json"]);
+  });
+});

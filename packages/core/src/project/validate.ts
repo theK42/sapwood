@@ -13,6 +13,7 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChanges, RowView, SingletonEntry } from "./project.ts";
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
+import { isStale, rowTranslations } from "./translations.ts";
 
 export interface Validation {
   projection: Projection;
@@ -67,6 +68,7 @@ function recOf(project: Project, e: Entity): Rec {
       const at = entry?.cells[0] ?? e.at;
       checkField(project, f.def, entry, at, e.pack, e.type, issues, refs);
     }
+    checkTranslations(project, e, issues, refs);
   }
   // Rendering a formula's text costs; most IDs aren't formulas, which the stored cell says.
   const b = colB(project, e.at);
@@ -778,7 +780,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 1;
+export const CHECKS_VERSION = 2; // 2: translations are checked (§15.5)
 
 /**
  * Where the entities with an ID are, ignoring case, in document order, from what validation
@@ -1100,6 +1102,27 @@ function checkSingletons(project: Project, all: readonly SingletonEntry[], issue
 function reachable(project: Project, from: PackId, to: PackId, reach?: "descendants"): boolean {
   if (project.wb.canReach(from, to)) return true;
   return reach === "descendants" && project.wb.canReach(to, from);
+}
+
+/**
+ * An entity's translations (§15.5): each checked as its field's text would be, bar presence (a
+ * blank translation is none: the fallback shows), and a warning where it was made from other
+ * text than the base's now (§15.4).
+ */
+function checkTranslations(project: Project, e: Entity, issues: Issue[], refs: RefUse[]): void {
+  if (!project.schema.locale) return;
+  for (const tr of rowTranslations(project, e.at.sheet, e.at.row, e.type)) {
+    const at: Location = { sheet: e.at.sheet, row: e.at.row, col: tr.col };
+    const label = `${tr.field.name}@${tr.locale}`;
+    if (tr.error !== undefined) {
+      issues.push({ level: "error", code: "field.parse", message: `${label}: ${tr.error}`, at });
+      continue;
+    }
+    if (tr.text === null) continue;
+    checkValue(project, tr.field, tr.field.type, tr.text, label, at, e.pack, issues, refs);
+    if (isStale(tr, e.fields.get(tr.field.name)?.value))
+      issues.push({ level: "warning", code: "translation.stale", message: `${label} was translated from other text than ${tr.field.name} has now: check it, then edit or confirm it`, at });
+  }
 }
 
 function checkField(

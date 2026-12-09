@@ -18,7 +18,7 @@ import type { Op } from "../ops/ops.ts";
 import { cellKey, liveIds, splitCellKey, type AxisDoc, type SheetDoc } from "../ops/doc.ts";
 import { schemaNodes } from "../ops/schema.ts";
 import { formatType, type FieldType } from "../schema/model.ts";
-import { columnSpecs, sheetLayout } from "./layout.ts";
+import { columnSpecs, fullLayout, sheetLayout } from "./layout.ts";
 import type { Project } from "./project.ts";
 import { classify } from "./rows.ts";
 import { numberToCol } from "../formula/parse.ts";
@@ -225,7 +225,7 @@ function entityDiff(
 
   if (!is) return { type: was!.type, id: id0, change: "removed", row: null, fields: [] };
   const t = after.schema.types.get(is.type);
-  const specs = t ? columnSpecs(after.schema, t, sheetLayout(after.schema, s1, is.type)) : new Map<ColId, string>();
+  const specs = t ? columnSpecs(after.schema, t, fullLayout(after.schema, s1, is.type)) : new Map<ColId, string>();
   const fields: EntityDiff["fields"] = [];
   if (!was) {
     for (const [c, name] of specs) {
