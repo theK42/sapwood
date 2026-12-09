@@ -1222,7 +1222,14 @@ Localization is the `locale` dimension, plus the following:
   - **Missing translations are not a warning per entity.** On a large project that would be millions of warnings. The form counts them per field, and the translator export with `--todo` lists them.
   - **Reads.** `get` and `query` show translations as `field@locale` and stale ones in `$stale`. Given a locale, they show the text as its players see it instead, fallbacks applied, with `$locale`.
   - **Translator files.** CSV has the columns `type,id,field,source,translation,state,source_hash,note`. XLIFF 2.0 carries the same in notes (`sapwood-id`, `sapwood-field`, `sapwood-type`, `sapwood-source-hash`). On import, a translation is written only if its source hash matches the base text now, with that text as its basis. A stale translation sent back unchanged is confirmed only if marked done: CSV state `done`, or XLIFF segment state `translated`, `reviewed` or `final`. The import is the patch op `importTranslations`, and a preview reports the same without writing.
-  - **Scale is not yet measured.** As sheet columns, translations are constant cells in the engine and in each task's copy, which is not the paged store planned above. Sixteen locales on the large project's text table still have to be loaded and measured against §12.4. If they miss the targets, the columns move to a store of their own, read by page.
+  - **Scale, measured (2026-12-08), and kept as columns (decided 2026-12-09).** On a generated 2M-row project whose 800k-row string table has 15 translations a row, each with a stale mark:
+    - **Edits, a task's validation and landing** stay in milliseconds.
+    - **Validation** takes 22 s instead of 12 s.
+    - **A fresh server** takes 66 s to read and validate instead of 26 s, and holds 13.3 GB instead of 7.9 GB.
+    - **The snapshot** is 1.9 GB instead of 0.5 GB.
+    - **Reading the whole table** (a query, a translator file, the export) is the slowest part, at 10–15 s for a query instead of 1 s. That cost comes from building each entity's JSON, not from where the text is stored.
+
+    A store of its own, read by page as planned above, would save mostly memory: the translations held as constant cells in the head's project, about 1–1.5 GB, plus snapshot read time. Columns match what users expect of a spreadsheet, and that is worth more than the memory. Translations stay ordinary cells, so a formula may read or compute one. Few games will want that, but some localize other data the same way (units, regional prices), and those may.
 
 ### 15.6 Experiments
 
