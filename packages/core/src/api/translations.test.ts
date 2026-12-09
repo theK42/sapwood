@@ -206,3 +206,20 @@ describe("export per locale", () => {
     expect(s.export().map((f) => f.path)).toEqual(["manifest.json", "root.json"]);
   });
 });
+
+describe("translations typed in the grid", () => {
+  it("take the row's base text as their basis, and keep it through clearing formats", () => {
+    const s = load();
+    // Weapons: A type, B id, C displayName, D damage, E displayName@fr; bow is the second row.
+    s.editSheet("Weapons", { kind: "cells", cells: [{ row: 1, col: 4, input: "Arc" }] });
+    expect(s.get("bow")).toMatchObject({ "displayName@fr": "Arc" });
+    s.editSheet("Weapons", { kind: "format", range: { row: 1, col: 4, rows: 1, cols: 1 }, change: { bold: true, $basis: "x" } });
+    s.editSheet("Weapons", { kind: "format", range: { row: 1, col: 4, rows: 1, cols: 1 }, change: null });
+    expect(s.get("bow").$stale).toBeUndefined();
+    s.editSheet("Weapons", { kind: "cells", cells: [{ row: 1, col: 2, input: "Longbow" }] });
+    expect(s.get("bow").$stale).toEqual(["displayName@fr"]);
+    // Written with its base in one paste: made from the new text.
+    s.editSheet("Weapons", { kind: "cells", cells: [{ row: 1, col: 2, input: "Bow" }, { row: 1, col: 4, input: "Arc" }] });
+    expect(s.get("bow").$stale).toBeUndefined();
+  });
+});

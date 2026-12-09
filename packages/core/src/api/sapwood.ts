@@ -32,7 +32,7 @@ import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.t
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
-import { parseJson } from "../project/values.ts";
+import { parseCell, parseJson } from "../project/values.ts";
 import { basisOf, isStale, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -698,8 +698,39 @@ export class Sapwood {
         throw e;
       }
       for (const x of edits) this.grown!.ops.push(...x.ops), this.grown!.inverses.push(x.inverse);
-      return { ops: [] };
+      return { ops: this.basisOps(id, edits) };
     });
+  }
+
+  /**
+   * Translations an edit wrote (§15.4): each takes the base text its row has now as its basis,
+   * so it goes stale when that changes; one cleared loses its basis.
+   */
+  private basisOps(sheet: SheetId, edits: readonly Edit[]): Op[] {
+    const doc = this.project.doc.sheets.get(sheet)!;
+    if (!this.schema.locale || ![...doc.layouts.values()].some((l) => l.some((c) => c.locale !== undefined))) return [];
+    const written = new Map<string, { row: RowId; col: ColId }>();
+    for (const x of edits) for (const op of x.ops) if (op.kind === "setCell" && op.sheet === sheet && !op.hidden) written.set(cellKey(op.row, op.col), op);
+    const ops: Op[] = [];
+    const engine = this.project.engine;
+    const colA = this.project.wb.sheet(sheet).cols.idAt(1);
+    for (const { row, col } of written.values()) {
+      if (!isLive(doc.rows, row)) continue;
+      // Read from the cells as the edit left them (rows as read are brought up to date later).
+      const rc = classify(this.schema, String(engine.cellById(sheet, row, colA).value ?? ""));
+      if (rc.kind !== "entity") continue;
+      const tr = translationColumns(this.schema, doc, rc.type).find((c) => c.col === col);
+      if (!tr) continue;
+      const baseCol = sheetLayout(this.schema, doc, rc.type).find((c) => c.field === tr.field && !c.path.length && c.index === undefined);
+      const cell = baseCol ? engine.cellById(sheet, row, baseCol.col) : null;
+      const read = cell && parseCell(this.schema, { kind: "string" }, cell.value, cell.formula);
+      const base = read?.ok ? read.value : null;
+      const value = engine.cellById(sheet, row, col).value;
+      const format = doc.formats.get(cellKey(row, col)) ?? null;
+      const next = withBasis(format, value === null || value === "" ? null : basisOf(sourceText(base)));
+      if (JSON.stringify(next) !== JSON.stringify(format)) ops.push({ kind: "setFormat", sheet, row, col, format: next });
+    }
+    return ops;
   }
 
   /** Add an entity: `fields` must include `$id`. See Placement for where it goes. */

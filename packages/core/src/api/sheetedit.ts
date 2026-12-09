@@ -12,6 +12,7 @@ import { numberToCol } from "../formula/parse.ts";
 import { moveFormula } from "../formula/bind.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import { columnSpecs, defaultSpecs, fullLayout, sheetLayout, type FieldColumns } from "../project/layout.ts";
+import { BASIS } from "../project/translations.ts";
 import type { Edit, Project } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
 import type { FieldType } from "../schema/model.ts";
@@ -314,10 +315,12 @@ export class SheetEditor {
       for (let r = Math.max(0, range.row); r < Math.min(range.row + range.rows, rowIds.length); r++)
         for (let c = Math.max(0, range.col); c < Math.min(range.col + range.cols, colIds.length); c++) {
           const had = this.project.format(this.sheet, rowIds[r]!, colIds[c]!);
-          let next: Format | null = null;
+          // A translation's basis (§15.4) is kept with its format but isn't one: clearing formats leaves it.
+          let next: Format | null = had?.[BASIS] === undefined ? null : { [BASIS]: had[BASIS] };
           if (change !== null) {
             next = { ...had };
-            for (const [k, v] of Object.entries(change)) if (v === false || v === "") delete next[k];
+            for (const [k, v] of Object.entries(change)) if (k === BASIS) continue;
+            else if (v === false || v === "") delete next[k];
             else next[k] = v;
             if (Object.keys(next).length === 0) next = null;
           }
