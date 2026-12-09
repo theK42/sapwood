@@ -34,6 +34,7 @@ import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
 import { basisOf, isStale, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
+import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
 import { formAt, formById, idSuggestions, type FormJson, type IdSuggestionsJson, type IdTarget } from "./form.ts";
@@ -112,7 +113,26 @@ export type Patch =
   | { op: "moveEntities"; ids: string[]; pack: string; sheet?: string }
   | { op: "runWizard"; wizard: string; params: Record<string, JsonValue>; cursor?: WizardCursor }
   /** One of the grid's edits, by position on the sheet (DESIGN §12.4 step 5). */
-  | { op: "sheet"; sheet: string; pack?: string; edit: SheetEdit };
+  | { op: "sheet"; sheet: string; pack?: string; edit: SheetEdit }
+  /** A translator's file back in (§15.5): CSV or XLIFF 2.0, as `translations` gave it out. */
+  | { op: "importTranslations"; locale: string; text: string; format?: TranslatorFormat };
+
+/** What importing a translator's file did (§15.5). Lists are of the first 200. */
+export interface TranslationImport {
+  locale: string;
+  /** Translations written (new, changed, or confirmed: the same text for the source as it is now). */
+  applied: number;
+  /** The same text as now: up to date, or stale and not marked done by the translator. */
+  unchanged: number;
+  /** Lines with no translation in them. */
+  empty: number;
+  /** Translated from source text that has changed since: not applied. */
+  sourceChanged: { id: string; field: string; where: string }[];
+  sourceChangedCount: number;
+  /** Lines naming no entity, or a field that isn't localized. */
+  skipped: { id: string; field: string; where: string; why: string }[];
+  skippedCount: number;
+}
 
 /** Where a wizard launched from a sheet inserts (`position: cursor`): the selected row, 1-based. */
 export interface WizardCursor {
@@ -655,6 +675,89 @@ export class Sapwood {
   /** JSON export (§10). Refuses with validation errors unless `allowInvalid`. */
   export(opts: ExportOptions = {}): ExportFile[] {
     return exportJson(this.project, opts);
+  }
+
+  /** A locale's text for translators (§15.5), as lines: every localized field with source text. */
+  translationLines(locale: string, opts: TranslationLinesOptions = {}): TranslationLine[] {
+    try {
+      return translationLines(this.project, locale, opts);
+    } catch (e) {
+      throw new ApiError("bad-value", (e as Error).message);
+    }
+  }
+
+  /** A locale's text for translators (§15.5), as a file: CSV, or XLIFF 2.0. */
+  translations(locale: string, opts: TranslationLinesOptions & { format?: TranslatorFormat } = {}): string {
+    const lines = this.translationLines(locale, opts);
+    return opts.format === "xliff" ? linesToXliff(lines, this.schema.locale!.base, locale) : linesToCsv(lines);
+  }
+
+  /**
+   * A translator's file back in (§15.5), as one change: each translation whose source is still
+   * the base text's is written, with that text as its basis. One made from text that has
+   * changed since is listed, not applied; so are lines naming no entity or field.
+   */
+  importTranslations(locale: string, text: string, opts: { format?: TranslatorFormat } = {}): Change & { report: TranslationImport } {
+    let report!: TranslationImport;
+    const change = this.write(() => {
+      const r = this.importOps(locale, text, opts.format);
+      report = r.report;
+      return { ops: r.ops };
+    });
+    return { ...change, report };
+  }
+
+  private importOps(locale: string, text: string, format: TranslatorFormat | undefined): { ops: Op[]; report: TranslationImport } {
+    const loc = this.schema.locale;
+    if (!loc) throw new ApiError("bad-value", "The schema declares no locales");
+    if (!loc.others.includes(locale)) throw new ApiError("bad-value", locale === loc.base ? `${locale} is the base locale: it's the source text` : `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`);
+    let lines;
+    try {
+      lines = returnedLines(text, format);
+    } catch (e) {
+      throw new ApiError("bad-value", `The file doesn't read: ${(e as Error).message}`);
+    }
+    const LIST = 200;
+    const report: TranslationImport = { locale, applied: 0, unchanged: 0, empty: 0, sourceChanged: [], sourceChangedCount: 0, skipped: [], skippedCount: 0 };
+    const skip = (l: { id: string; field: string; where: string }, why: string) => {
+      if (report.skippedCount++ < LIST) report.skipped.push({ id: l.id, field: l.field, where: l.where, why });
+    };
+    const byEntity = new Map<string, { e: Entity; fields: Record<string, JsonValue> }>();
+    for (const l of lines) {
+      if (l.target === "") {
+        report.empty++;
+        continue;
+      }
+      let e: Entity;
+      try {
+        e = this.find(l.id);
+      } catch {
+        skip(l, `no entity ${l.id}`);
+        continue;
+      }
+      const def = this.schema.types.get(e.type)!.fieldByName.get(l.field)?.def;
+      if (!def?.varies?.includes("locale")) {
+        skip(l, def ? `${e.type}.${l.field} isn't localized` : `${e.type} has no field ${l.field}`);
+        continue;
+      }
+      const value = e.fields.get(def.name)?.value;
+      if (l.hash !== basisOf(sourceText(value))) {
+        if (report.sourceChangedCount++ < LIST) report.sourceChanged.push({ id: l.id, field: l.field, where: l.where });
+        continue;
+      }
+      const tr = rowTranslations(this.project, e.at.sheet, e.at.row, e.type).find((x) => x.field.id === def.id && x.locale === locale);
+      // The same text: already so, or stale and left as it was, unless the translator marked it done.
+      if (tr && tr.text === l.target && !tr.formula && (tr.basis === l.hash || tr.basis === null || !l.done)) {
+        report.unchanged++;
+        continue;
+      }
+      const entry = byEntity.get(e.id!) ?? byEntity.set(e.id!, { e, fields: {} }).get(e.id!)!;
+      entry.fields[`${def.name}@${locale}`] = l.target;
+      report.applied++;
+    }
+    const ops: Op[] = [];
+    for (const { e, fields } of byEntity.values()) for (const [spec, v] of Object.entries(fields)) ops.push(...this.translationOps(e, spec, v, fields, true));
+    return { ops, report };
   }
 
   // ------------------------------------------------------------ writes
@@ -1542,6 +1645,8 @@ export class Sapwood {
         return this.orderPack(p.name, p.after ?? null);
       case "sheet":
         return this.editSheet(p.sheet, p.edit, p.pack === undefined ? {} : { pack: p.pack });
+      case "importTranslations":
+        return this.importTranslations(p.locale, p.text, p.format === undefined ? {} : { format: p.format });
       case "createSheet": {
         const opts: { pack?: string; kind?: SheetKind } = {};
         if (p.pack !== undefined) opts.pack = p.pack;

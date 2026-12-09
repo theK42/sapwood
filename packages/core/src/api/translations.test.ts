@@ -223,3 +223,64 @@ describe("translations typed in the grid", () => {
     expect(s.get("bow").$stale).toBeUndefined();
   });
 });
+
+describe("files for translators", () => {
+  const ready = () => {
+    const s = load();
+    s.set("sword", { "displayName@fr": "Épée" });
+    s.set("arrow", { "label@fr": "Flèche" });
+    s.set("arrow", { label: "Arrow, long" }); // its French is now stale
+    return s;
+  };
+
+  it("list each localized field with source text, its translation and state", () => {
+    const lines = ready().translationLines("fr");
+    expect(lines.map((l) => [l.type, l.id, l.field, l.source, l.target, l.state])).toEqual([
+      ["Ammo", "arrow", "label", "Arrow, long", "Flèche", "stale"],
+      ["Weapon", "axe", "displayName", "Axe", "", "new"],
+      ["Weapon", "bow", "displayName", "Bow", "", "new"],
+      ["Weapon", "sword", "displayName", "Sword", "Épée", "done"],
+    ]);
+    expect(ready().translationLines("fr", { todo: true }).map((l) => l.id)).toEqual(["arrow", "axe", "bow"]);
+    expect(fails("bad-value", () => ready().translationLines("en"))).toMatch(/base locale/);
+  });
+
+  for (const format of ["csv", "xliff"] as const)
+    it(`come back in from ${format}: what still matches its source is written, the rest listed`, () => {
+      const s = ready();
+      let text = s.translations("fr", { format });
+      if (format === "csv") {
+        expect(text.split("\r\n")[0]).toBe("type,id,field,source,translation,state,source_hash,note");
+        expect(text).toContain('"Arrow, long"');
+        text = text.replace(/(Weapon,bow,displayName,Bow,)/, "$1Arc").replace(/(Weapon,axe,displayName,Axe,)/, '$1"Hache ""lourde"""');
+      } else {
+        expect(text).toContain('<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="fr">');
+        text = text
+          .replace(/(<source>Bow<\/source>)/, "$1\n        <target>Arc</target>")
+          .replace(/(<source>Axe<\/source>)/, '$1<target>Hache &quot;lourde&quot; <ph id="1"/></target>');
+      }
+      // The source of the bow's name changes after the file went out: its translation isn't applied.
+      s.set("bow", { displayName: "Short bow" });
+      const r = s.importTranslations("fr", text).report;
+      expect(r).toMatchObject({ applied: 1, unchanged: 2, empty: 0, sourceChangedCount: 1, skippedCount: 0 });
+      expect(r.sourceChanged[0]).toMatchObject({ id: "bow", field: "displayName" });
+      expect(s.get("axe")["displayName@fr"]).toBe(format === "csv" ? 'Hache "lourde"' : 'Hache "lourde" ');
+      expect(s.get("bow")).not.toHaveProperty("displayName@fr");
+      // The stale arrow, sent back as it was and not marked done: still stale.
+      expect(s.get("arrow").$stale).toEqual(["label@fr"]);
+      s.undo();
+      expect(s.get("axe")).not.toHaveProperty("displayName@fr");
+      // Marked done: confirmed against the source as it is now.
+      const done = format === "csv" ? text.replace(/Flèche,stale/, "Flèche,done") : text.replace(/<segment state="initial">(\s*<source>Arrow, long)/, '<segment state="reviewed">$1');
+      expect(s.importTranslations("fr", done).report.applied).toBe(2);
+      expect(s.get("arrow").$stale).toBeUndefined();
+    });
+
+  it("skip lines naming no entity or a field that isn't localized", () => {
+    const s = ready();
+    const csv = "id,field,source_hash,translation\r\nnope,displayName,x,Rien\r\nsword,damage,x,10\r\n";
+    const r = s.importTranslations("fr", csv).report;
+    expect(r.skipped.map((x) => x.why)).toEqual(["no entity nope", "Weapon.damage isn't localized"]);
+    expect(fails("bad-value", () => s.importTranslations("fr", "id,field\r\n"))).toMatch(/no "source_hash" column/);
+  });
+});
