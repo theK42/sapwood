@@ -289,6 +289,38 @@ describe("the sapwood command, on a server", () => {
     expect((await ada.sw("revert", "nothing")).err).toContain("[not-found]");
   });
 
+  it("translations: written, read as a locale, and out to translators and back", async () => {
+    const { loggedIn } = setup();
+    const ada = await loggedIn("ada");
+    const yaml = (await ada.sw("schema", "get")).out;
+    const label = (line: string, pad: string) => `${line}${pad}label: { type: string, varies: [locale] }\n`;
+    const localized = `dimensions:\n  locale: { values: [en, fr], base: en }\n\n${yaml.replace(/( +)speed: .*\n/, label)}`;
+    writeFileSync(join(ada.dir, "edited.yaml"), localized);
+    expect((await ada.sw("schema", "apply", "edited.yaml")).out).toBe("Schema updated (task 1).");
+    expect((await ada.sw("set", "a1", "label=Arrow", "label@fr=Flèche")).out).toBe("Set label, label@fr on a1 (task 1).");
+    expect(await ada.json("get", "a1")).toMatchObject({ label: "Arrow", "label@fr": "Flèche" });
+    expect(await ada.json("get", "a1", "--locale", "fr")).toMatchObject({ label: "Flèche", $locale: "fr" });
+    expect((await ada.sw("set", "a2", "label=Bolt")).code).toBe(0);
+    expect((await ada.sw("query", "Ammo", "--locale", "fr")).out.split("\n").map((l) => JSON.parse(l).label)).toEqual(["Flèche", "Bolt"]);
+    // Out to translators: the bolt is new; its translation comes back in.
+    expect((await ada.sw("translations", "export", "fr", "--todo", "--out", "fr.csv")).out).toMatch(/^Wrote fr's text for translators to .*fr\.csv\.$/);
+    const csv = readFileSync(join(ada.dir, "fr.csv"), "utf8");
+    expect(csv.split("\r\n")[1]).toMatch(/^Ammo,a2,label,Bolt,,new,[0-9a-f]{16},$/);
+    writeFileSync(join(ada.dir, "fr.csv"), csv.replace("Ammo,a2,label,Bolt,,", "Ammo,a2,label,Bolt,Carreau,"));
+    expect((await ada.sw("translations", "import", "fr", "fr.csv")).out).toBe("Imported fr: 1 written, 0 as they were (task 1).");
+    expect((await ada.json("get", "a2"))["label@fr"]).toBe("Carreau");
+    // A source changed meanwhile: stale, and its translation not taken.
+    expect((await ada.sw("set", "a1", "label=Long arrow")).code).toBe(0);
+    expect((await ada.json("get", "a1")).$stale).toEqual(["label@fr"]);
+    writeFileSync(join(ada.dir, "old.csv"), csv.replace(/Ammo,a2,label,Bolt,,new,[0-9a-f]+,/, "Ammo,a2,label,Bolt,Carreau,new,0000000000000000,"));
+    expect((await ada.sw("translations", "import", "fr", "old.csv")).out).toBe(
+      "Imported fr: 0 written, 0 as they were (task 1).\n1 translated from source text that has changed since, not written (export again for them):\n  a2.label (row 2)",
+    );
+    expect((await ada.sw("set", "a1", "$confirmed=label@fr")).code).toBe(0);
+    expect((await ada.json("get", "a1")).$stale).toBeUndefined();
+    expect((await ada.sw("translations", "export", "fr", "--format", "xliff")).out).toContain('trgLang="fr"');
+  });
+
   it("schema, patch files and export", async () => {
     const { loggedIn } = setup();
     const ada = await loggedIn("ada");

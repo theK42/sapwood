@@ -75,6 +75,22 @@ describe("the MCP server, on a local project file", () => {
     return { file, ...(await llm({}, { cwd: dir, env: { SAPWOOD_CONFIG: join(dir, "none.json") } })) };
   };
 
+  it("writes translations, confirms stale ones, and reads as a locale sees it", async () => {
+    const dir = tempDir();
+    const file = join(dir, "sapwood.json");
+    const schema = `dimensions:\n  locale: { values: [en, fr, fr-CA], base: en, fallback: { fr-CA: fr } }\n${SCHEMA.replace("speed: float", "speed: float, label: { type: string, varies: [locale] }")}`;
+    saveProjectFile(file, Sapwood.load(schema, PROJECT));
+    const { call, json, instructions } = await llm({}, { cwd: dir, env: { SAPWOOD_CONFIG: join(dir, "none.json") } });
+    expect(instructions).toContain('"displayName@fr"');
+    expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { label: "Arrow", "label@fr": "Flèche" } }] })).error).toBe(false);
+    expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { label: "Long arrow" } }] })).error).toBe(false);
+    expect(await json("get", { id: "a1" })).toMatchObject({ "label@fr": "Flèche", $stale: ["label@fr"] });
+    expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { $confirmed: ["label@fr"] } }] })).error).toBe(false);
+    expect((await json("get", { id: "a1" })).$stale).toBeUndefined();
+    expect(await json("get", { id: "a1", locale: "fr-CA" })).toMatchObject({ label: "Flèche", $locale: "fr-CA" });
+    expect(await json("query", { type: "Ammo", locale: "fr", where: ["label=Flèche"], idsOnly: true })).toEqual(["a1"]);
+  });
+
   it("reads, edits all or nothing, and says what to fix", async () => {
     const { file, call, json, tools, instructions } = await local();
     expect(await tools()).toEqual(["apply_schema", "get", "patch", "query", "schema", "validate", "wizard_guide", "wizard_preview"]);

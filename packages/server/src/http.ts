@@ -675,6 +675,29 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     may(c, "editor", "write", b);
     return patches(c, repo.currentTask(b, me(c).login)!.id);
   });
+  /** A translator's file back in (DESIGN §15.5): `{ text, format? }` (csv or xliff), as one change; what it did is `report`. */
+  const translations = async (c: C, id: number) => {
+    const b = await body(c);
+    const format = b.format === undefined ? undefined : str(b.format, "format");
+    if (format !== undefined && format !== "csv" && format !== "xliff") throw new ApiError("bad-value", 'format is "csv" or "xliff"');
+    let report: unknown;
+    const change = repo.write(id, me(c).login, (s) => {
+      const r = s.importTranslations(c.req.param("locale")!, str(b.text, "text"), format === undefined ? {} : { format });
+      report = r.report;
+      return r;
+    });
+    return c.json({ task: repo.task(id), ops: change.ops.length, report });
+  };
+  app.post("/api/tasks/:t/translations/:locale", (c) => {
+    const t = task(c);
+    may(c, "editor", "write", t.branch);
+    return translations(c, t.id);
+  });
+  app.post("/api/branches/:b/translations/:locale", (c) => {
+    const b = c.req.param("b");
+    may(c, "editor", "write", b);
+    return translations(c, repo.currentTask(b, me(c).login)!.id);
+  });
   app.post("/api/branches/:b/schema", (c) => {
     const b = c.req.param("b");
     may(c, "developer", "write", b);
@@ -865,7 +888,18 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if ("validating" in r) want(p);
     return c.json(r);
   });
-  app.get(`${prefix}/entities/:id`, (c) => c.json(place(c).s.get(c.req.param("id")!)));
+  /** An entity; `?locale=fr` as that locale sees it (DESIGN §15.5). */
+  app.get(`${prefix}/entities/:id`, (c) => {
+    const locale = c.req.query("locale");
+    return c.json(place(c).s.get(c.req.param("id")!, locale === undefined ? {} : { locale }));
+  });
+  /** A locale's text for translators (DESIGN §15.5): `?format=csv|xliff` (CSV by default), `&todo=1` for only what needs translating. */
+  app.get(`${prefix}/translations/:locale`, (c) => {
+    const format = c.req.query("format") ?? "csv";
+    if (format !== "csv" && format !== "xliff") throw new ApiError("bad-value", 'format is "csv" or "xliff"');
+    const text = place(c).s.translations(c.req.param("locale")!, { format, todo: c.req.query("todo") === "1" });
+    return c.body(text, 200, { "Content-Type": format === "xliff" ? "application/xliff+xml; charset=utf-8" : "text/csv; charset=utf-8" });
+  });
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
   /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`. */
   app.get(`${prefix}/query/:type`, (c) => {
@@ -875,6 +909,8 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const pack = c.req.query("pack");
     if (pack !== undefined) opts.pack = pack;
     if (c.req.query("inactive") === "1") opts.inactive = true;
+    const locale = c.req.query("locale");
+    if (locale !== undefined) opts.locale = locale;
     return c.json(place(c).s.query(c.req.param("type")!, opts));
   });
   app.get(`${prefix}/schema`, (c) => c.body(place(c).s.schemaYaml(), 200, { "Content-Type": "application/yaml; charset=utf-8" }));

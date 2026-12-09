@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   exportFileOf, issuesSearch, parseSchema, resolveSchema,
-  type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery,
+  type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
 } from "@thek42/sapwood-core";
 import type { Backend, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
@@ -208,10 +208,10 @@ export class RemoteBackend implements Backend {
     this.resolved = undefined;
   }
 
-  async get(id: string): Promise<Readable> {
+  async get(id: string, locale?: string): Promise<Readable> {
     const p = await this.readPlace();
     try {
-      return await this.client.json<EntityJson>("GET", `${p}/entities/${enc(id)}`);
+      return await this.client.json<EntityJson>("GET", `${p}/entities/${enc(id)}${locale === undefined ? "" : `?locale=${enc(locale)}`}`);
     } catch (e) {
       if (e instanceof ServerError && e.code === "singleton") return this.client.json("GET", `${p}/singletons/${enc(id)}`);
       throw e;
@@ -223,6 +223,7 @@ export class RemoteBackend implements Backend {
     for (const w of q.where) params.append("where", w);
     if (q.pack !== undefined) params.set("pack", q.pack);
     if (q.inactive) params.set("inactive", "1");
+    if (q.locale !== undefined) params.set("locale", q.locale);
     const qs = params.toString();
     return this.client.json("GET", `${await this.readPlace()}/query/${enc(type)}${qs ? `?${qs}` : ""}`);
   }
@@ -280,6 +281,16 @@ export class RemoteBackend implements Backend {
 
   async suggestMoves(pack?: string): Promise<MoveSuggestion[]> {
     return this.client.json("GET", `${await this.readPlace()}/move-suggestions?wait=1${pack === undefined ? "" : `&pack=${enc(pack)}`}`);
+  }
+
+  async translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string> {
+    return this.client.text("GET", `${await this.readPlace()}/translations/${enc(locale)}?format=${format}${todo ? "&todo=1" : ""}`);
+  }
+
+  async importTranslations(locale: string, text: string, format?: TranslatorFormat): Promise<Written & { report: TranslationImport }> {
+    const r = await this.client.json<{ task: TaskJson; report: TranslationImport }>("POST", `${this.writePlace()}/translations/${enc(locale)}`, format === undefined ? { text } : { text, format });
+    this.wroteTo(r.task.id);
+    return { formulas: [], task: r.task.id, report: r.report };
   }
 
   async export(allowInvalid: boolean): Promise<ExportFile[]> {

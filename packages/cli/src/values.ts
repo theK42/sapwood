@@ -58,6 +58,8 @@ const isObject = (v: unknown): v is { [k: string]: JsonValue } => typeof v === "
  * Fields from `field=value` assignments, for an entity or singleton of `type` whose fields
  * are now `current`. `field.sub=value` sets one field of a struct and keeps the others.
  * `$id=…` renames, `$active=false` comments out, `$keepHere=true` marks it "don't suggest moving".
+ * `name@fr=…` writes a translation (§15.5), and `$confirmed=name@fr,name@de` confirms ones
+ * still stand after their source text changed.
  */
 export function assignments(schema: ResolvedSchema, type: string, args: readonly string[], current: Record<string, JsonValue> = {}): Record<string, JsonValue> {
   const t = schema.types.get(type);
@@ -70,7 +72,15 @@ export function assignments(schema: ResolvedSchema, type: string, args: readonly
     const top = path[0]!;
     if (top.startsWith("$")) {
       if (path.length > 1) throw new UsageError(`${top} has no parts`);
-      fields[top] = top === "$active" || top === "$keepHere" ? parseValue({ kind: "bool" }, text) : text;
+      fields[top] =
+        top === "$active" || top === "$keepHere" ? parseValue({ kind: "bool" }, text)
+        : top === "$confirmed" ? text.split(",").map((x) => x.trim()).filter(Boolean)
+        : text;
+      continue;
+    }
+    if (top.includes("@")) {
+      if (path.length > 1) throw new UsageError(`A translation is of a whole field: ${top}=…`);
+      fields[top] = parseValue({ kind: "string" }, text);
       continue;
     }
     const f = t?.fieldByName.get(top)?.def;

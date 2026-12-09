@@ -33,7 +33,7 @@ import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from
 import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
-import { basisOf, isStale, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
+import { basisOf, isStale, resolveText, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -315,6 +315,8 @@ export interface QueryOptions {
   pack?: string;
   /** Include commented-out entities too. */
   inactive?: boolean;
+  /** As this locale sees them (§15.5): see Sapwood.get. */
+  locale?: string;
 }
 
 const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere", "$stale", "$confirmed"]);
@@ -403,9 +405,46 @@ export class Sapwood {
 
   // ------------------------------------------------------------ reads
 
-  /** One entity by ID (exact, as refs match). Commented-out entities are found too. */
-  get(id: string): EntityJson {
-    return this.entityJson(this.find(id));
+  /**
+   * One entity by ID (exact, as refs match). Commented-out entities are found too. With a
+   * `locale` (§15.5), as that locale sees it: each localized field's text resolved through the
+   * locale's fallbacks, and no `field@locale` translations or `$stale`.
+   */
+  get(id: string, opts: { locale?: string } = {}): EntityJson {
+    if (opts.locale !== undefined) this.checkLocale(opts.locale);
+    const j = this.entityJson(this.find(id));
+    return opts.locale === undefined ? j : this.inLocale(j, opts.locale);
+  }
+
+  private checkLocale(locale: string): void {
+    const loc = this.schema.locale;
+    if (!loc) throw new ApiError("bad-value", "The schema declares no locales");
+    if (!loc.values.includes(locale)) throw new ApiError("bad-value", `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`);
+  }
+
+  /** An entity's JSON as a locale sees it. */
+  private inLocale(j: EntityJson, locale: string): EntityJson {
+    const t = this.schema.types.get(j.$type as string);
+    const text = (v: JsonValue | undefined): string | null => {
+      const x = isObject(v) && "$value" in v ? v.$value : v;
+      return typeof x === "string" ? x : null;
+    };
+    const out: EntityJson = { ...j };
+    for (const f of t?.fields ?? []) {
+      if (!f.def.varies?.includes("locale")) continue;
+      const texts = new Map<string, string>();
+      for (const l of this.schema.locale!.others) {
+        const x = text(j[`${f.def.name}@${l}`]);
+        if (x !== null) texts.set(l, x);
+        delete out[`${f.def.name}@${l}`];
+      }
+      const r = resolveText(this.schema, locale, text(j[f.def.name]), texts);
+      if (r === null) delete out[f.def.name];
+      else out[f.def.name] = r;
+    }
+    delete out.$stale;
+    out.$locale = locale;
+    return out;
   }
 
   /** Entities of a type, or of every type with a trait, in document order. Active ones unless `inactive`. */
@@ -413,13 +452,15 @@ export class Sapwood {
     const schema = this.schema;
     if (!schema.types.has(typeOrTrait) && !schema.traits.has(typeOrTrait)) throw new ApiError("unknown-type", `No type or trait called ${typeOrTrait}`);
     const pack = opts.pack === undefined ? undefined : this.packId(opts.pack);
+    if (opts.locale !== undefined) this.checkLocale(opts.locale);
+    const json = (e: Entity) => (opts.locale === undefined ? this.entityJson(e) : this.inLocale(this.entityJson(e), opts.locale));
     const out: EntityJson[] = [];
     const held = this.heldRowsOf(typeOrTrait);
     if (held) {
       for (const { sheet, row } of held) {
         const e = this.project.rowView(sheet, row)?.entity;
         if (!e || e.id === null || (!e.active && !opts.inactive) || (pack !== undefined && e.pack !== pack)) continue;
-        const j = this.entityJson(e);
+        const j = json(e);
         if (!opts.where || opts.where(j)) out.push(j);
       }
       return out;
@@ -427,7 +468,7 @@ export class Sapwood {
     for (const e of this.project.project().entities) {
       if (e.id === null || (!e.active && !opts.inactive) || (pack !== undefined && e.pack !== pack)) continue;
       if (e.type !== typeOrTrait && !schema.types.get(e.type)!.traits.has(typeOrTrait)) continue;
-      const j = this.entityJson(e);
+      const j = json(e);
       if (!opts.where || opts.where(j)) out.push(j);
     }
     return out;

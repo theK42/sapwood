@@ -12,6 +12,7 @@ export * from "./api/search.ts";
 export * from "./api/form.ts";
 export * from "./api/entities.ts";
 export * from "./api/sheetedit.ts";
+export * from "./api/translators.ts";
 
 export * from "./schema/model.ts";
 export * from "./schema/yaml.ts";
@@ -25,6 +26,7 @@ export * from "./project/validate.ts";
 export * from "./project/jsonSchema.ts";
 export * from "./project/refs.ts";
 export * from "./project/diff.ts";
+export * from "./project/translations.ts";
 export * from "./export/json.ts";
 export { sha256 } from "./export/sha256.ts";
 export * from "./formula/content.ts";

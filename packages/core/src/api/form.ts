@@ -11,6 +11,7 @@ import { valueJson, type JsonOut } from "../export/json.ts";
 import type { Entity, Issue, Location, Project } from "../project/project.ts";
 import { heldAnyCase, heldDown, heldNames, idCandidates, sheetEntityCounts } from "../project/validate.ts";
 import { refAccepts } from "../schema/resolve.ts";
+import { isStale, rowTranslations } from "../project/translations.ts";
 import { currentValidation, issuesByRow, sheetOrder } from "./view.ts";
 
 /** A field's cell, by IDs and by position (0-based). */
@@ -32,6 +33,20 @@ export interface FormFieldJson {
   cell: FormCellJson | null;
   /** A cell doesn't read as the field's type: what's in it, as it shows. */
   invalid?: string;
+  issues: Issue[];
+  /** A localized field (§15.5): its translation into each locale other than the base, in the schema's order. */
+  translations?: FormTranslationJson[];
+}
+
+export interface FormTranslationJson {
+  locale: string;
+  /** Null: none (the fallback shows). */
+  text: string | null;
+  formula: string | null;
+  /** Made from other text than the field's now (§15.4). */
+  stale: boolean;
+  /** Its cell; null where the sheet has no column for the locale yet (writing one adds it). */
+  cell: FormCellJson | null;
   issues: Issue[];
 }
 
@@ -88,6 +103,7 @@ function formJson(project: Project, e: Entity): FormJson {
   };
   const used = new Set<Issue>();
   const fields: FormFieldJson[] = [];
+  let translations: ReturnType<typeof rowTranslations> | undefined;
   for (const f of schema.types.get(e.type)?.fields ?? []) {
     const name = f.def.name;
     const entry = e.fields.get(name);
@@ -111,6 +127,17 @@ function formJson(project: Project, e: Entity): FormJson {
     else if (entry?.invalid) {
       const raw = entry.cells.map((c) => (c.col === undefined ? null : project.engine.cellById(c.sheet, c.row, c.col).value)).find((x) => x !== null);
       if (raw !== undefined && raw !== null) out.invalid = display(raw);
+    }
+    if (schema.locale && f.def.varies?.includes("locale")) {
+      const trs = (translations ??= rowTranslations(project, e.at.sheet, e.at.row, e.type)).filter((t) => t.field.id === f.def.id);
+      out.translations = schema.locale.others.map((locale): FormTranslationJson => {
+        const tr = trs.find((t) => t.locale === locale);
+        if (!tr) return { locale, text: null, formula: null, stale: false, cell: null, issues: [] };
+        const at: Location = { sheet: e.at.sheet, row: e.at.row, col: tr.col };
+        const theirs = issues.filter((i) => i.at?.col === tr.col);
+        for (const i of theirs) used.add(i);
+        return { locale, text: tr.text, formula: tr.formula ? project.engine.formulaById(at.sheet, at.row, tr.col) : null, stale: isStale(tr, entry?.value), cell: cellOf(at), issues: theirs };
+      });
     }
     fields.push(out);
   }

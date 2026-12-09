@@ -224,6 +224,18 @@ describe("translations typed in the grid", () => {
   });
 });
 
+describe("reading as a locale sees it", () => {
+  it("resolves each localized field through the fallbacks, without the translations", () => {
+    const s = load();
+    s.set("sword", { "displayName@pt": "Espada", displayName: "Long sword" });
+    expect(s.get("sword", { locale: "fr" })).toEqual({ $type: "Weapon", $id: "sword", $pack: "root", $sheet: "Weapons", $active: true, displayName: "Épée", damage: 10, $locale: "fr" });
+    expect(s.get("sword", { locale: "pt-BR" }).displayName).toBe("Espada");
+    expect(s.get("sword", { locale: "en" }).displayName).toBe("Long sword");
+    expect(s.query("Weapon", { locale: "fr" }).map((e) => e.displayName)).toEqual(["Épée", "Bow", "Axe"]);
+    expect(fails("bad-value", () => s.get("sword", { locale: "es" }))).toMatch(/isn't one of the schema's locales/);
+  });
+});
+
 describe("files for translators", () => {
   const ready = () => {
     const s = load();

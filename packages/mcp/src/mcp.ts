@@ -98,7 +98,7 @@ const PATCH = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("set"),
     id: z.string(),
-    fields: fields.describe('Fields to change; the rest stay. "$id" renames the entity (mentions are rewritten), "$active": false comments it out.'),
+    fields: fields.describe('Fields to change; the rest stay. "$id" renames the entity (mentions are rewritten), "$active": false comments it out. "name@fr" is a translation; "$confirmed": ["name@fr"] says a stale one still stands.'),
     force: z.boolean().optional().describe("Overwrite a field backed by a formula"),
   }),
   z.object({
@@ -195,6 +195,7 @@ const INSTRUCTIONS = `Sapwood holds a game's data: entities of types the schema 
 - Read the schema first (the schema tool) to know the types, their fields and the rules.
 - Read with get and query. Entities come as JSON: "$type", "$id", "$pack", "$sheet", "$active", then fields. A field backed by a formula shows {"$value", "$formula"}.
 - Change things with patch: a list of patches applied all or nothing, as one change. Prefer one patch call with several patches to many calls.
+- Localized fields (the schema's locale dimension, a field with varies: [locale]): the field holds the base locale's text, and each other locale's translation is "field@locale" ("displayName@fr"), read and set like a field. "$stale" lists translations made from text that has since changed: fix them, or confirm they still stand with "$confirmed": ["displayName@fr"] in a set. get and query take a locale to see the text as players of it do, fallbacks applied.
 - Packs: entities in a pack may refer to entities in it and in the packs above it, not below. To add content in a new pack (a DLC), make the pack and a sheet in it (createPack, createSheet), then create entities with that sheet and pack. Making a pack needs a Developer's token.
 - Wizards (the schema's wizards section) make several entities, sheets or packs at once from a few parameters. Run one with patch's runWizard, after wizard_preview shows what it makes. To write or change one, read wizard_guide, then apply_schema.
 - Errors come with a code in brackets ([not-found], [bad-value], [formula], …) and a message saying what to fix.
@@ -258,10 +259,13 @@ export function createServer(conn: Connection): McpServer {
     {
       title: "Get an entity",
       description: "One entity by ID, as JSON. A singleton's type name stands in for an ID.",
-      inputSchema: { id: z.string().describe("The entity's ID, or a singleton's type") },
+      inputSchema: {
+        id: z.string().describe("The entity's ID, or a singleton's type"),
+        locale: z.string().optional().describe("See its localized fields as this locale's players do, fallbacks applied"),
+      },
       annotations: READ,
     },
-    guard(async ({ id }) => json(await conn.backend().get(id))),
+    guard(async ({ id, locale }) => json(await conn.backend().get(id, locale))),
   );
 
   server.registerTool(
@@ -279,13 +283,15 @@ export function createServer(conn: Connection): McpServer {
         inactive: z.boolean().optional().describe("Include commented-out entities"),
         idsOnly: z.boolean().optional().describe("Just the IDs"),
         limit: z.number().int().positive().optional(),
+        locale: z.string().optional().describe("See localized fields as this locale's players do, fallbacks applied (where conditions see them so too)"),
       },
       annotations: READ,
     },
-    guard(async ({ type, where, pack, inactive, idsOnly, limit }) => {
+    guard(async ({ type, where, pack, inactive, idsOnly, limit, locale }) => {
       const q: Parameters<Backend["query"]>[1] = { where: where ?? [] };
       if (pack !== undefined) q.pack = pack;
       if (inactive) q.inactive = true;
+      if (locale !== undefined) q.locale = locale;
       const all = await conn.backend().query(type, q);
       const n = limit ?? LIMIT;
       const shown = idsOnly ? all.slice(0, n).map((e) => e.$id) : all.slice(0, n);

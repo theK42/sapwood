@@ -3,7 +3,7 @@
 
 import {
   Sapwood, whereFilter,
-  type CellAddress, type EntityJson, type ExportFile, type JsonValue, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
+  type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import { saveProjectFile } from "./store.ts";
 
@@ -13,6 +13,8 @@ export interface QueryArgs {
   where: string[];
   pack?: string;
   inactive?: boolean;
+  /** As this locale sees them (§15.5). */
+  locale?: string;
 }
 
 export interface Written {
@@ -29,8 +31,8 @@ export interface SchemaWritten extends Written {
 }
 
 export interface Backend {
-  /** An entity, or a singleton named by its type. */
-  get(id: string): Promise<Readable>;
+  /** An entity, or a singleton named by its type; with a locale, as it sees the entity (§15.5). */
+  get(id: string, locale?: string): Promise<Readable>;
   query(type: string, q: QueryArgs): Promise<EntityJson[]>;
   schema(): Promise<ResolvedSchema>;
   schemaYaml(): Promise<string>;
@@ -39,6 +41,10 @@ export interface Backend {
   /** Validation's counts and a page of its issues. */
   validate(q?: IssuesQuery): Promise<ValidationJson>;
   export(allowInvalid: boolean): Promise<ExportFile[]>;
+  /** A locale's text for translators (§15.5). */
+  translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string>;
+  /** A translator's file back in, as one change. */
+  importTranslations(locale: string, text: string, format?: TranslatorFormat): Promise<Written & { report: TranslationImport }>;
   /** What moving entities to a pack would do, changing nothing. */
   previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport>;
   /** Entities that could move down the pack tree (in a pack and below, if named). */
@@ -57,8 +63,8 @@ export class LocalBackend implements Backend {
     this.s = s;
   }
 
-  async get(id: string): Promise<Readable> {
-    return readOne(this.s, id);
+  async get(id: string, locale?: string): Promise<Readable> {
+    return locale === undefined ? readOne(this.s, id) : this.s.get(id, { locale });
   }
 
   async query(type: string, q: QueryArgs): Promise<EntityJson[]> {
@@ -66,6 +72,7 @@ export class LocalBackend implements Backend {
     const opts: Parameters<Sapwood["query"]>[1] = { where: (e) => conds.every((c) => c(e)) };
     if (q.pack !== undefined) opts.pack = q.pack;
     if (q.inactive) opts.inactive = true;
+    if (q.locale !== undefined) opts.locale = q.locale;
     return this.s.query(type, opts);
   }
 
@@ -107,6 +114,16 @@ export class LocalBackend implements Backend {
 
   async export(allowInvalid: boolean): Promise<ExportFile[]> {
     return this.s.export({ allowInvalid });
+  }
+
+  async translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string> {
+    return this.s.translations(locale, { format, todo });
+  }
+
+  async importTranslations(locale: string, text: string, format?: TranslatorFormat): Promise<Written & { report: TranslationImport }> {
+    const c = this.s.importTranslations(locale, text, format === undefined ? {} : { format });
+    if (c.ops.length) saveProjectFile(this.file, this.s);
+    return { formulas: c.formulas, report: c.report };
   }
 }
 

@@ -60,12 +60,15 @@ A local project file
   init --sample [--force]         Start one from the KRBSG sample: a small space shooter's
                                   data, with traits, unions, rules and a wizard, to explore
 Data (on a server: reads show your current task, writes go into it)
-  get <id>                        An entity, or a singleton by type name, as JSON
-  query <type|trait> [--where <field><op><value>]… [--pack <p>] [--inactive] [--ids]
+  get <id> [--locale <l>]         An entity, or a singleton by type name, as JSON; with
+                                  --locale, its text as that locale sees it
+  query <type|trait> [--where <field><op><value>]… [--pack <p>] [--inactive] [--ids] [--locale <l>]
                                   Entities as JSON lines; ops = != < <= > >= ~
   set <id> <field>=<value>… [--force]
                                   Set fields; blank clears, =… is a formula,
-                                  $id=… renames, $active=false comments out
+                                  $id=… renames, $active=false comments out,
+                                  name@fr=… is a translation, and
+                                  $confirmed=name@fr,… says ones still stand
   create <type> <id> [<field>=<value>…] [--sheet <s>] [--pack <p>] [--after <id>]
                                   In root unless --pack; on the only sheet there with
                                   the type, else on the sheet named after the type
@@ -94,6 +97,13 @@ Packs and sheets
   sheet order <name> (--after <s> | --first) [--pack <p>]   Among its pack's sheets
   sheet delete <name> [--pack <p>]    With everything on it; undo brings it back. Refused
                                       while formulas on other sheets read it
+Translations (the schema's locale dimension)
+  translations export <locale> [--format csv|xliff] [--todo] [--out <file>]
+                                  Each localized field's source text and translation, for
+                                  translators; --todo for only what's new or stale
+  translations import <locale> <file> [--format csv|xliff]
+                                  Their file back in, as one change: translations of source
+                                  text that has changed since are listed, not written
 Schema
   schema get                      The schema as YAML
   schema apply <file> [--force]   Apply an edited schema file
@@ -264,17 +274,61 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "get": {
-      const p = parse(args, READ);
+      const p = parse(args, { ...READ, locale: { type: "string" } });
       const [id] = positionals(p, ["id"]);
-      io.out(JSON.stringify(await backend(p, io).b.get(id!), null, 2));
+      io.out(JSON.stringify(await backend(p, io).b.get(id!, p.values.locale as string | undefined), null, 2));
       return 0;
     }
 
+    case "translations": {
+      const [sub, ...rest] = args;
+      const format = (p: Parsed): "csv" | "xliff" | undefined => {
+        const f = p.values.format as string | undefined;
+        if (f !== undefined && f !== "csv" && f !== "xliff") throw new UsageError("--format is csv or xliff");
+        return f;
+      };
+      if (sub === "export") {
+        const p = parse(rest, { ...READ, format: { type: "string" }, todo: { type: "boolean" }, out: { type: "string" } });
+        const [locale] = positionals(p, ["locale"]);
+        const text = await backend(p, io).b.translations(locale!, format(p) ?? "csv", p.values.todo === true);
+        if (p.values.out === undefined) io.out(text.trimEnd()); // the last line ends the file
+        else {
+          const file = resolve(io.cwd, p.values.out as string);
+          writeTextSync(file, [text]);
+          io.out(`Wrote ${locale}'s text for translators to ${file}.`);
+        }
+        return 0;
+      }
+      if (sub === "import") {
+        const p = parse(rest, { task: { type: "string" }, format: { type: "string" } });
+        const [locale, file] = positionals(p, ["locale", "file"]);
+        const text = readFileSync(resolve(io.cwd, file!), "utf8");
+        const w = await backend(p, io).b.importTranslations(locale!, text, format(p));
+        const r = w.report;
+        const parts = [`${r.applied} written`, `${r.unchanged} as they were`];
+        if (r.empty) parts.push(`${r.empty} not translated`);
+        wrote(w, `Imported ${locale}: ${parts.join(", ")}.`);
+        if (r.sourceChangedCount) {
+          io.out(`${r.sourceChangedCount} translated from source text that has changed since, not written (export again for them):`);
+          for (const x of r.sourceChanged) io.out(`  ${x.id}.${x.field} (${x.where})`);
+          if (r.sourceChangedCount > r.sourceChanged.length) io.out(`  … and ${r.sourceChangedCount - r.sourceChanged.length} more`);
+        }
+        if (r.skippedCount) {
+          io.out(`${r.skippedCount} skipped:`);
+          for (const x of r.skipped) io.out(`  ${x.where}: ${x.why}`);
+          if (r.skippedCount > r.skipped.length) io.out(`  … and ${r.skippedCount - r.skipped.length} more`);
+        }
+        return 0;
+      }
+      throw new UsageError("Expected translations export or translations import");
+    }
+
     case "query": {
-      const p = parse(args, { ...READ, where: { type: "string", multiple: true }, pack: { type: "string" }, inactive: { type: "boolean" }, ids: { type: "boolean" } });
+      const p = parse(args, { ...READ, where: { type: "string", multiple: true }, pack: { type: "string" }, inactive: { type: "boolean" }, ids: { type: "boolean" }, locale: { type: "string" } });
       const [type] = positionals(p, ["type"]);
       const q: Parameters<Backend["query"]>[1] = { where: (p.values.where as string[] | undefined) ?? [] };
       if (p.values.pack !== undefined) q.pack = p.values.pack as string;
+      if (p.values.locale !== undefined) q.locale = p.values.locale as string;
       if (p.values.inactive) q.inactive = true;
       for (const e of await backend(p, io).b.query(type!, q)) io.out(p.values.ids ? e.$id : JSON.stringify(e));
       return 0;
