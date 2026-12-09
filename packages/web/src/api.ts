@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { TranslationImport, TranslatorFormat, CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -182,7 +182,8 @@ export class Api {
     this.fetch = fetch;
   }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** `raw`: the answer is text (a file), not JSON, unless refused. */
+  private async call<T>(method: string, path: string, body?: unknown, raw = false): Promise<T> {
     const init: RequestInit = { method, credentials: "same-origin", headers: { "x-sapwood-request": "1" } };
     if (body !== undefined) {
       init.body = JSON.stringify(body);
@@ -190,6 +191,7 @@ export class Api {
     }
     const res = await this.fetch(path, init);
     const text = await res.text();
+    if (raw && res.ok) return text as T;
     let json: unknown = null;
     try {
       json = text === "" ? null : JSON.parse(text);
@@ -288,6 +290,12 @@ export class Api {
   moveReview = (at: Place, ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) =>
     this.call<MoveReview | { validating: ValidationProgress }>("POST", `${placePath(at)}/move-review`, { ids, pack, ...opts });
   schemaPreview = (at: Place, yaml: string, issues: boolean) => this.call<SchemaPreview | { validating: ValidationProgress }>("POST", `${placePath(at)}/schema-preview`, { yaml, issues });
+  /** A locale's text for translators, as a file (DESIGN §15.5). */
+  translations = (at: Place, locale: string, format: TranslatorFormat, todo: boolean) =>
+    this.call<string>("GET", `${placePath(at)}/translations/${seg(locale)}?format=${format}${todo ? "&todo=1" : ""}`, undefined, true);
+  /** What importing a translator's file would do, changing nothing. */
+  translationsPreview = (at: Place, locale: string, text: string, format?: TranslatorFormat) =>
+    this.call<TranslationImport>("POST", `${placePath(at)}/translations-preview/${seg(locale)}`, format === undefined ? { text } : { text, format });
   ruleCheck = (at: Place, rule: RuleDef, yaml?: string) => this.call<RuleCheckJson>("POST", `${placePath(at)}/rule-check`, yaml === undefined ? { rule } : { rule, yaml });
   rowPos = (at: Place, sheet: string, row: string) => this.call<{ row: number | null }>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows/${seg(row)}/pos`).then((r) => r.row);
   moveSuggestions = (at: Place, pack: string | null) =>

@@ -332,6 +332,12 @@ button.link.muted:hover { text-decoration: underline; }
 
 /* The form view: an entity's fields, and a new entity */
 .vf-hint { margin: 0 0 4px calc(max(5.5em, var(--vf-name, 0px)) + 8px); }
+/* A localized field's translations (DESIGN §15.5), under it */
+.vf-translations { margin: 2px 0 6px calc(max(5.5em, var(--vf-name, 0px)) + 8px); }
+.vf-translations > summary { cursor: pointer; }
+.vf-translations .vf-field { --vf-name: 4em; }
+.vf-translations .vf-hint, .vf-translations .vf-formula { margin-left: calc(4em + 8px); }
+.vf-stale { color: var(--warn); }
 .vf-note { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .vf-formula { display: grid; gap: 2px; margin: 2px 0 4px calc(max(5.5em, var(--vf-name, 0px)) + 8px); }
 .vf-formula code { color: var(--accent); overflow-wrap: anywhere; }
@@ -493,3 +499,9 @@ button.link.muted:hover { text-decoration: underline; }
 .admin-asking { border-color: var(--warn); }
 .admin-asking li { align-items: center; }
 .tabs-main a .badge { margin-left: 6px; }
+
+/* Translator files on the home page (DESIGN §15.5) */
+.translations .tr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 6px 0; }
+.translations .tr-preview { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.translations .tr-preview p { margin: 4px 0; }
+.translations .tr-preview ul { margin: 2px 0 6px; padding-left: 1.2em; }

@@ -89,6 +89,11 @@ describe("the MCP server, on a local project file", () => {
     expect((await json("get", { id: "a1" })).$stale).toBeUndefined();
     expect(await json("get", { id: "a1", locale: "fr-CA" })).toMatchObject({ label: "Flèche", $locale: "fr-CA" });
     expect(await json("query", { type: "Ammo", locale: "fr", where: ["label=Flèche"], idsOnly: true })).toEqual(["a1"]);
+    const back = Sapwood.load(schema, PROJECT);
+    back.set("a1", { label: "Long arrow" });
+    const returned = back.translations("fr", { todo: true }).replace(",Long arrow,,new,", ",Long arrow,Flèche longue,new,");
+    expect((await call("patch", { patches: [{ op: "importTranslations", locale: "fr", text: returned }] })).error).toBe(false);
+    expect((await json("get", { id: "a1" }))["label@fr"]).toBe("Flèche longue");
   });
 
   it("reads, edits all or nothing, and says what to fix", async () => {

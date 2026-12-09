@@ -132,6 +132,12 @@ const PATCH = z.discriminatedUnion("op", [
   ),
   z.object({ op: z.literal("deletePack"), name: z.string() }).describe("Delete a pack with its sheets and packs (undo brings them back). Needs a Developer's token."),
   z.object({ op: z.literal("orderSheet"), name: z.string(), after: z.string().nullable().describe("The sheet of the same pack it goes after; null: first"), pack: z.string().optional() }),
+  z.object({
+    op: z.literal("importTranslations"),
+    locale: z.string().describe("The locale the file translates into"),
+    text: z.string().describe("A translator's file, as the CLI's translations export wrote it, translated"),
+    format: z.enum(["csv", "xliff"]).optional().describe("csv or xliff (default: from the text)"),
+  }).describe("Write a translator's file back in: what still matches its source text is written; the rest is listed, not applied"),
   z.object({ op: z.literal("orderPack"), name: z.string(), after: z.string().nullable().describe("The pack with the same parent it goes after; null: first") }),
   z.object({
     op: z.literal("runWizard"),

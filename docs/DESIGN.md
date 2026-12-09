@@ -1129,7 +1129,7 @@ From the variants proposal (§15):
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, not decided.** Nothing here is built. Questions still open are Q15, Q17 and Q18 in §14.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says); the rest is not. Questions still open are Q15, Q17 and Q18 in §14.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1172,6 +1172,7 @@ Weapon:
 - **Base and overrides.** The cell holds the base value. Overrides are kept beside it, each keyed by a **condition**: `fr`, `ios`, `≥1.4`, or `ios ≥1.4` for two dimensions at once.
 - **On a sheet**, each override is a column you choose to show, named `damage@ios`, `damage@≥1.4` or `displayName@fr`. It is shown blank where there's no override.
 - **In the form**, a field that varies shows its base value, plus a list of its overrides that can be expanded.
+- **Locale, as built** (2026-12-08): `varies: [locale]` is allowed only on `string` fields of types and traits, not on a struct's fields, and not yet on a singleton's. Overrides for the other dimensions are not built.
 - **Each override is validated as the field is.** A required field's override can't be blank, because a blank override is no override.
 - **Which override wins** when a player matches several (proposed; Q17): the most specific wins. `ios ≥1.4` beats `ios`, and on an ordered dimension `≥1.4` beats `≥1.0`. Two overrides that both match some context with neither more specific than the other, such as `ios` and `≥1.4` on the same field, are a validation error until an override for the overlap (`ios ≥1.4`) settles it. There are no priorities to remember: a conflict is made visible and resolved once.
 - **Formulas** compute in the base context. An override cell may hold a formula, which is also computed there, so `damage@switch` can be `=damage * 0.8`. Evaluating each formula in every context is out of scope.
@@ -1215,6 +1216,13 @@ Localization is the `locale` dimension, plus the following:
   - The 2M-row ceiling (§2) was measured on one locale. In the large project, the one text table is about 770k rows, so 16 locales add about 11.5M cells of text.
   - Translations are constants, so they stay out of the formula engine and out of each task's copy (§12.4). They are stored by locale and read by page when shown or exported.
   - The targets of §12.4 must hold with all locales loaded.
+- **As built (2026-12-08).**
+  - **Storage.** A translation is a column of the sheet, marked in the sheet's layout as `displayName@fr`: an ordinary cell, which can hold a formula and is edited, diffed, merged and undone as any cell is. A layout pins its translation columns, so a schema edit that rewrites the layout keeps them. Writing a translation that has no column yet adds one at the end of the type's columns.
+  - **Stale marks** (§15.4) are kept in the translation cell's format, under `$basis`: the first 16 hex digits of the SHA-256 of the base text it was made from. A translation with no basis (typed before marks existed, or imported from rows) is never stale. Clearing a cell's formats keeps its basis, and a format edit can't set it. `$confirmed: ["displayName@fr"]` in a `set` records the current text as the basis. A stale translation is a validation warning, `translation.stale`.
+  - **Missing translations are not a warning per entity.** On a large project that would be millions of warnings. The form counts them per field, and the translator export with `--todo` lists them.
+  - **Reads.** `get` and `query` show translations as `field@locale` and stale ones in `$stale`. Given a locale, they show the text as its players see it instead, fallbacks applied, with `$locale`.
+  - **Translator files.** CSV has the columns `type,id,field,source,translation,state,source_hash,note`. XLIFF 2.0 carries the same in notes (`sapwood-id`, `sapwood-field`, `sapwood-type`, `sapwood-source-hash`). On import, a translation is written only if its source hash matches the base text now, with that text as its basis. A stale translation sent back unchanged is confirmed only if marked done: CSV state `done`, or XLIFF segment state `translated`, `reviewed` or `final`. The import is the patch op `importTranslations`, and a preview reports the same without writing.
+  - **Scale is not yet measured.** As sheet columns, translations are constant cells in the engine and in each task's copy, which is not the paged store planned above. Sixteen locales on the large project's text table still have to be loaded and measured against §12.4. If they miss the targets, the columns move to a store of their own, read by page.
 
 ### 15.6 Experiments
 
@@ -1331,9 +1339,9 @@ Variants are run from all three, as everything else in Sapwood is. Each action i
 | Retire a value | The retire dialog | `sapwood variants retire <dim> <value>` | patch op `retireVariantValue` |
 | Set or clear an override | The form's override columns | `sapwood set <type> <id> damage@ios=12` | patch op `set` with the field written `damage@ios` |
 | Make an entity exist only in some places | The form | `sapwood set <type> <id> '$where=platform:ios'` | patch op `set` on `$where` |
-| Read data as one variant sees it | A variant picker in the toolbar | `get` and `query` with `--variant ios,1.4,fr` | `get` and `query` with `variant` |
+| Read data as one variant sees it | A variant picker in the toolbar | `get` and `query` with `--variant ios,1.4,fr` (built so far: `--locale fr`) | `get` and `query` with `variant` (built so far: `locale`) |
 | List stale overrides and missing translations | Validation, and the page's completeness counts | `sapwood validate` | `validate` |
-| Export translations, and import them back | Buttons on the variants page | `sapwood translations export\|import` | none: these are files for translators |
+| Export translations, and import them back | Buttons on the variants page (built so far: on the home page) | `sapwood translations export\|import` | patch op `importTranslations` for a file's text; export, none: these are files for translators |
 | Export | The export button | `sapwood export`, now per variant | none, as today |
 | Experiments: create, edit arms, promote, discard | An experiments panel | `sapwood experiment …` | patch ops |
 

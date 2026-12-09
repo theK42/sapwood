@@ -900,6 +900,13 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const text = place(c).s.translations(c.req.param("locale")!, { format, todo: c.req.query("todo") === "1" });
     return c.body(text, 200, { "Content-Type": format === "xliff" ? "application/xliff+xml; charset=utf-8" : "text/csv; charset=utf-8" });
   });
+  /** What importing a translator's file would do, changing nothing: body `{text, format?}`. */
+  app.post(`${prefix}/translations-preview/:locale`, async (c) => {
+    const b = (await c.req.json().catch(() => null)) as { text?: unknown; format?: unknown } | null;
+    if (typeof b?.text !== "string") throw new ApiError("bad-value", "text is the file's text");
+    if (b.format !== undefined && b.format !== "csv" && b.format !== "xliff") throw new ApiError("bad-value", 'format is "csv" or "xliff"');
+    return c.json(place(c).s.previewTranslations(c.req.param("locale")!, b.text, b.format === undefined ? {} : { format: b.format }));
+  });
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
   /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`. */
   app.get(`${prefix}/query/:type`, (c) => {

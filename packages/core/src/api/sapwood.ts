@@ -748,6 +748,11 @@ export class Sapwood {
     return { ...change, report };
   }
 
+  /** What importTranslations would do with a file, changing nothing. */
+  previewTranslations(locale: string, text: string, opts: { format?: TranslatorFormat } = {}): TranslationImport {
+    return this.importOps(locale, text, opts.format).report;
+  }
+
   private importOps(locale: string, text: string, format: TranslatorFormat | undefined): { ops: Op[]; report: TranslationImport } {
     const loc = this.schema.locale;
     if (!loc) throw new ApiError("bad-value", "The schema declares no locales");

@@ -3,6 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
+import type { TranslationImport, TranslatorFormat } from "@thek42/sapwood-core";
 import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type MoveReview, type MoveSuggestion, type RuleCheckJson, type RuleDef, type SchemaPreview, type PlacingJson, type TypeRowsJson, type WizardCursor, type WizardReport, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server. Measured (DESIGN §12.4 step 5): the local source pays for itself only to about 25k rows. */
@@ -80,6 +81,10 @@ export interface Reads {
   ruleCheck(rule: RuleDef, yaml?: string): Promise<RuleCheckJson>;
   /** Where a row is now, 0-based, by its ID; null once it's gone. */
   rowPos(sheet: SheetId, row: RowId): Promise<number | null>;
+  /** A locale's text for translators, as a file (DESIGN §15.5); `todo`: only what's missing or stale. */
+  translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string>;
+  /** What importing a translator's file would write and leave, changing nothing. */
+  translationsPreview(locale: string, text: string, format?: TranslatorFormat): Promise<TranslationImport>;
 }
 
 /** Reads answered from a project held here (validated in full at once: it's small). */
@@ -153,6 +158,12 @@ export class LocalReads implements Reads {
   }
   rowPos(sheet: SheetId, row: RowId): Promise<number | null> {
     return Promise.resolve(new Sapwood(this.project()).rowPos(sheet, row));
+  }
+  translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string> {
+    return Promise.resolve().then(() => new Sapwood(this.project()).translations(locale, { format, todo }));
+  }
+  translationsPreview(locale: string, text: string, format?: TranslatorFormat): Promise<TranslationImport> {
+    return Promise.resolve().then(() => new Sapwood(this.project()).previewTranslations(locale, text, format === undefined ? {} : { format }));
   }
 }
 

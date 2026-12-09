@@ -23,6 +23,27 @@ describe("a sheet as the grid shows it", () => {
     expect(g.cell(500, 3)).toMatchObject({ text: "", input: "" }); // past the end
   });
 
+  it("names a translation's column field@locale, and offers no column forms for it", () => {
+    const schema = `
+dimensions:
+  locale: { values: [en, fr], base: en }
+types:
+  Item: { fields: { label: { type: string, varies: [locale] }, price: int } }
+`;
+    const project = `
+sheets:
+  - name: Items
+    layouts: { Item: [label, price, label@fr] }
+    rows:
+      - [Item, sword, Sword, 10, Épée]
+`;
+    const p = loadProject(schema, project).project;
+    const g = new SheetGrid(p, p.sheetId("Items"));
+    expect([2, 3, 4].map((c) => g.columnName("Item", c))).toEqual(["label", "price", "label@fr"]);
+    expect(g.fieldColumnsAt("Item", 2)).not.toBeNull();
+    expect(g.fieldColumnsAt("Item", 4)).toBeNull();
+  });
+
   it("formulas show their value, and the formula bar their text", () => {
     const p = krbsg();
     const g0 = new SheetGrid(p, p.sheetId("Weapons"));

@@ -9,6 +9,7 @@ import { outlineTree, type Counts, type PackNode } from "./home.ts";
 import { ago, plural, useSource } from "./hooks.ts";
 import type { Route } from "./routes.ts";
 import { Badges, PackTree } from "./PackTree.tsx";
+import { TranslationsPanel } from "./Translations.tsx";
 
 interface Props {
   /** Your task, or the head when you have none. */
@@ -125,6 +126,7 @@ export function Home({ source, atHead, commits, others, open, href, showIssues, 
             ))}
           </ul>
         </section>
+        <TranslationsPanel source={source} canEdit={canSheets} apply={apply} />
         <section className="panel" aria-label="Recent commits">
           <h2>
             Recent commits <span className="small">{nav({ kind: "history" }, "All history")}</span>

@@ -11,7 +11,7 @@
 // the sheet named after the type, made if it isn't there).
 
 import { useEffect, useMemo, useState } from "react";
-import { formatType, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type JsonValue, type PackId, type Patch, type PlacingJson, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
+import { formatType, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type FormTranslationJson, type JsonValue, type PackId, type Patch, type PlacingJson, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
 import { aOrAn, refusal } from "./form.ts";
 import type { Source } from "./head.ts";
 import { useSource } from "./hooks.ts";
@@ -177,7 +177,7 @@ export function FormPanel(p: Props) {
 }
 
 /** The ID, written when it's left, as the form's text boxes are. */
-function IdBox(p: { value: string; readOnly: boolean; set(v: string): void }) {
+function IdBox(p: { value: string; readOnly: boolean; set(v: string): void; placeholder?: string; spellCheck?: boolean; label?: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const commit = () => {
     if (draft !== null && draft !== p.value) p.set(draft);
@@ -188,8 +188,9 @@ function IdBox(p: { value: string; readOnly: boolean; set(v: string): void }) {
       className="vf-input"
       value={draft ?? p.value}
       readOnly={p.readOnly}
-      spellCheck={false}
-      placeholder="an ID"
+      spellCheck={p.spellCheck ?? false}
+      aria-label={p.label}
+      placeholder={p.placeholder ?? "an ID"}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => {
@@ -230,6 +231,9 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
     </div>
   );
   const invalid = f.invalid !== undefined && <p className="vf-bad small">In the cell: {String(f.invalid)}</p>;
+  const translations = f.translations && (
+    <Translations name={def.name} base={typeof f.value === "string" ? f.value : null} list={f.translations} readOnly={p.readOnly} write={p.write} />
+  );
   if (nested(def.type.kind) && f.value !== undefined)
     return (
       <details className="vf-section" open>
@@ -257,7 +261,58 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
       {formula}
       {invalid}
       <Issues list={byPath.get("")} />
+      {translations}
     </div>
+  );
+}
+
+/**
+ * A localized field's translations (DESIGN §15.5), one per locale other than the base: each
+ * written as `name@locale` when it's left, blank showing what the locale falls back to. A
+ * stale one (made from text the field no longer has, §15.4) says so, with Confirm to say it
+ * still stands.
+ */
+function Translations(p: { name: string; base: string | null; list: FormTranslationJson[]; readOnly: boolean; write(fields: Record<string, JsonValue>, force?: boolean): void }) {
+  const done = p.list.filter((t) => t.text !== null).length;
+  const stale = p.list.filter((t) => t.stale).length;
+  return (
+    <details className="vf-translations small" open={stale > 0}>
+      <summary className="muted">
+        Translations: {done} of {p.list.length}
+        {stale > 0 && <span className="vf-stale"> · {stale} stale</span>}
+      </summary>
+      {p.list.map((t) => (
+        <div key={t.locale} className="vf-field">
+          <label className="vf-row">
+            <span className="vf-name">{t.locale}</span>
+            {t.formula !== null ? (
+              <code title="Computed by this formula">{t.formula}</code>
+            ) : (
+              <IdBox
+                value={t.text ?? ""}
+                readOnly={p.readOnly}
+                spellCheck
+                label={`${p.name} in ${t.locale}`}
+                placeholder={t.text === null ? (p.base ?? "") : ""}
+                set={(v) => p.write({ [`${p.name}@${t.locale}`]: v === "" ? null : v })}
+              />
+            )}
+          </label>
+          {/* Validation's warning says it's stale; while validating, this does. */}
+          <Issues list={t.issues} />
+          {t.stale && (t.issues.length === 0 || !p.readOnly) && (
+            <p className="vf-hint vf-stale">
+              {t.issues.length === 0 && `Translated from other text than ${p.name} has now. `}
+              {!p.readOnly && (
+                <button className="link" onClick={() => p.write({ $confirmed: [`${p.name}@${t.locale}`] })} title="Mark it as made from the text as it is">
+                  Confirm it still stands
+                </button>
+              )}
+            </p>
+          )}
+        </div>
+      ))}
+    </details>
   );
 }
 

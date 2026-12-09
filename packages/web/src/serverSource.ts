@@ -16,7 +16,7 @@ import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
-type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "applySchema" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing" | "wizardPreview" | "moveReview" | "moveSuggestions" | "schemaPreview" | "ruleCheck" | "rowPos">;
+type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "applySchema" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing" | "wizardPreview" | "moveReview" | "moveSuggestions" | "schemaPreview" | "ruleCheck" | "rowPos" | "translations" | "translationsPreview">;
 type OutlineFrom = OutlineSentJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
@@ -114,6 +114,8 @@ export class ServerSource implements Source {
       schemaPreview: (yaml, issues) => api.schemaPreview(at, yaml, issues),
       ruleCheck: (rule, yaml) => api.ruleCheck(at, rule, yaml),
       rowPos: (sheet, row) => api.rowPos(at, sheet, row),
+      translations: (locale, format, todo) => api.translations(at, locale, format, todo),
+      translationsPreview: (locale, text, format) => api.translationsPreview(at, locale, text, format),
     };
     this.outline = outline;
     this.rev = json.task?.rev ?? null;

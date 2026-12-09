@@ -236,6 +236,26 @@ describe("reading as a locale sees it", () => {
   });
 });
 
+describe("forms", () => {
+  it("show each localized field's translations, one per other locale, stale ones marked", () => {
+    const s = load();
+    s.set("sword", { "displayName@fr": "Épée" });
+    s.set("sword", { displayName: "Long sword" });
+    s.validate(); // forms read their rows from validation
+    const f = (s.form("sword") as { fields: { name: string; translations?: unknown[] }[] }).fields;
+    expect(f.find((x) => x.name === "damage")).not.toHaveProperty("translations");
+    const tr = f.find((x) => x.name === "displayName")!.translations as { locale: string; text: string | null; stale: boolean; cell: { colPos: number } | null; issues: { code: string }[] }[];
+    expect(tr.map((t) => [t.locale, t.text, t.stale])).toEqual([
+      ["fr", "Épée", true],
+      ["de", null, false],
+      ["pt", null, false],
+      ["pt-BR", null, false],
+    ]);
+    expect(tr[0]!.cell?.colPos).toBe(4);
+    expect(tr[0]!.issues.map((i) => i.code)).toEqual(["translation.stale"]);
+  });
+});
+
 describe("files for translators", () => {
   const ready = () => {
     const s = load();
@@ -287,6 +307,16 @@ describe("files for translators", () => {
       expect(s.importTranslations("fr", done).report.applied).toBe(2);
       expect(s.get("arrow").$stale).toBeUndefined();
     });
+
+  it("are previewed without writing: the same report as the import's", () => {
+    const s = ready();
+    const text = s.translations("fr").replace(/(Weapon,bow,displayName,Bow,)/, "$1Arc");
+    const before = docToJson(s.project.doc);
+    const preview = s.previewTranslations("fr", text);
+    expect(docsEqual(docFromJson(before), s.project.doc)).toBe(true);
+    expect(preview).toEqual(s.importTranslations("fr", text).report);
+    expect(preview.applied).toBe(1);
+  });
 
   it("skip lines naming no entity or a field that isn't localized", () => {
     const s = ready();

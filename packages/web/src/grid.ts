@@ -6,7 +6,7 @@
 // rows or columns up to it first, in the same change.
 
 import {
-  ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, listText, numberToCol, OpError, Sapwood, SheetEditor, sheetLayout, validate,
+  ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, fullLayout, listText, numberToCol, OpError, Sapwood, SheetEditor, sheetLayout, validate,
   type CellEdit, type ColId, type Edit, type FieldColumns, type FieldDef, type Format, type Issue, type Op, type Project, type Rect, type RowClass, type RowId, type RowIssue, type SheetId,
 } from "@thek42/sapwood-core";
 import { inPanel, summary, type CellField } from "./panel.ts";
@@ -219,7 +219,9 @@ export class SheetGrid {
     if (this.kind !== "data" || type === null || col < 2 || !this.whole) return null;
     const t = this.project.schema.types.get(type);
     if (!t || t.def.singleton) return null;
-    const name = /^[A-Za-z_]\w*/.exec(this.columnName(type, col))?.[0];
+    const spec = this.columnName(type, col);
+    if (spec.includes("@")) return null; // a translation (§15.5): text, not a field's columns
+    const name = /^[A-Za-z_]\w*/.exec(spec)?.[0];
     const def = name === undefined ? undefined : t.fieldByName.get(name)?.def;
     if (!def) return null;
     let longest = 0;
@@ -373,7 +375,8 @@ export class SheetGrid {
     let m = this.specs.get(type);
     if (!m) {
       const t = this.project.schema.types.get(type)!;
-      m = columnSpecs(this.project.schema, t, sheetLayout(this.project.schema, this.project.doc.sheets.get(this.sheet)!, type));
+      // Translations too (§15.5), as `name@fr`.
+      m = columnSpecs(this.project.schema, t, fullLayout(this.project.schema, this.project.doc.sheets.get(this.sheet)!, type));
       this.specs.set(type, m);
     }
     return m;

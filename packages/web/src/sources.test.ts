@@ -50,6 +50,8 @@ function server(p: Project) {
     schemaPreview: async (_at: Place, yaml: string, issues: boolean) => s.previewSchema(yaml, { issues }),
     ruleCheck: async (_at: Place, rule: RuleDef, yaml?: string) => s.checkRule(rule, yaml),
     rowPos: async (_at: Place, sheet: string, row: string) => s.rowPos(sheet, row),
+    translations: async (_at: Place, locale: string, format: "csv" | "xliff", todo: boolean) => s.translations(locale, { format, todo }),
+    translationsPreview: async (_at: Place, locale: string, text: string, format?: "csv" | "xliff") => s.previewTranslations(locale, text, format === undefined ? {} : { format }),
     /** Someone else's write. */
     elsewhere: (patches: Patch[]) => (s.apply(patches), rev++),
     rows: async (_at: Place, sheet: string, from: number, count: number) => {
