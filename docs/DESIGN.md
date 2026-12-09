@@ -1305,7 +1305,6 @@ Old client versions can be dropped soon after players move off them, if retiring
 **Adding a value** happens on the same page. A new client version goes at the end of the timeline. Overrides "from" earlier versions already cover it, so nothing is copied. A new platform or locale starts with no overrides: it sees the base values, or its locale's fallback chain.
 
 ### 15.9 Importing the large project's variants
-### 15.8 Importing the large project's variants
 
 How its variant maps map onto this design:
 
@@ -1320,7 +1319,27 @@ How its variant maps map onto this design:
 | Experiment columns and rows | Experiment arms |
 | Map priority | Specificity. Where the priorities settle an overlap that specificity doesn't, the importer adds the override for the overlap and reports it |
 
-### 15.10 Order of work
+### 15.10 Web, CLI and MCP alike
+
+Variants are run from all three, as everything else in Sapwood is. Each action is a patch op or a read in the backend. The web page, the CLI and the MCP tools are three ways of calling the same ops, so they can't drift apart, and a change made from any of them lands in the user's task and is reviewed the same way.
+
+| What | Web | CLI | MCP |
+|---|---|---|---|
+| See dimensions, values, their states and what depends on each | The variants page | `sapwood variants` (`--json` for scripts) | `variants` tool |
+| Add a value, deprecate it, set or clear its "retire after" date | The variants page | `sapwood variants add`, `deprecate`, `undeprecate` | patch ops `addVariantValue`, `setVariantState` |
+| Preview retiring a value | The retire dialog | `sapwood variants retire <dim> <value> --preview` | `variants_preview` tool |
+| Retire a value | The retire dialog | `sapwood variants retire <dim> <value>` | patch op `retireVariantValue` |
+| Set or clear an override | The form's override columns | `sapwood set <type> <id> damage@ios=12` | patch op `set` with the field written `damage@ios` |
+| Make an entity exist only in some places | The form | `sapwood set <type> <id> '$where=platform:ios'` | patch op `set` on `$where` |
+| Read data as one variant sees it | A variant picker in the toolbar | `get` and `query` with `--variant ios,1.4,fr` | `get` and `query` with `variant` |
+| List stale overrides and missing translations | Validation, and the page's completeness counts | `sapwood validate` | `validate` |
+| Export translations, and import them back | Buttons on the variants page | `sapwood translations export\|import` | none: these are files for translators |
+| Export | The export button | `sapwood export`, now per variant | none, as today |
+| Experiments: create, edit arms, promote, discard | An experiments panel | `sapwood experiment …` | patch ops |
+
+Retiring takes a Developer's token on every surface, as on the page. The `--preview` output and the `variants_preview` tool return what the dialog shows: overrides folded into the base, entities deleted, and formulas that would read `#REF!`. An agent can show it to the user before retiring anything.
+
+### 15.11 Order of work
 
 1. **Dimensions, with locale first:**
    - the schema;
@@ -1335,6 +1354,8 @@ How its variant maps map onto this design:
    - containment validation;
    - export per unique variant;
    - the variants page, with deprecation and retiring.
+
+Each step ships its CLI commands and MCP tools with its web UI (§15.10), not after it.
 3. **Experiments.**
 4. **The large project's importer**, done on the converter's side.
 
