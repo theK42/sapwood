@@ -1354,9 +1354,9 @@ Retiring takes a Developer's token on every surface, as on the page. The `--prev
    - containment validation;
    - export per unique variant;
    - the variants page, with deprecation and retiring.
-
-Each step ships its CLI commands and MCP tools with its web UI (§15.10), not after it.
 3. **Experiments.**
 4. **The large project's importer**, done on the converter's side.
+
+Each step ships its CLI commands and MCP tools with its web UI (§15.10), not after it.
 
 New storage is a database migration: version 7.
