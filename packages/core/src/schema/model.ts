@@ -49,6 +49,11 @@ export interface FieldDef {
   reach?: "descendants";
   /** `json` only: a JSON Schema the value must satisfy. */
   jsonSchema?: unknown;
+  /**
+   * The dimensions its value varies by (§15.2): `[locale]` makes a string field localized,
+   * its cell the base locale's text and each other locale's a column of its own (`name@fr`).
+   */
+  varies?: string[];
 }
 
 export interface TypeDef {
@@ -165,7 +170,28 @@ export interface WizardRow {
   pack?: string;
 }
 
+/**
+ * A dimension the data varies by (§15.1). Only `locale` is built so far: its values are the
+ * locales the project ships, `base` the one its fields' cells are written in, and `fallback`
+ * where a locale without a translation looks next (`pt-BR: pt`), before the base.
+ */
+export interface DimensionDef {
+  id: Id;
+  name: string;
+  description?: string;
+  values: string[];
+  base?: string;
+  fallback?: Record<string, string>;
+}
+
+/** The dimensions built so far. */
+export const DIMENSIONS: readonly string[] = ["locale"];
+
+/** A dimension's value as it may be written in a column (`displayName@pt-BR`): letters, digits, `-` and `_`. */
+export const isDimensionValue = (v: string): boolean => /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(v);
+
 export interface Schema {
+  dimensions: DimensionDef[];
   enums: EnumDef[];
   traits: TraitDef[];
   structs: StructDef[];
@@ -175,7 +201,7 @@ export interface Schema {
   wizards: WizardDef[];
 }
 
-export const emptySchema = (): Schema => ({ enums: [], traits: [], structs: [], unions: [], types: [], rules: [], wizards: [] });
+export const emptySchema = (): Schema => ({ dimensions: [], enums: [], traits: [], structs: [], unions: [], types: [], rules: [], wizards: [] });
 
 // ------------------------------------------------------------ patterns
 

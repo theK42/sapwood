@@ -8,6 +8,7 @@
 import { Document, isMap, parse as parseYaml } from "yaml";
 import {
   emptySchema,
+  type DimensionDef,
   formatType,
   parseType,
   TypeSyntaxError,
@@ -37,12 +38,12 @@ export interface SchemaIssue {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
-const SECTIONS = ["enums", "traits", "structs", "unions", "types", "rules", "wizards"] as const;
+const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards"] as const;
 const FIELD_KEYS = [
   "id", "type", "description", "required", "default", "min", "max", "finite", "minLength", "maxLength",
-  "pattern", "nonEmpty", "minItems", "maxItems", "unique", "reach", "jsonSchema",
+  "pattern", "nonEmpty", "minItems", "maxItems", "unique", "reach", "jsonSchema", "varies",
 ] as const;
-const PREFIX = { enums: "e", traits: "tr", structs: "s", unions: "u", types: "t", rules: "r", wizards: "w", fields: "f" } as const;
+const PREFIX = { dimensions: "d", enums: "e", traits: "tr", structs: "s", unions: "u", types: "t", rules: "r", wizards: "w", fields: "f" } as const;
 
 export interface ParseOptions {
   /**
@@ -184,6 +185,10 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
           issue(`${p}.default`, "A default must be a single value, written as it would be typed in a cell");
           continue;
         }
+        if (key === "varies" && (!Array.isArray(val) || val.some((x) => typeof x !== "string"))) {
+          issue(`${p}.varies`, '"varies" is a list of dimensions, such as [locale]');
+          continue;
+        }
         if (key === "reach" && val !== "descendants") {
           issue(`${p}.reach`, 'The only allowed value is "descendants"');
           continue;
@@ -195,6 +200,21 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     return out;
   };
 
+  for (const [name, v, path] of section("dimensions")) {
+    unknownKeys(v, ["id", "description", "values", "base", "fallback"], path);
+    const d: DimensionDef = { id: idOf(v, PREFIX.dimensions, path, priorDef("dimensions", name)), name, values: [] };
+    if (!Array.isArray(v.values) || v.values.some((x) => typeof x !== "string")) issue(`${path}.values`, "A dimension needs a list of values, such as [en, fr, de]");
+    else d.values = v.values as string[];
+    const desc = optString(v, "description", path);
+    if (desc !== undefined) d.description = desc;
+    const base = optString(v, "base", path);
+    if (base !== undefined) d.base = base;
+    if (v.fallback !== undefined) {
+      if (!isObj(v.fallback) || Object.values(v.fallback).some((x) => typeof x !== "string")) issue(`${path}.fallback`, "Fallbacks are a map of a value to the one it falls back to, such as { pt-BR: pt }");
+      else d.fallback = { ...(v.fallback as Record<string, string>) };
+    }
+    schema.dimensions.push(d);
+  }
   for (const [name, v, path] of section("enums")) {
     unknownKeys(v, ["id", "description", "members"], path);
     const members: EnumDef["members"] = [];
@@ -351,6 +371,14 @@ export function formatSchema(s: Schema): string {
     out.push(`${key}:`);
     for (const item of items) out.push(...body(item as never));
   };
+  block("dimensions", s.dimensions, (d: DimensionDef) => {
+    const parts = d.id ? [`id: ${q(d.id)}`] : [];
+    parts.push(`values: [${d.values.map(q).join(", ")}]`);
+    if (d.base !== undefined) parts.push(`base: ${q(d.base)}`);
+    if (d.fallback !== undefined) parts.push(`fallback: { ${Object.entries(d.fallback).map(([k, x]) => `${q(k)}: ${q(x)}`).join(", ")} }`);
+    if (d.description !== undefined) parts.push(`description: ${q(d.description)}`);
+    return [`  ${d.name}: { ${parts.join(", ")} }`];
+  });
   block("enums", s.enums, (e: EnumDef) => {
     const simple = e.members.every((m) => m.description === undefined);
     if (simple && e.description === undefined) return [`  ${e.name}: { ${e.id ? `id: ${q(e.id)}, ` : ""}members: [${e.members.map((m) => q(m.name)).join(", ")}] }`];
@@ -448,7 +476,7 @@ function formatField(f: FieldDef): string {
     if (key === "id" || key === "type" || key === "description") continue;
     const v = (f as unknown as Obj)[key];
     if (v === undefined) continue;
-    parts.push(`${key}: ${key === "jsonSchema" ? JSON.stringify(v) : q(v as string | number | boolean)}`);
+    parts.push(`${key}: ${key === "jsonSchema" ? JSON.stringify(v) : key === "varies" ? `[${(v as string[]).map(q).join(", ")}]` : q(v as string | number | boolean)}`);
   }
   if (f.description !== undefined) parts.push(`description: ${q(f.description)}`);
   return `{ ${parts.join(", ")} }`;

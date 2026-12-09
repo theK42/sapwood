@@ -20,7 +20,7 @@ import { stableJson } from "../formula/content.ts";
 import type { FieldType, Id, Schema } from "../schema/model.ts";
 import { OpError } from "./doc.ts";
 
-export const SECTIONS = ["enums", "traits", "structs", "unions", "types", "rules", "wizards"] as const;
+export const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** A definition or a field, as it is in the schema. */
@@ -40,7 +40,7 @@ const WITH_FIELDS: readonly Section[] = ["traits", "structs", "types"];
 export const isSection = (p: SchemaParent): p is Section => (SECTIONS as readonly string[]).includes(p);
 
 /** Properties that hold lists of names. Concurrent changes to them merge item by item (see mergeList). */
-export const LIST_KEYS: ReadonlySet<string> = new Set(["members", "traits", "variants"]);
+export const LIST_KEYS: ReadonlySet<string> = new Set(["members", "traits", "variants", "values", "varies"]);
 
 const nodeCache = new WeakMap<Schema, Map<Id, SchemaNode>>();
 
@@ -94,6 +94,7 @@ function normalize(parent: SchemaParent, def: SchemaDef): SchemaDef {
   if (WITH_FIELDS.includes(parent)) d.fields ??= [];
   if (parent === "unions") (d.variants ??= [], (d.discriminator ??= "kind"));
   if (parent === "enums") d.members ??= [];
+  if (parent === "dimensions") d.values ??= [];
   return d;
 }
 

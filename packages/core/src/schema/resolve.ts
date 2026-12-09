@@ -4,7 +4,7 @@
 // whatever it could resolve, so a schema editor can show every problem at once.
 
 import type { EnumDef, FieldDef, FieldType, Id, Schema, StructDef, TraitDef, TypeDef, UnionDef } from "./model.ts";
-import { formatType, isValidName, parseType, PATTERNS, readPattern } from "./model.ts";
+import { DIMENSIONS, formatType, isDimensionValue, isValidName, parseType, PATTERNS, readPattern } from "./model.ts";
 import type { SchemaIssue } from "./yaml.ts";
 
 export interface ResolvedField {
@@ -22,8 +22,21 @@ export interface ResolvedType {
   traits: Set<string>;
 }
 
+/** The `locale` dimension (§15.5), checked. */
+export interface ResolvedLocale {
+  /** Every locale shipped, the base among them, in the schema's order. */
+  values: string[];
+  base: string;
+  /** The locales other than the base: those a localized field has a column for. */
+  others: string[];
+  /** Where each locale looks, in order, for a field's text: itself, its fallbacks, then the base. */
+  chain: Map<string, string[]>;
+}
+
 export interface ResolvedSchema {
   schema: Schema;
+  /** The locales, if the schema declares them. */
+  locale: ResolvedLocale | null;
   types: Map<string, ResolvedType>;
   traits: Map<string, TraitDef>;
   structs: Map<string, StructDef>;
@@ -44,6 +57,7 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     structs: new Map(),
     unions: new Map(),
     enums: new Map(),
+    locale: null,
     issues,
   };
 
@@ -73,6 +87,49 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
   for (const u of schema.unions) if (declare("union", "unions", u)) out.unions.set(u.name, u);
   for (const t of schema.types) declare("type", "types", t);
 
+  // ---- dimensions (§15.1)
+  const dimNames = new Set<string>();
+  for (const d of schema.dimensions) {
+    const p = `dimensions.${d.name}`;
+    claimId(d.id, p);
+    if (!DIMENSIONS.includes(d.name)) {
+      issue(p, `"${d.name}" isn't a dimension Sapwood knows: so far there is only locale`);
+      continue;
+    }
+    dimNames.add(d.name);
+    const values = new Set<string>();
+    for (const v of d.values) {
+      if (!isDimensionValue(v)) issue(`${p}.values`, `"${v}" isn't a valid value: use letters, digits, - and _`);
+      if (values.has(v)) issue(`${p}.values`, `"${v}" is listed twice`);
+      values.add(v);
+    }
+    if (!d.values.length) issue(`${p}.values`, "A dimension needs at least one value");
+    if (d.base === undefined) issue(`${p}.base`, "Name the base locale: the one fields' cells are written in");
+    else if (!values.has(d.base)) issue(`${p}.base`, `The base, "${d.base}", isn't one of the values`);
+    const fallback = d.fallback ?? {};
+    for (const [from, to] of Object.entries(fallback)) {
+      if (!values.has(from)) issue(`${p}.fallback`, `"${from}" isn't one of the values`);
+      else if (!values.has(to)) issue(`${p}.fallback`, `"${from}" falls back to "${to}", which isn't one of the values`);
+      else if (from === d.base) issue(`${p}.fallback`, "The base locale has nothing to fall back to");
+    }
+    if (d.name !== "locale" || d.base === undefined || !values.has(d.base)) continue;
+    const base = d.base;
+    const chain = new Map<string, string[]>();
+    for (const v of values) {
+      const seen = [v];
+      for (let next = fallback[v]; next !== undefined && values.has(next) && next !== base; next = fallback[next]) {
+        if (seen.includes(next)) {
+          issue(`${p}.fallback`, `Fallbacks go round in a circle: ${[...seen, next].join(" → ")}`);
+          break;
+        }
+        seen.push(next);
+      }
+      if (v !== base) seen.push(base);
+      chain.set(v, seen);
+    }
+    out.locale = { values: [...values], base, others: [...values].filter((v) => v !== base), chain };
+  }
+
   // ---- enums
   for (const e of schema.enums) {
     const seen = new Set<string>();
@@ -96,6 +153,19 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       seen.add(f.name);
       checkType(f.type, p);
       checkConstraints(f, p);
+      checkVaries(f, p, path.startsWith("structs."));
+    }
+  };
+  const checkVaries = (f: FieldDef, p: string, inStruct: boolean) => {
+    if (f.varies === undefined) return;
+    if (inStruct) return issue(`${p}.varies`, "A struct's fields can't vary: make the field that holds the struct vary instead");
+    const seen = new Set<string>();
+    for (const d of f.varies) {
+      if (seen.has(d)) issue(`${p}.varies`, `"${d}" is listed twice`);
+      seen.add(d);
+      if (!DIMENSIONS.includes(d)) issue(`${p}.varies`, `"${d}" isn't a dimension Sapwood knows: so far there is only locale`);
+      else if (!dimNames.has(d)) issue(`${p}.varies`, `The schema declares no ${d} dimension: add it under dimensions`);
+      if (d === "locale" && f.type.kind !== "string") issue(`${p}.varies`, `Only string fields can be localized, not ${formatType(f.type)}`);
     }
   };
   const checkType = (t: FieldType, p: string): void => {
