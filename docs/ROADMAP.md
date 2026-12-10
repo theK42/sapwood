@@ -484,7 +484,7 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 
 ## Stretch and later
 
-- Export plugins (custom binary, codegen) from private packages.
+- Export plugins: transforms of the JSON export from private packages, after variants step 2 (DESIGN §10.4, decided 2026-12-09); whole exporters (custom binary, codegen) later.
 - Variants: localization, platform and client version, and experiments (proposed in DESIGN §15).
 - Asset validation against a build manifest.
 - Protected branches, review/approval.

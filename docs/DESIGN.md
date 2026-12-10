@@ -888,9 +888,18 @@ Manifest:
 
 **Decided for now:** CLI export, and HTTP `GET /api/branches/{branch}/export/{pack}.json` (also `?commit=`), with ETags. Webhooks, git mirroring and hot reload come later.
 
-### 10.4 Export plugins (stretch)
+### 10.4 Export plugins
 
-An `Exporter` interface lets a separate, possibly private, package produce other formats (custom binary, codegen):
+**Decided (2026-12-09): transforms first, after variants step 2 (§15.11).** The large project needs arrays, and Sapwood keeps every type keyed (§5.2): an array is an export concern, so a plugin makes it.
+
+- **A transform** reshapes the export, not the data. It gets one pack's resolved file (after variants and locale, §15.7) and returns it reshaped: a type's `id → fields` map as an array sorted by ID or by a field, child entities embedded in their parent, hashed IDs. Sapwood still does everything around it: packs, variant and locale files, content hashes and the manifest.
+- **Its code is a package**, TypeScript or JavaScript: a folder in the game's repo or a private npm package, with its own modules, tests and dependencies. Never code in YAML.
+- **The schema names it**, with any small options, in an `export` section, so turning one on or off is a reviewed change in history. The plugin may also decide in code which types it touches.
+- **Data in, data out:** a plugin sees JSON and the schema, never Sapwood's internals, so it outlives the Rust core and can run in a worker or another process.
+- **Sorting is the plugin's choice.** A plain string sort puts `step_10` before `step_2`; an array whose order matters sorts by the number in the ID, or by a field.
+- **Run wherever export runs:** the server (installed by an Admin) and the CLI (installed in the project). The same commit and the same plugin version give the same bytes.
+
+Later, when someone needs a binary format or codegen, a whole **exporter** that writes its own files:
 
 ```ts
 interface Exporter {
@@ -1389,8 +1398,9 @@ Retiring takes a Developer's token on every surface, as on the page. The `--prev
    - containment validation;
    - export per unique variant;
    - the variants page, with deprecation and retiring.
-3. **Experiments.**
-4. **The large project's importer**, done on the converter's side.
+3. **Export plugins** (§10.4), transforms first: the large project needs arrays.
+4. **Experiments.**
+5. **The large project's importer**, done on the converter's side.
 
 Each step ships its CLI commands and MCP tools with its web UI (§15.10), not after it.
 
