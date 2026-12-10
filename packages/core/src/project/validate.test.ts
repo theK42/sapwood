@@ -225,4 +225,20 @@ describe("validation after an edit", () => {
     p.set(weapons, "B2", "Blaster");
     expect(report(p)).toEqual([]);
   });
+
+  it("a row moved puts the entities sharing its ID in their new order", () => {
+    const schema = `types:\n  W: { fields: { main: "ref<P>" } }\n  P: { fields: { speed: float } }\n`;
+    const p = loadProject(schema, {
+      sheets: [
+        { name: "S", rows: [["W", "w", "x"], ["P", "x", 1]] },
+        { name: "T", rows: [["W", "x"], ["P", "x", 2]] },
+      ],
+    }).project;
+    const lines = () => report(p).filter((l) => l.includes("also used by"));
+    validate(p);
+    expect(lines()[0]).toBe('id.duplicate @S!B2: ID "x" is also used by W on T, P on T');
+    p.move(p.sheetId("T"), "row", 1, 1, 2);
+    expect(lines()[0]).toBe('id.duplicate @S!B2: ID "x" is also used by P on T, W on T');
+    expect(report(p)).toEqual(report(loadProject(schema, { sheets: [{ name: "S", rows: [["W", "w", "x"], ["P", "x", 1]] }, { name: "T", rows: [["P", "x", 2], ["W", "x"]] }] }).project));
+  });
 });

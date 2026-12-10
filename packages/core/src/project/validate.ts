@@ -528,7 +528,7 @@ function* copySet<T>(s: ReadonlySet<T>): Generator<void, Set<T>, void> {
  * on a copy while it's frozen. Ends with it.
  */
 function* updateSteps(project: Project, was: Held, changes: ReadChanges, progress: ValidationProgress): Generator<void, Held, void> {
-  if (!changes.sheets.size && !changes.rows.size) return was;
+  if (!changes.sheets.size && !changes.rows.size && !changes.moved.size) return was;
   const h = frozen.has(was) ? yield* copyHeld(was, changes) : was;
   const removed: Rec[] = [];
   const added: Rec[] = [];
@@ -580,6 +580,7 @@ function* updateSteps(project: Project, was: Held, changes: ReadChanges, progres
     progress.done++;
     if (++n % READ_SLICE === 0) yield;
   }
+  for (const [row, sheet] of changes.moved) if (!changes.sheets.has(sheet) && h.singletonRows.get(sheet)?.has(row)) singletonSheets.add(sheet);
   for (const sheet of singletonSheets) readSingletons(project, h, sheet);
   progress.total = progress.done + removed.length + 2 * added.length;
   const dirty = new Set<string>();
@@ -616,6 +617,22 @@ function* updateSteps(project: Project, was: Held, changes: ReadChanges, progres
     index(project, h, added.slice(i, i + CHECK_SLICE), dirty, same);
     progress.done += Math.min(CHECK_SLICE, added.length - i);
     if (i + CHECK_SLICE < added.length) yield;
+  }
+  // Rows moved: an ID they share with other entities has them in another order now, which
+  // decides the first (a reference's target) and the order of the others in its messages.
+  let pos: ((at: Location) => number) | undefined;
+  const sorted = new Set<string>();
+  for (const [row, sheet] of changes.moved) {
+    const e = h.recs.get(sheet)?.get(row);
+    if (e?.id == null) continue;
+    const lower = e.id.toLowerCase();
+    const x = h.byId.get(lower);
+    if (!Array.isArray(x) || sorted.has(lower)) continue;
+    sorted.add(lower);
+    pos ??= positions(project);
+    const at = new Map(x.map((r) => [r, pos!(r.at)]));
+    x.sort((a, b) => at.get(a)! - at.get(b)!);
+    dirty.add(lower);
   }
   const reach = new Map<string, boolean>();
   for (let i = 0; i < added.length; i += CHECK_SLICE) {

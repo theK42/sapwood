@@ -187,6 +187,11 @@ export interface ReadChanges {
   all: boolean;
   sheets: Set<SheetId>;
   rows: Map<RowId, SheetId>;
+  /**
+   * Rows moved (with their sheets): read as they were, but in another place in document
+   * order, which decides the order of entities sharing an ID (and so a reference's target).
+   */
+  moved: Map<RowId, SheetId>;
 }
 /**
  * Ops after which every row is read again (Project.mirror): names in messages, document order
@@ -319,7 +324,7 @@ export class Project {
   /** Goes up with every change applied: for caches of what's read from the project. */
   changes = 0;
   /** What's been read again since validation last asked (takeReadChanges). */
-  private readLog: ReadChanges = { all: true, sheets: new Set(), rows: new Map() };
+  private readLog: ReadChanges = { all: true, sheets: new Set(), rows: new Map(), moved: new Map() };
   /** Every schema ID this project has held, so none is given out again (see freshSchemaId). */
   private heldSchemaIds = new Set<Id>();
 
@@ -483,6 +488,7 @@ export class Project {
         break;
       case "move":
         e.moveIds(op.sheet, op.axis, op.after, op.ids);
+        if (op.axis === "row") this.rowsMoved(op.sheet, op.ids);
         break;
       case "createSheet": {
         this.wb.addSheet(op.name, op.pack, op.sheetKind, op.sheet);
@@ -1168,10 +1174,24 @@ export class Project {
         if (!log.all) log.rows.set(row, sheet);
       }
     }
-    if (log.rows.size > READ_CHANGES_LIMIT) log.all = true;
+    if (log.rows.size + log.moved.size > READ_CHANGES_LIMIT) log.all = true;
     if (log.all) {
       log.sheets.clear();
       log.rows.clear();
+      log.moved.clear();
+    }
+  }
+
+  /** Log rows moved, for validation: the order of entities sharing an ID may have changed. */
+  private rowsMoved(sheet: SheetId, rows: readonly RowId[]): void {
+    const log = this.readLog;
+    if (log.all || log.sheets.has(sheet)) return;
+    for (const row of rows) log.moved.set(row, sheet);
+    if (log.rows.size + log.moved.size > READ_CHANGES_LIMIT) {
+      log.all = true;
+      log.sheets.clear();
+      log.rows.clear();
+      log.moved.clear();
     }
   }
 
@@ -1197,7 +1217,7 @@ export class Project {
   trialMark(): TrialMark {
     this.refreshReads();
     const log = this.readLog;
-    return { schema: this.doc.schema, log: { all: log.all, sheets: new Set(log.sheets), rows: new Map(log.rows) } };
+    return { schema: this.doc.schema, log: { all: log.all, sheets: new Set(log.sheets), rows: new Map(log.rows), moved: new Map(log.moved) } };
   }
 
   /**
@@ -1237,7 +1257,7 @@ export class Project {
   takeReadChanges(): ReadChanges {
     this.refreshReads();
     const out = this.readLog;
-    this.readLog = { all: false, sheets: new Set(), rows: new Map() };
+    this.readLog = { all: false, sheets: new Set(), rows: new Map(), moved: new Map() };
     return out;
   }
 
