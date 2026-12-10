@@ -337,6 +337,8 @@ button.link.muted:hover { text-decoration: underline; }
 .vf-translations > summary { cursor: pointer; }
 .vf-translations .vf-field { --vf-name: 4em; }
 .vf-translations .vf-hint, .vf-translations .vf-formula { margin-left: calc(4em + 8px); }
+.vf-add-override { gap: 6px; margin-top: 4px; }
+.vf-add-override .vf-input { flex: 1; }
 .vf-stale { color: var(--warn); }
 .vf-note { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .vf-formula { display: grid; gap: 2px; margin: 2px 0 4px calc(max(5.5em, var(--vf-name, 0px)) + 8px); }

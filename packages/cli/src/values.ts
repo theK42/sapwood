@@ -54,21 +54,31 @@ export function parseValue(type: FieldType, text: string): JsonValue {
 
 const isObject = (v: unknown): v is { [k: string]: JsonValue } => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** Where `field=value` splits: its first `=` that isn't the end of a `>=`. */
+function assignmentAt(arg: string): number {
+  for (let i = 0; i < arg.length; i++) if (arg[i] === "=" && arg[i - 1] !== ">") return i;
+  return -1;
+}
+
 /**
  * Fields from `field=value` assignments, for an entity or singleton of `type` whose fields
  * are now `current`. `field.sub=value` sets one field of a struct and keeps the others.
  * `$id=…` renames, `$active=false` comments out, `$keepHere=true` marks it "don't suggest moving".
  * `name@fr=…` writes a translation (§15.5), and `$confirmed=name@fr,name@de` confirms ones
- * still stand after their source text changed.
+ * still stand after their source text changed. `damage@ios=…` and `damage@>=1.4=…` write an
+ * override (§15.2): the `=` of `>=` is the condition's, not the assignment's.
  */
 export function assignments(schema: ResolvedSchema, type: string, args: readonly string[], current: Record<string, JsonValue> = {}): Record<string, JsonValue> {
   const t = schema.types.get(type);
   const fields: Record<string, JsonValue> = {};
   for (const arg of args) {
-    const eq = arg.indexOf("=");
+    const eq = assignmentAt(arg);
     if (eq <= 0) throw new UsageError(`Expected field=value, got ${arg}`);
-    const path = arg.slice(0, eq).split(".");
+    const name = arg.slice(0, eq);
     const text = arg.slice(eq + 1);
+    // `damage@>=1.4`: the condition's dots aren't a struct's parts.
+    const at = name.indexOf("@");
+    const path = at < 0 ? name.split(".") : [...name.slice(0, at).split(".").slice(0, -1), name.slice(name.lastIndexOf(".", at) + 1)];
     const top = path[0]!;
     if (top.startsWith("$")) {
       if (path.length > 1) throw new UsageError(`${top} has no parts`);
@@ -78,9 +88,11 @@ export function assignments(schema: ResolvedSchema, type: string, args: readonly
         : text;
       continue;
     }
+    if (path.length > 1 && path.at(-1)!.includes("@")) throw new UsageError(`A translation or override is of a whole field: ${path.at(-1)}=…`);
     if (top.includes("@")) {
-      if (path.length > 1) throw new UsageError(`A translation is of a whole field: ${top}=…`);
-      fields[top] = parseValue({ kind: "string" }, text);
+      const f = t?.fieldByName.get(top.slice(0, top.indexOf("@")))?.def;
+      const locale = schema.locale?.values.includes(top.slice(top.indexOf("@") + 1)) || !f?.varies?.some((d) => d !== "locale");
+      fields[top] = parseValue(locale || !f ? { kind: "string" } : f.type, text);
       continue;
     }
     const f = t?.fieldByName.get(top)?.def;

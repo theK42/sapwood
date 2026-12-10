@@ -27,13 +27,14 @@ import { formatSchema, parseSchema } from "../schema/yaml.ts";
 import type { FieldDef, FieldType, RuleDef, Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
-import { canSplit, canSpread, fieldColumns, keptTranslations, sheetLayout, translationColumns, translationProblem, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
+import { canSplit, canSpread, fieldColumns, isLocaleSpec, keptOverlays, overrideColumns, readOverride, sheetLayout, translationColumns, translationProblem, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
 import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
 import { basisOf, isStale, resolveText, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
+import { rowOverrides } from "../project/overrides.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -1819,7 +1820,7 @@ export class Sapwood {
     const ops: Op[] = [];
     for (const [name, value] of Object.entries(fields)) {
       if (META.has(name)) continue;
-      ops.push(...(name.includes("@") ? this.translationOps(e, name, value, fields, force) : this.fieldOps(e, name, value, force)));
+      ops.push(...(name.includes("@") ? this.overlayOps(e, name, value, fields, force) : this.fieldOps(e, name, value, force)));
     }
     if ("$confirmed" in fields) ops.push(...this.confirmOps(e, fields.$confirmed, fields));
     if ("$active" in fields) {
@@ -1863,7 +1864,7 @@ export class Sapwood {
     ];
     const e: Entity = { type, id, pack: this.project.wb.sheet(sheet).pack, at: { sheet, row }, active, fields: new Map() };
     for (const [name, value] of Object.entries(fields))
-      if (!META.has(name) && value !== null) ops.push(...(name.includes("@") ? this.translationOps(e, name, value, fields, false) : this.fieldOps(e, name, value, false)));
+      if (!META.has(name) && value !== null) ops.push(...(name.includes("@") ? this.overlayOps(e, name, value, fields, false) : this.fieldOps(e, name, value, false)));
     return { ops };
   }
 
@@ -2077,12 +2078,33 @@ export class Sapwood {
     return ops;
   }
 
+  /** `field@x`: a translation (`displayName@fr`) or an override (`damage@ios >=1.4`). */
+  private overlayOps(e: Entity, spec: string, value: JsonValue, fields: Record<string, JsonValue>, force: boolean): Op[] {
+    const at = spec.indexOf("@");
+    const def = this.schema.types.get(e.type)!.fieldByName.get(spec.slice(0, at))?.def;
+    if (def && !isLocaleSpec(this.schema, def, spec.slice(at + 1))) return this.overrideOps(e, def, spec, value, force);
+    return this.translationOps(e, spec, value, fields, force);
+  }
+
+  /** An override (§15.2): `field@condition` written, its column added if the sheet has none. Null takes it out. */
+  private overrideOps(e: Entity, def: FieldDef, spec: string, value: JsonValue, force: boolean): Op[] {
+    const o = readOverride(this.schema, def, spec.slice(spec.indexOf("@") + 1));
+    if ("error" in o) throw new ApiError("bad-value", `${spec}: ${o.error}`);
+    const label = `${def.name}@${o.text}`;
+    const { sheet, row } = e.at;
+    const col = this.overlayColumn(sheet, e.type, def, { condition: o.text }, value !== null);
+    if (col === null) return [];
+    if (!force && !isFormula(value) && this.project.engine.cellById(sheet, row, col).formula)
+      throw new ApiError("formula", `${e.id}.${label} is computed by a formula (${this.formulaAt(sheet, row, col)}); pass force to replace it`);
+    return [this.cellOp(sheet, row, col, this.content(sheet, def.type, value, label))];
+  }
+
   /** A translation (§15.5): `field@locale` written, its column added if the sheet has none. */
   private translationOps(e: Entity, spec: string, value: JsonValue, fields: Record<string, JsonValue>, force: boolean): Op[] {
     const { def, locale } = this.translationField(e.type, spec);
     if (value !== null && typeof value !== "string" && !isFormula(value)) throw new ApiError("bad-value", `${spec} is text`);
     const { sheet, row } = e.at;
-    const col = this.translationColumn(sheet, e.type, def, locale, value !== null);
+    const col = this.overlayColumn(sheet, e.type, def, { locale }, value !== null);
     if (col === null) return [];
     if (!force && !isFormula(value) && this.project.engine.cellById(sheet, row, col).formula)
       throw new ApiError("formula", `${e.id}.${spec} is computed by a formula (${this.formulaAt(sheet, row, col)}); pass force to replace it`);
@@ -2101,7 +2123,7 @@ export class Sapwood {
     const ops: Op[] = [];
     for (const spec of list as string[]) {
       const { def, locale } = this.translationField(e.type, spec);
-      const col = this.translationColumn(e.at.sheet, e.type, def, locale, false);
+      const col = this.overlayColumn(e.at.sheet, e.type, def, { locale }, false);
       if (col === null || !(spec in fields || this.project.engine.cellById(e.at.sheet, e.at.row, col).value !== null))
         throw new ApiError("bad-value", `${e.id} has no ${spec} to confirm`);
       if (spec in fields) continue; // written in this set: it takes the basis already
@@ -2130,13 +2152,17 @@ export class Sapwood {
   }
 
   /**
-   * The column holding a field's translation into `locale` on a sheet; with none, one made after
-   * the sheet's last column if `add`, else null. Making one pins the layouts of the sheet's
-   * types that have none (as columnsOps does), so the new column shifts no other type's fields.
+   * The column holding a field's translation into a locale, or its override for a condition, on a
+   * sheet; with none, one made after the sheet's last column if `add`, else null. Making one pins
+   * the layouts of the sheet's types that have none (as columnsOps does), so the new column
+   * shifts no other type's fields.
    */
-  private translationColumn(sheet: SheetId, type: string, def: FieldDef, locale: string, add: boolean): ColId | null {
+  private overlayColumn(sheet: SheetId, type: string, def: FieldDef, key: { locale: string } | { condition: string }, add: boolean): ColId | null {
     const doc = () => this.project.doc.sheets.get(sheet)!;
-    const have = translationColumns(this.schema, doc(), type).find((c) => c.field === def.id && c.locale === locale);
+    const same = (c: LayoutColumn) => c.field === def.id && ("locale" in key ? c.locale === key.locale : c.condition === key.condition);
+    const have = "locale" in key
+      ? translationColumns(this.schema, doc(), type).find(same)
+      : overrideColumns(this.schema, doc(), type).find((c) => c.field === def.id && c.text === key.condition);
     if (have) return have.col;
     if (!add) return null;
     for (const name of this.project.entityTypesOn(sheet))
@@ -2144,7 +2170,7 @@ export class Sapwood {
     if (!doc().layouts.has(type)) this.stage({ kind: "setLayout", sheet, type, layout: this.project.layout(sheet, type) });
     const [col] = this.project.wb.sheet(sheet).cols.freshIds(1);
     this.stage({ kind: "insert", sheet, axis: "col", after: doc().cols.order.at(-1) ?? null, ids: [col!] });
-    const layout = [...this.project.layout(sheet, type), ...keptTranslations(doc(), type).filter((c) => !(c.field === def.id && c.locale === locale)), { col: col!, field: def.id, path: [], locale }];
+    const layout = [...this.project.layout(sheet, type), ...keptOverlays(doc(), type).filter((c) => !same(c)), { col: col!, field: def.id, path: [], ...key }];
     this.stage({ kind: "setLayout", sheet, type, layout });
     return col!;
   }
@@ -2292,7 +2318,7 @@ export class Sapwood {
     const placed: LayoutColumn[] = made.map((m, i) => ({ ...m, col: cols[i]! }));
     const at = layout.findIndex((c) => c.field === def.id);
     const rest = layout.filter((c) => c.field !== def.id);
-    const next: Layout = [...(at < 0 ? [...rest, ...placed] : [...rest.slice(0, at), ...placed, ...rest.slice(at)]), ...keptTranslations(this.project.doc.sheets.get(sheet)!, type)];
+    const next: Layout = [...(at < 0 ? [...rest, ...placed] : [...rest.slice(0, at), ...placed, ...rest.slice(at)]), ...keptOverlays(this.project.doc.sheets.get(sheet)!, type)];
     this.stage({ kind: "setLayout", sheet, type, layout: next });
 
     // Clear the old cells, then write each value to the new ones.
@@ -2427,6 +2453,16 @@ export class Sapwood {
       if (isStale(tr, e.fields.get(tr.field.name)?.value)) stale.push(key);
     }
     if (stale.length) out.$stale = stale;
+    // Overrides (§15.2): `field@condition`; one taking the value away is =BLANK().
+    for (const o of rowOverrides(this.project, e.at.sheet, e.at.row, e.type)) {
+      const key = `${o.field.name}@${o.text}`;
+      const v = o.value === undefined ? null : valueJson(schema, o.field.type, o.value, { ref, defaults: false });
+      if (o.error !== undefined) {
+        const raw = this.project.engine.cellById(e.at.sheet, e.at.row, o.col).value;
+        out[key] = { $invalid: raw === null || typeof raw === "object" ? null : raw };
+      } else if (o.formula) out[key] = { $value: v, $formula: this.formulaAt(e.at.sheet, e.at.row, o.col) };
+      else out[key] = v;
+    }
     return out;
   }
 

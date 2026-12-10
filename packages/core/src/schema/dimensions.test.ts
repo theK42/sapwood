@@ -133,10 +133,8 @@ dimensions:
     expect(problems("dimensions: { v: { ordered: true, values: [1.0, 1.4] } }")).toContainEqual('dimensions.v.values: Quote versions, so 1.10 stays 1.10: ["1.0", "1.4"]');
   });
 
-  it("can't be varied by yet", () => {
-    expect(problems(VARIANTS.replace("x: int", "x: { type: int, varies: [platform] }"))).toEqual([
-      "types.A.fields.x.varies: Fields can't vary by platform yet: so far only by locale",
-    ]);
+  it("can be varied by, by a field of any type", () => {
+    expect(problems(VARIANTS.replace("x: int", "x: { type: int, varies: [platform, clientVersion] }"))).toEqual([]);
   });
 
   it("reads and writes conditions", () => {

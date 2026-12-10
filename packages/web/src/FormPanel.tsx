@@ -11,7 +11,7 @@
 // the sheet named after the type, made if it isn't there).
 
 import { useEffect, useMemo, useState } from "react";
-import { formatType, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type FormTranslationJson, type JsonValue, type PackId, type Patch, type PlacingJson, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
+import { formatType, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type FormOverrideJson, type FormTranslationJson, type JsonValue, type PackId, type Patch, type PlacingJson, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
 import { aOrAn, refusal } from "./form.ts";
 import type { Source } from "./head.ts";
 import { useSource } from "./hooks.ts";
@@ -234,6 +234,7 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
   const translations = f.translations && (
     <Translations name={def.name} base={typeof f.value === "string" ? f.value : null} list={f.translations} readOnly={p.readOnly} write={p.write} />
   );
+  const overrides = f.overrides && <Overrides schema={schema} def={def} base={f.value} list={f.overrides} readOnly={p.readOnly} write={p.write} />;
   if (nested(def.type.kind) && f.value !== undefined)
     return (
       <details className="vf-section" open>
@@ -249,6 +250,7 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
         {formula}
         <Issues list={byPath.get("")} />
         {value}
+        {overrides}
       </details>
     );
   return (
@@ -262,7 +264,67 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
       {invalid}
       <Issues list={byPath.get("")} />
       {translations}
+      {overrides}
     </div>
+  );
+}
+
+/**
+ * A field's overrides (DESIGN §15.2): its value where a condition holds (`ios`, `>=1.4`), each
+ * written as `name@condition`. One written =BLANK() takes the value away there. Add makes one
+ * from the field's value as it is, to change from there.
+ */
+function Overrides(p: { schema: ResolvedSchema; def: FieldDef; base: unknown; list: FormOverrideJson[]; readOnly: boolean; write(fields: Record<string, JsonValue>, force?: boolean): void }) {
+  const { def } = p;
+  const [adding, setAdding] = useState("");
+  const add = () => {
+    const c = adding.trim();
+    if (!c) return;
+    p.write({ [`${def.name}@${c}`]: p.base === undefined ? { $formula: "=BLANK()" } : (p.base as JsonValue) });
+    setAdding("");
+  };
+  return (
+    <details className="vf-translations vf-overrides small" open={p.list.some((o) => o.issues.length > 0)}>
+      <summary className="muted">Overrides: {p.list.length}</summary>
+      {p.list.map((o) => (
+        <div key={o.condition} className="vf-field">
+          <label className="vf-row">
+            <span className="vf-name" title={`${def.name} where ${o.condition} holds`}>
+              {o.condition}
+            </span>
+            {o.formula !== null ? (
+              <code title={o.formula.replace(/\s/g, "").toUpperCase() === "=BLANK()" ? "Takes the value away here" : "Computed by this formula"}>{o.formula}</code>
+            ) : o.invalid !== undefined ? (
+              <span className="vf-bad">{o.invalid}</span>
+            ) : (
+              <Value schema={p.schema} def={def} type={def.type} value={o.value} path="" issues={new Map()} readOnly={p.readOnly} set={(v) => p.write({ [`${def.name}@${o.condition}`]: v === undefined ? null : (v as JsonValue) })} depth={2} />
+            )}
+            {!p.readOnly && (
+              <button className="button quiet small vf-x" title={`Take out the override for ${o.condition}`} onClick={(e) => (e.preventDefault(), p.write({ [`${def.name}@${o.condition}`]: null }))}>
+                ×
+              </button>
+            )}
+          </label>
+          <Issues list={o.issues} />
+        </div>
+      ))}
+      {!p.readOnly && (
+        <div className="vf-row vf-add-override">
+          <input
+            className="vf-input"
+            value={adding}
+            spellCheck={false}
+            aria-label={`Add an override of ${def.name}: where it holds`}
+            placeholder={`where: ${p.schema.dimensions.filter((d) => def.varies?.includes(d.name)).map((d) => (d.ordered ? `>=${d.values[d.values.length - 1]}` : d.values[0])).join(", ")}`}
+            onChange={(e) => setAdding(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && add()}
+          />
+          <button className="button small" disabled={!adding.trim()} onClick={add}>
+            Add
+          </button>
+        </div>
+      )}
+    </details>
   );
 }
 

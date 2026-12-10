@@ -15,6 +15,8 @@ import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChan
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations } from "./translations.ts";
+import { rowOverrides, unsettled, type Override } from "./overrides.ts";
+import { formatCondition } from "../schema/condition.ts";
 
 export interface Validation {
   projection: Projection;
@@ -70,6 +72,7 @@ function recOf(project: Project, e: Entity): Rec {
       checkField(project, f.def, entry, at, e.pack, e.type, issues, refs);
     }
     checkTranslations(project, e, issues, refs);
+    checkOverrides(project, e, issues, refs);
   }
   // Rendering a formula's text costs; most IDs aren't formulas, which the stored cell says.
   const b = colB(project, e.at);
@@ -784,7 +787,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 3; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2)
+export const CHECKS_VERSION = 4; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2)
 
 /**
  * Where the entities with an ID are, ignoring case, in document order, from what validation
@@ -1127,6 +1130,35 @@ function checkTranslations(project: Project, e: Entity, issues: Issue[], refs: R
     if (isStale(tr, e.fields.get(tr.field.name)?.value))
       issues.push({ level: "warning", code: "translation.stale", message: `${label} was translated from other text than ${tr.field.name} has now: check it, then edit or confirm it`, at });
   }
+}
+
+/**
+ * An entity's overrides (§15.2): each checked as its field's value would be; one taking away a
+ * required field's value is an error; and two that overlap, neither inside the other, with no
+ * override for where both hold, are an error until one is added (Q17).
+ */
+function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefUse[]): void {
+  if (!project.schema.dimensions.length) return;
+  const all = rowOverrides(project, e.at.sheet, e.at.row, e.type);
+  if (!all.length) return;
+  const byField = new Map<FieldDef, Override[]>();
+  for (const o of all) {
+    const at: Location = { sheet: e.at.sheet, row: e.at.row, col: o.col };
+    const label = `${o.field.name}@${o.text}`;
+    (byField.get(o.field) ?? byField.set(o.field, []).get(o.field)!).push(o);
+    if (o.error !== undefined) issues.push({ level: "error", code: "field.parse", message: `${label}: ${o.error}`, at });
+    else if (o.clears) {
+      if (o.field.required) issues.push({ level: "error", code: "field.required", message: `${o.field.name} is required, but ${label} takes it away`, at });
+    } else checkValue(project, o.field, o.field.type, o.value!, label, at, e.pack, issues, refs);
+  }
+  for (const [def, list] of byField)
+    for (const { a, b, both } of unsettled(list))
+      issues.push({
+        level: "error",
+        code: "override.overlap",
+        message: `${def.name}@${a.text} and ${def.name}@${b.text} both hold for ${formatCondition(project.schema, both)}: add ${def.name}@${formatCondition(project.schema, both)} to say which value it has there`,
+        at: { sheet: e.at.sheet, row: e.at.row, col: b.col },
+      });
 }
 
 function checkField(

@@ -12,6 +12,7 @@ import type { Entity, Issue, Location, Project } from "../project/project.ts";
 import { heldAnyCase, heldDown, heldNames, idCandidates, sheetEntityCounts } from "../project/validate.ts";
 import { refAccepts } from "../schema/resolve.ts";
 import { isStale, rowTranslations } from "../project/translations.ts";
+import { rowOverrides } from "../project/overrides.ts";
 import { currentValidation, issuesByRow, sheetOrder } from "./view.ts";
 
 /** A field's cell, by IDs and by position (0-based). */
@@ -36,6 +37,20 @@ export interface FormFieldJson {
   issues: Issue[];
   /** A localized field (§15.5): its translation into each locale other than the base, in the schema's order. */
   translations?: FormTranslationJson[];
+  /** A field that varies by platform, version or audience (§15.2): its overrides, in column order. */
+  overrides?: FormOverrideJson[];
+}
+
+export interface FormOverrideJson {
+  /** Where it holds, as written: `ios >=1.4`. */
+  condition: string;
+  /** Its value; none where it's taken away (=BLANK()) or can't be read. */
+  value?: JsonOut;
+  /** What the cell holds where it can't be read as the field's value. */
+  invalid?: string;
+  formula: string | null;
+  cell: FormCellJson | null;
+  issues: Issue[];
 }
 
 export interface FormTranslationJson {
@@ -104,6 +119,7 @@ function formJson(project: Project, e: Entity): FormJson {
   const used = new Set<Issue>();
   const fields: FormFieldJson[] = [];
   let translations: ReturnType<typeof rowTranslations> | undefined;
+  let overrides: ReturnType<typeof rowOverrides> | undefined;
   for (const f of schema.types.get(e.type)?.fields ?? []) {
     const name = f.def.name;
     const entry = e.fields.get(name);
@@ -137,6 +153,17 @@ function formJson(project: Project, e: Entity): FormJson {
         const theirs = issues.filter((i) => i.at?.col === tr.col);
         for (const i of theirs) used.add(i);
         return { locale, text: tr.text, formula: tr.formula ? project.engine.formulaById(at.sheet, at.row, tr.col) : null, stale: isStale(tr, entry?.value), cell: cellOf(at), issues: theirs };
+      });
+    }
+    if (f.def.varies?.some((d) => d !== "locale")) {
+      out.overrides = (overrides ??= rowOverrides(project, e.at.sheet, e.at.row, e.type)).filter((o) => o.field.id === f.def.id).map((o): FormOverrideJson => {
+        const at: Location = { sheet: e.at.sheet, row: e.at.row, col: o.col };
+        const theirs = issues.filter((i) => i.at?.col === o.col);
+        for (const i of theirs) used.add(i);
+        const r: FormOverrideJson = { condition: o.text, formula: o.formula ? project.engine.formulaById(at.sheet, at.row, o.col) : null, cell: cellOf(at), issues: theirs };
+        if (o.value !== undefined) r.value = valueJson(schema, f.def.type, o.value, { ref: (id) => id, defaults: false });
+        else if (o.error !== undefined) r.invalid = display(project.engine.cellById(at.sheet, at.row, o.col).value);
+        return r;
       });
     }
     fields.push(out);

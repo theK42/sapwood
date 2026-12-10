@@ -1,6 +1,6 @@
 # Formula functions
 
-Sapwood's formulas offer 473 of Excel's functions, Google Sheets' `ARRAYFORMULA`, and Sapwood's own (`ENTITY`, `ENTITIES`, `REFS`). Names are Excel's, including the dotted ones (`STDEV.S`, `T.DIST.2T`) and the older ones they replaced (`STDEV`, `TINV`). Case doesn't matter.
+Sapwood's formulas offer 473 of Excel's functions, Google Sheets' `ARRAYFORMULA`, and Sapwood's own (`ENTITY`, `ENTITIES`, `REFS`, and `BLANK()`, a blank on purpose: an override written `=BLANK()` takes a value away). Names are Excel's, including the dotted ones (`STDEV.S`, `T.DIST.2T`) and the older ones they replaced (`STDEV`, `TINV`). Case doesn't matter.
 
 ## Arrays spill
 

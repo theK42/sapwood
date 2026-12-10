@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { run } from "./cli.ts";
-import { parseValue, parseWhere } from "./values.ts";
+import { assignments, parseValue, parseWhere } from "./values.ts";
+import { parseSchema, resolveSchema } from "@thek42/sapwood-core";
 
 const SCHEMA = `
 enums:
@@ -337,5 +338,29 @@ describe("values on the command line", () => {
     expect([t("when<2026-12-01"), t("$id=w1"), t("f=3"), t("missing="), t("missing!=")]).toEqual([true, true, true, true, false]);
     expect(() => parseWhere("n==")).not.toThrow();
     expect(() => parseWhere("5")).toThrow(/Expected field<op>value/);
+  });
+});
+
+describe("assignments of overrides (DESIGN §15.2)", () => {
+  const schema = resolveSchema(parseSchema(`
+dimensions:
+  locale: { values: [en, fr], base: en }
+  platform: { values: [ios, switch] }
+  clientVersion: { ordered: true, values: ["1.0", "1.4"] }
+types:
+  Weapon:
+    fields:
+      label: { type: string, varies: [locale] }
+      damage: { type: int, varies: [platform, clientVersion] }
+`).schema);
+
+  it("split at the = that isn't a condition's, keep a version's dots, and read the field's type", () => {
+    expect(assignments(schema, "Weapon", ["damage@>=1.4=6", "damage@ios >=1.4=7", "damage@switch==BLANK()", "label@fr=Épée", "damage@ios="])).toEqual({
+      "damage@>=1.4": 6,
+      "damage@ios >=1.4": 7,
+      "damage@switch": { $formula: "=BLANK()" },
+      "label@fr": "Épée",
+      "damage@ios": null,
+    });
   });
 });

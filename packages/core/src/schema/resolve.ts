@@ -203,7 +203,6 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       if (seen.has(d)) issue(`${p}.varies`, `"${d}" is listed twice`);
       seen.add(d);
       if (!dimNames.has(d)) issue(`${p}.varies`, `The schema declares no ${d} dimension: add it under dimensions`);
-      else if (d !== "locale") issue(`${p}.varies`, `Fields can't vary by ${d} yet: so far only by locale`);
       if (d === "locale" && f.type.kind !== "string") issue(`${p}.varies`, `Only string fields can be localized, not ${formatType(f.type)}`);
     }
   };

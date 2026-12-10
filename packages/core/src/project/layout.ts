@@ -5,16 +5,18 @@
 //  - a whole field (`cooldown`), including lists, structs and unions as JSON;
 //  - one sub-field of a flattened struct (`price.amount`);
 //  - one element of a list spread over repeated columns (`projectiles[0]`);
-//  - a localized field's text in one locale other than the base (`displayName@fr`, §15.5).
+//  - a localized field's text in one locale other than the base (`displayName@fr`, §15.5);
+//  - a field's override where a condition holds (`damage@ios`, `next@>=1.4`, §15.2).
 //
-// Translation columns are read apart: `sheetLayout` leaves them out, so everything that
-// reads a field's value (entities, formulas, validation) reads the base locale's column.
+// Translation and override columns are read apart: `sheetLayout` leaves them out, so
+// everything that reads a field's value (entities, formulas, validation) reads its base.
 //
 // Layouts are stored against stable IDs: columns by column ID and fields by field ID,
 // so moving columns or renaming fields never breaks them.
 
 import type { ColId } from "../formula/model.ts";
 import { liveIds, type SheetDoc } from "../ops/doc.ts";
+import { parseCondition, formatCondition, isEverywhere, type Condition } from "../schema/condition.ts";
 import type { FieldDef } from "../schema/model.ts";
 import type { ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
 
@@ -28,9 +30,14 @@ export interface LayoutColumn {
   index?: number;
   /** A translation: the field's text in this locale (never the base). */
   locale?: string;
+  /** An override: the field's value where this condition holds, as written (`ios >=1.4`). */
+  condition?: string;
 }
 
 export const isTranslation = (c: LayoutColumn): boolean => c.locale !== undefined;
+export const isOverride = (c: LayoutColumn): boolean => c.condition !== undefined;
+/** A translation or an override: a column read apart from the field's own. */
+export const isOverlay = (c: LayoutColumn): boolean => c.locale !== undefined || c.condition !== undefined;
 
 export type Layout = LayoutColumn[];
 
@@ -56,11 +63,21 @@ export function buildLayout(
   specs.forEach((spec, i) => {
     if (spec === "") return; // a deliberately unmapped (scratch) column
     if (cols[i] === undefined) return; // the sheet doesn't have this column yet
-    const m = /^([A-Za-z_]\w*)((?:\.[A-Za-z_]\w*)*)(?:\[(\d+)\])?(?:@([A-Za-z0-9][A-Za-z0-9_-]*))?$/.exec(spec.trim());
-    if (!m) return errors.push({ spec, message: `"${spec}" isn't a column: write field, field.sub, field[0] or field@locale` });
-    const [, name, rest, idx, locale] = m;
+    const m = /^([A-Za-z_]\w*)((?:\.[A-Za-z_]\w*)*)(?:\[(\d+)\])?(?:@(.*))?$/.exec(spec.trim());
+    if (!m) return errors.push({ spec, message: `"${spec}" isn't a column: write field, field.sub, field[0], field@locale or field@condition` });
+    const [, name, rest, idx, after] = m;
     const top = type.fieldByName.get(name!);
     if (!top) return errors.push({ spec, message: `${type.def.name} has no field "${name}"` });
+    if (after !== undefined && !isLocaleSpec(schema, top.def, after)) {
+      if (rest || idx !== undefined) return errors.push({ spec, message: `"${spec}": an override is of a whole field, such as ${name}@${after}` });
+      const o = readOverride(schema, top.def, after);
+      if ("error" in o) return errors.push({ spec, message: `${name}@${after.trim()}: ${o.error}` });
+      const key = `${top.def.id}@${o.text}`;
+      if (seen.has(key)) return errors.push({ spec, message: `"${spec}" appears twice` });
+      seen.add(key);
+      return layout.push({ col: cols[i]!, field: top.def.id, path: [], condition: o.text });
+    }
+    const locale = after;
     if (locale !== undefined) {
       if (rest || idx !== undefined) return errors.push({ spec, message: `"${spec}": a translation is of a whole field, such as ${name}@${locale}` });
       const why = translationProblem(schema, top.def, locale);
@@ -90,7 +107,7 @@ export function buildLayout(
     layout.push(col);
   });
   // A field can be one whole column, or split, but not both.
-  const whole = new Set(layout.filter((c) => !c.path.length && c.index === undefined && !isTranslation(c)).map((c) => c.field));
+  const whole = new Set(layout.filter((c) => !c.path.length && c.index === undefined && !isOverlay(c)).map((c) => c.field));
   for (const c of layout)
     if ((c.path.length || c.index !== undefined) && whole.has(c.field)) {
       const name = type.fields.find((f) => f.def.id === c.field)!.def.name;
@@ -113,7 +130,7 @@ export function columnSpecs(schema: ResolvedSchema, type: ResolvedType, layout: 
       spec += `.${f.name}`;
       def = f;
     }
-    out.set(c.col, c.locale !== undefined ? `${spec}@${c.locale}` : c.index === undefined ? spec : `${spec}[${c.index}]`);
+    out.set(c.col, c.locale !== undefined ? `${spec}@${c.locale}` : c.condition !== undefined ? `${spec}@${c.condition}` : c.index === undefined ? spec : `${spec}[${c.index}]`);
   }
   return out;
 }
@@ -126,6 +143,33 @@ export function translationProblem(schema: ResolvedSchema, def: FieldDef, locale
   if (locale === loc.base) return `${locale} is the base locale: its text is in ${def.name}'s own column`;
   if (!loc.others.includes(locale)) return `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`;
   return null;
+}
+
+/**
+ * Whether `field@x` is a translation rather than an override: x is a locale, or the field
+ * varies by locale alone (so `displayName@de` says de isn't a locale, not that it isn't a platform).
+ */
+export function isLocaleSpec(schema: ResolvedSchema, def: FieldDef, x: string): boolean {
+  if (schema.locale?.values.includes(x)) return true;
+  if (schema.dimensionOf.has(x.trim()) || /[\s<>=≥]/.test(x)) return false;
+  const varies = def.varies ?? [];
+  return varies.includes("locale") && !varies.some((d) => d !== "locale") && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x);
+}
+
+/**
+ * An override's condition for a field, as it's written (`ios >=1.4`), or why the field can't
+ * have one there: it doesn't vary by a dimension the condition names, or the condition is bad.
+ */
+export function readOverride(schema: ResolvedSchema, def: FieldDef, text: string): { text: string; condition: Condition } | { error: string } {
+  const varies = (def.varies ?? []).filter((d) => d !== "locale");
+  if (!varies.length) return { error: `"${def.name}" doesn't vary: add varies: [${schema.dimensions.map((d) => d.name).join(", ") || "platform"}] to it in the schema` };
+  const r = parseCondition(schema, text);
+  if ("error" in r) return r;
+  if (isEverywhere(r.condition)) return { error: `name where it holds, as in ${def.name}@${schema.dimensions.find((d) => varies.includes(d.name))?.values[0] ?? "ios"}` };
+  const named = [...Object.keys(r.condition.is), ...(r.condition.from !== undefined || r.condition.until !== undefined ? [schema.ordered!.name] : [])];
+  const not = named.filter((d) => !varies.includes(d));
+  if (not.length) return { error: `${def.name} doesn't vary by ${not.join(" or ")}: it varies by ${varies.join(", ")}` };
+  return { text: formatCondition(schema, r.condition), condition: r.condition };
 }
 
 /**
@@ -171,7 +215,7 @@ export function sheetLayout(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layou
   if (custom) {
     // A field the type no longer has (removed, §5.9) holds nothing: its column is scratch.
     const fields = new Set(t.fields.map((f) => f.def.id));
-    return custom.filter((c) => !isTranslation(c) && !sheet.cols.dead.has(c.col) && fields.has(c.field));
+    return custom.filter((c) => !isOverlay(c) && !sheet.cols.dead.has(c.col) && fields.has(c.field));
   }
   return buildLayout(schema, t, defaultSpecs(t), liveIds(sheet.cols).slice(2)).layout;
 }
@@ -182,38 +226,75 @@ export function sheetLayout(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layou
  * the base. The rest hold nothing: their cells are scratch until the locale comes back.
  */
 export function translationColumns(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout {
+  const known = overlays(schema, sheet, type);
+  if (!known) return [];
+  const dead = sheet.cols.dead;
+  return dead.size === 0 ? known.translations : known.translations.filter((c) => !dead.has(c.col));
+}
+
+/** An override column in force, with its condition read. */
+export interface OverrideColumn {
+  col: ColId;
+  field: string;
+  /** As written: `ios >=1.4`. */
+  text: string;
+  condition: Condition;
+}
+
+/**
+ * The override columns in force for `type` on a sheet (§15.2): those of its custom layout whose
+ * field still varies by what their condition names, in values the schema still has. The rest
+ * hold nothing: their cells are scratch until the schema allows them again.
+ */
+export function overrideColumns(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): readonly OverrideColumn[] {
+  const known = overlays(schema, sheet, type);
+  if (!known) return [];
+  const dead = sheet.cols.dead;
+  return dead.size === 0 ? known.overrides : known.overrides.filter((c) => !dead.has(c.col));
+}
+
+/** Read for every row: worked out once per layout and schema (a layout is replaced, never changed). */
+function overlays(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts">, type: string): Overlays | null {
   const custom = sheet.layouts.get(type);
   const t = schema.types.get(type);
-  if (!custom || !t || !schema.locale) return [];
-  // Read for every row: worked out once per layout and schema (a layout is replaced, never changed).
-  let known = validTranslations.get(custom);
-  if (known?.schema !== schema) {
-    known = {
-      schema,
-      cols: Object.freeze(custom.filter((c) => {
-        if (!isTranslation(c)) return false;
-        const f = t.fields.find((x) => x.def.id === c.field);
-        return !!f && translationProblem(schema, f.def, c.locale!) === null;
-      })) as Layout,
-    };
-    validTranslations.set(custom, known);
+  if (!custom || !t) return null;
+  let known = validOverlays.get(custom);
+  if (known?.schema === schema) return known;
+  const def = (id: string) => t.fields.find((x) => x.def.id === id)?.def;
+  const translations: LayoutColumn[] = [];
+  const overrides: OverrideColumn[] = [];
+  for (const c of custom) {
+    const f = def(c.field);
+    if (!f) continue;
+    if (isTranslation(c) && schema.locale && translationProblem(schema, f, c.locale!) === null) translations.push(c);
+    if (isOverride(c)) {
+      const o = readOverride(schema, f, c.condition!);
+      if (!("error" in o)) overrides.push(Object.freeze({ col: c.col, field: c.field, text: o.text, condition: o.condition }));
+    }
   }
-  const dead = sheet.cols.dead;
-  return dead.size === 0 ? known.cols : known.cols.filter((c) => !dead.has(c.col));
+  known = { schema, translations: Object.freeze(translations) as Layout, overrides: Object.freeze(overrides) };
+  validOverlays.set(custom, known);
+  return known;
 }
-const validTranslations = new WeakMap<Layout, { schema: ResolvedSchema; cols: Layout }>();
+interface Overlays {
+  schema: ResolvedSchema;
+  translations: Layout;
+  overrides: readonly OverrideColumn[];
+}
+const validOverlays = new WeakMap<Layout, Overlays>();
 
-/** The layout and its translation columns: what a sheet's header names. */
+/** The layout, its translation columns and its override columns: what a sheet's header names. */
 export const fullLayout = (schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout => [
   ...sheetLayout(schema, sheet, type),
   ...translationColumns(schema, sheet, type),
+  ...overrideColumns(schema, sheet, type).map((o): LayoutColumn => ({ col: o.col, field: o.field, path: [], condition: o.text })),
 ];
 
 /**
- * A custom layout's translation columns as they are, valid now or not: kept when the rest of
- * the layout is written again (a field added, a field's columns changed), so a locale taken
- * out of the schema and put back finds its columns where they were.
+ * A custom layout's translation and override columns as they are, valid now or not: kept when
+ * the rest of the layout is written again (a field added, a field's columns changed), so a
+ * locale or platform taken out of the schema and put back finds its columns where they were.
  */
-export function keptTranslations(sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout {
-  return (sheet.layouts.get(type) ?? []).filter((c) => isTranslation(c) && !sheet.cols.dead.has(c.col));
+export function keptOverlays(sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout {
+  return (sheet.layouts.get(type) ?? []).filter((c) => isOverlay(c) && !sheet.cols.dead.has(c.col));
 }

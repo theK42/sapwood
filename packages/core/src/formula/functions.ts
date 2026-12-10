@@ -673,6 +673,8 @@ export const FUNCTIONS: Record<string, Fn> = {
     return isErr(b) ? b : !b;
   },
   ISBLANK: (args, ctx) => scalar(ctx.eval(args[0]!)) === null,
+  /** Sapwood's: a blank, on purpose. An override written =BLANK() takes the value away (§15.2). */
+  BLANK: () => null,
   ISERROR: (args, ctx) => isErr(scalar(ctx.eval(args[0]!))),
   ISNUMBER: (args, ctx) => typeof scalar(ctx.eval(args[0]!)) === "number",
   ISTEXT: (args, ctx) => typeof scalar(ctx.eval(args[0]!)) === "string",
@@ -1035,7 +1037,7 @@ export function functionNames(): string[] {
 const ARITY: Record<string, [number, number]> = {
   SUM: [1, 255], PRODUCT: [1, 255], AVERAGE: [1, 255], MIN: [1, 255], MAX: [1, 255], COUNT: [1, 255], COUNTA: [1, 255],
   COUNTBLANK: [1, 1], AND: [1, 255], OR: [1, 255], CONCAT: [1, 255], CONCATENATE: [1, 255], TYPE: [1, 1],
-  ISBLANK: [1, 1], ISERROR: [1, 1], ISNUMBER: [1, 1], ISTEXT: [1, 1],
+  ISBLANK: [1, 1], BLANK: [0, 0], ISERROR: [1, 1], ISNUMBER: [1, 1], ISTEXT: [1, 1],
   LEFT: [1, 2], RIGHT: [1, 2], ROWS: [1, 1], COLUMNS: [1, 1], ROW: [0, 1], COLUMN: [0, 1],
 };
 

@@ -21,7 +21,7 @@ import {
 import { defByName, schemaNodes, siblings, type SchemaDef, type Section } from "../ops/schema.ts";
 import { parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
 import type { ResolvedField, ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
-import { buildLayout, keptTranslations, sheetLayout, type Layout, type LayoutColumn } from "./layout.ts";
+import { buildLayout, isOverlay, keptOverlays, sheetLayout, type Layout, type LayoutColumn } from "./layout.ts";
 import { classify, type RowClass } from "./rows.ts";
 import { parseCell, type FieldValue } from "./values.ts";
 
@@ -466,8 +466,8 @@ export class Project {
       case "setCell":
         return e.setContent(op.sheet, op.row, op.col, op.content);
       case "setFormat":
-        // Formats live in the document only; a translation's holds its basis (§15.4), which validation reads.
-        if (this.isTranslationCol(op.sheet, op.col)) this.forgetReads(op.sheet, [op.row]);
+        // Formats live in the document only; a translation's or override's holds its basis (§15.4), which validation reads.
+        if (this.isOverlayCol(op.sheet, op.col)) this.forgetReads(op.sheet, [op.row]);
         return;
       case "insert":
         e.insertIds(op.sheet, op.axis, op.after, op.ids);
@@ -758,9 +758,9 @@ export class Project {
     return sheetLayout(this.schema, this.doc.sheets.get(sheet)!, type);
   }
 
-  /** Whether a column holds translations (§15.5) for some type on the sheet. */
-  private isTranslationCol(sheet: SheetId, col: ColId): boolean {
-    for (const l of this.doc.sheets.get(sheet)?.layouts.values() ?? []) for (const c of l) if (c.col === col && c.locale !== undefined) return true;
+  /** Whether a column holds translations (§15.5) or overrides (§15.2) for some type on the sheet. */
+  private isOverlayCol(sheet: SheetId, col: ColId): boolean {
+    for (const l of this.doc.sheets.get(sheet)?.layouts.values() ?? []) for (const c of l) if (c.col === col && isOverlay(c)) return true;
     return false;
   }
 
@@ -877,7 +877,7 @@ export class Project {
         const live = s.cols.liveIds();
         const at = (c: LayoutColumn) => live.indexOf(c.col) + 1;
         // A custom layout's translation columns (§15.5) stay, and new fields go after them too.
-        const translations = custom ? keptTranslations(doc, key) : [];
+        const translations = custom ? keptOverlays(doc, key) : [];
         let pos = Math.max(2, ...layout.map(at), ...translations.map(at)) + 1;
         const freshAt = fresh.map(() => pos++);
         if (custom && !fresh.length) continue; // removed fields already drop out of custom layouts

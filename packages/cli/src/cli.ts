@@ -68,7 +68,9 @@ Data (on a server: reads show your current task, writes go into it)
                                   Set fields; blank clears, =… is a formula,
                                   $id=… renames, $active=false comments out,
                                   name@fr=… is a translation, and
-                                  $confirmed=name@fr,… says ones still stand
+                                  $confirmed=name@fr,… says ones still stand;
+                                  damage@ios=…, "damage@ios >=1.4=…" an override,
+                                  =BLANK() one taking the value away
   create <type> <id> [<field>=<value>…] [--sheet <s>] [--pack <p>] [--after <id>]
                                   In root unless --pack; on the only sheet there with
                                   the type, else on the sheet named after the type

@@ -1187,7 +1187,14 @@ Weapon:
   - **As an override row** (decided 2026-12-09): a row of the same type whose ID is the entity's ID, `@`, and the condition, such as `s3@>=1.4`. It fills in only the fields that change; a blank cell there is no override. This suits a change that comes with new entities, such as a process whose last step points at a step added in 1.4 (§15.3). Override rows may sit anywhere on the sheet: under their entity's row, or gathered in a block of one version's changes.
 - **Conditions are written** as dimension values and version bounds, separated by spaces: `ios`, `>=1.4`, `<2.0`, `ios >=1.4`, `>=1.4 <2.0`. `>=` is what's typed; the grid may show `≥`.
 - **In the form**, a field that varies shows its base value, plus a list of its overrides that can be expanded.
-- **Locale, as built** (2026-12-08): `varies: [locale]` is allowed only on `string` fields of types and traits, not on a struct's fields, and not yet on a singleton's. Overrides for the other dimensions are not built.
+- **Locale, as built** (2026-12-08): `varies: [locale]` is allowed only on `string` fields of types and traits, not on a struct's fields, and not yet on a singleton's.
+- **Override columns, as built** (2026-12-09):
+  - `varies` may name any of the schema's dimensions, on a field of any type of a type or trait (not a struct's, not yet a singleton's). An override column covers the whole field, in one cell, as a whole-column field's value is written.
+  - A column's condition may name only dimensions the field varies by, and is stored and shown in one order (`damage@ios >=1.4`, however it was typed). `field@x` is a translation when x is a locale, or when the field varies by locale alone.
+  - Through the API, `field@condition` is read and set like the field. Setting one adds its column after the sheet's last, as for translations; null takes it out.
+  - Validation checks each override as its field, reports `=BLANK()` on a required field, and reports each place two overrides overlap unsettled (`override.overlap`) once.
+  - The form lists a field's overrides under it, and adds one from the field's value.
+  - Not yet: override rows, existence and containment (§15.3), the stale note (§15.4), reading in a context (get and query), and export per variant (§15.7).
 - **Each override is validated as the field is.** A blank is no override, so an override that removes a value, such as the last step losing its `next` in 2.0, is written `=BLANK()`: visible and deliberate.
 - **Which override wins** when a player matches several (decided 2026-12-09, Q17): the most specific wins. `ios ≥1.4` beats `ios`, and on an ordered dimension `≥1.4` beats `≥1.0`. Two overrides that both match some context with neither more specific than the other, such as `ios` and `≥1.4` on the same field, are a validation error until an override for the overlap (`ios ≥1.4`) settles it. There are no priorities to remember: a conflict is made visible and resolved once.
 - **Formulas** compute in the base context. An override cell may hold a formula, which is also computed there, so `damage@switch` can be `=damage * 0.8`. Evaluating each formula in every context is out of scope.
