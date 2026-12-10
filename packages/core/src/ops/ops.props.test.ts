@@ -122,7 +122,10 @@ function explain<T>(ctx: () => unknown, body: () => T): T {
   }
 }
 
-const prop = (name: string, body: (g: Gen) => void) => it(name, () => fc.assert(fc.property(fc.gen(), body), { numRuns: RUNS }), 300_000);
+// SEED=<seed> replays a failure from its seed, shrinking it again; FCPATH=<n>, the first part of its path, goes straight to the failing run.
+const { SEED, FCPATH } = process.env;
+const replay = { ...(SEED ? { seed: Number(SEED) } : {}), ...(SEED && FCPATH ? { path: FCPATH } : {}) };
+const prop = (name: string, body: (g: Gen) => void) => it(name, () => fc.assert(fc.property(fc.gen(), body), { numRuns: RUNS, ...replay }), 300_000);
 
 describe("ops on the real model (properties)", () => {
   prop("undo, replay and mirror", (g) => {
