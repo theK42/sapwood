@@ -1404,7 +1404,7 @@ export class Project {
         if (active) issues.push({ level: "error", code: "id.error", message: `The ID formula fails: ${b.value.code}${b.value.detail ? " " + b.value.detail : ""}`, at: { sheet, row, col: colB } });
       } else if (typeof b.value === "string" && b.value !== "") id = b.value;
       else if (b.value !== null && b.value !== "" && active)
-        issues.push({ level: "error", code: "id.not-text", message: `IDs are text, not ${typeof b.value === "number" ? "numbers" : "TRUE/FALSE"}: type '${display(b.value)} to keep it as text`, at: { sheet, row, col: colB } });
+        issues.push({ level: "error", code: "id.not-text", message: `IDs are identifiers, not ${typeof b.value === "number" ? "numbers" : "TRUE/FALSE"}: a letter or _ first, as in ${type.toLowerCase()}_${display(b.value)}`, at: { sheet, row, col: colB } });
     }
     const n = shape.fields.length;
     const vals = new Array<FieldValue | undefined>(n);

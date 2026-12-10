@@ -172,7 +172,7 @@ describe("projection details", () => {
     ]);
     expect(codes(p)).toEqual([
       expect.stringMatching(/^row\.unknown-type: .*Did you mean "Weapon"/),
-      expect.stringMatching(/^id\.not-text: .*'42/),
+      expect.stringMatching(/^id\.not-text: .*weapon_42/),
       expect.stringMatching(/^cell\.parse: damage: Expected a number/),
     ]);
     expect(entity(p, "off").active).toBe(false);

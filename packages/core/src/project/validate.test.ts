@@ -44,6 +44,23 @@ describe("M1: injected errors are caught", () => {
     expect(report(p)).toEqual(['ref.missing @Enemies!C2: sprite: no entity "SPR_SHIP" (IDs are case-sensitive: did you mean "spr_ship"?)']);
   });
 
+  it("an ID that isn't an identifier", () => {
+    const p = krbsg();
+    p.set(p.sheetId("Shaders"), "A3", "Shader");
+    p.set(p.sheetId("Shaders"), "C3", "a.vert");
+    p.set(p.sheetId("Shaders"), "D3", "a.frag");
+    p.set(p.sheetId("Shaders"), "B3", "glow-2");
+    expect(report(p)).toEqual(['id.invalid @Shaders!B3: "glow-2" isn\'t a valid ID: use letters, digits and _, not starting with a digit']);
+    p.set(p.sheetId("Shaders"), "B3", "1001");
+    expect(report(p)).toEqual(["id.not-text @Shaders!B3: IDs are identifiers, not numbers: a letter or _ first, as in shader_1001"]);
+    p.set(p.sheetId("Shaders"), "B3", "'1001");
+    expect(report(p)).toEqual(['id.invalid @Shaders!B3: "1001" isn\'t a valid ID: use letters, digits and _, not starting with a digit (a number alone can\'t be an ID: say shader_1001)']);
+    p.set(p.sheetId("Shaders"), "B3", "glow@ios");
+    expect(report(p)).toHaveLength(1);
+    p.set(p.sheetId("Shaders"), "B3", "_glow2");
+    expect(report(p)).toEqual([]);
+  });
+
   it("a duplicate ID, across types and sheets, regardless of case", () => {
     const p = krbsg();
     p.set(p.sheetId("Shaders"), "B3", "spr_Ship");
