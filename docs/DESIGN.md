@@ -128,7 +128,9 @@ Every type, field and enum has a **stable internal ID**. Names are display and e
 - **Exported** under a top-level `singletons` key in its pack's file (§10.1).
 - Traits, structs and lists work in singletons just as in entity types.
 
-Type, trait and field names can't contain `.`, because `.` separates names in singleton rows.
+Type, trait and field names are identifiers: a letter or `_`, then letters, digits or `_`. So they can't contain `.`, which separates names in singleton rows, or `@`, which separates a field from its override (§15.2).
+
+**IDs are identifiers too** (decided 2026-12-09), by the same rule, so `@` in column B can only separate an ID from a condition (an override row, §15.3). An ID that breaks the rule is a validation error (`id.invalid`), not a reason to refuse a project: an imported project with other IDs loads, and renaming fixes it, refs and all. An ID that is a number alone, such as `1001`, breaks the rule too; an importer prefixes such IDs (`item_1001`).
 
 ### 5.3 Field types
 
@@ -1101,8 +1103,6 @@ KRBSG's `CollisionShapes` and `Starfield` designs are explicitly **not** models 
 
 From the variants proposal (§15):
 
-- **Q15.** When a row changes between client versions, should it always be one entity with version overrides? Or may one ID have several rows, each where it exists, as long as those places don't overlap? The proposal is one entity.
-- **Q17.** When overrides on two dimensions both match, which wins? The proposal: the most specific wins, and an overlap that neither settles is an error (§15.2).
 - **Q18.** May an experiment arm override a value only for some platforms or versions, or only for all of them? The proposal: for all of them, until a need shows up.
 
 ### Resolved
@@ -1123,13 +1123,15 @@ From the variants proposal (§15):
 | Q12 | Restricting types to packs | No general feature; no solid use case. Singletons already declare their pack (§5.2) |
 | Q13 | Traits including traits; nested unions | Traits can include traits (§5.5). Union variants are always structs; recursion through struct fields is supported (§5.6) |
 | Q14 | Sheet name scope | Unique **per pack**. Formula sheet references resolve as in §6.5 |
+| Q15 | Rows that change between client versions | One entity per ID. Its rows are layers, a plain ID or the ID with a condition (`s3@>=1.4`), and where it exists is the union of their conditions (§15.3) |
 | Q16 | Exporting platform and version variants | Pre-resolved, like locale: one file per pack per unique variant, named by content hash (§15.7) |
+| Q17 | Which override wins | The most specific; an overlap neither settles is an error (§15.2) |
 | — | Keyless types | Dropped. Every entity has an ID (§5.2) |
 | — | Blank optional fields | Omitted from export |
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says); the rest is not. Questions still open are Q15, Q17 and Q18 in §14.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says); the rest is not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1170,25 +1172,43 @@ Weapon:
 ```
 
 - **Base and overrides.** The cell holds the base value. Overrides are kept beside it, each keyed by a **condition**: `fr`, `ios`, `≥1.4`, or `ios ≥1.4` for two dimensions at once.
-- **On a sheet**, each override is a column you choose to show, named `damage@ios`, `damage@≥1.4` or `displayName@fr`. It is shown blank where there's no override.
+- **On a sheet**, an override is shown one of two ways, and each sheet uses whichever reads better. Either way it is the same override, and both read and write the same thing; one field overridden for one condition in both places is an error.
+  - **As a column** you choose to show, named `damage@ios`, `damage@>=1.4` or `displayName@fr`, blank where there's no override. This suits platform tweaks, a field that changes in one version, and translations.
+  - **As an override row** (decided 2026-12-09): a row of the same type whose ID is the entity's ID, `@`, and the condition, such as `s3@>=1.4`. It fills in only the fields that change; a blank cell there is no override. This suits a change that comes with new entities, such as a process whose last step points at a step added in 1.4 (§15.3). Override rows may sit anywhere on the sheet: under their entity's row, or gathered in a block of one version's changes.
+- **Conditions are written** as dimension values and version bounds, separated by spaces: `ios`, `>=1.4`, `<2.0`, `ios >=1.4`, `>=1.4 <2.0`. `>=` is what's typed; the grid may show `≥`.
 - **In the form**, a field that varies shows its base value, plus a list of its overrides that can be expanded.
 - **Locale, as built** (2026-12-08): `varies: [locale]` is allowed only on `string` fields of types and traits, not on a struct's fields, and not yet on a singleton's. Overrides for the other dimensions are not built.
-- **Each override is validated as the field is.** A required field's override can't be blank, because a blank override is no override.
-- **Which override wins** when a player matches several (proposed; Q17): the most specific wins. `ios ≥1.4` beats `ios`, and on an ordered dimension `≥1.4` beats `≥1.0`. Two overrides that both match some context with neither more specific than the other, such as `ios` and `≥1.4` on the same field, are a validation error until an override for the overlap (`ios ≥1.4`) settles it. There are no priorities to remember: a conflict is made visible and resolved once.
+- **Each override is validated as the field is.** A blank is no override, so an override that removes a value, such as the last step losing its `next` in 2.0, is written `=BLANK()`: visible and deliberate.
+- **Which override wins** when a player matches several (decided 2026-12-09, Q17): the most specific wins. `ios ≥1.4` beats `ios`, and on an ordered dimension `≥1.4` beats `≥1.0`. Two overrides that both match some context with neither more specific than the other, such as `ios` and `≥1.4` on the same field, are a validation error until an override for the overlap (`ios ≥1.4`) settles it. There are no priorities to remember: a conflict is made visible and resolved once.
 - **Formulas** compute in the base context. An override cell may hold a formula, which is also computed there, so `damage@switch` can be `=damage * 0.8`. Evaluating each formula in every context is out of scope.
 
 ### 15.3 Entities that exist in some places
 
-An entity can say where it exists:
-- a list of values for an unordered dimension, such as `platform: [ios, android]`;
-- a range for an ordered dimension, such as `clientVersion: ≥1.4 <2.0`.
+An entity can exist only in some places: some values of an unordered dimension (`ios`, `android`), or a range of an ordered one (`>=1.4 <2.0`).
+
+**Written in the ID** (decided 2026-12-09). There is no column for it. Each row of an entity is a layer: its plain ID (`s3`) for everywhere, or its ID with a condition (`s3@>=1.4`, §15.2).
+
+| type | id | text | next |
+|---|---|---|---|
+| Step | s1 | Open | s2 |
+| Step | s2 | Fill | s3 |
+| Step | s3 | Done | |
+| Step | s3@>=1.4 | | s4 |
+| Step | s4@>=1.4 | Review | |
+
+From 1.4 on, s3 goes on to s4, a step that exists only from 1.4 on. Before 1.4, s3 is the last step and s4 isn't there.
 
 The rules:
-- **Storage and editing.** This is kept on the row, like the "don't suggest moving" flag (§7.4). It is shown in a column of its own and in the form. It is changed by an op.
-- **The default** is everywhere.
-- **Removing a row** for some platform or version means narrowing where it exists.
-- **Adding a row** for one context means a new entity that exists only there.
-- **One ID, one entity** (proposed; Q15). When the content of a row changes between client versions, its fields get version overrides. It does not become a second row with the same ID. The importer folds rows that repeat an ID under different conditions into overrides.
+- **One ID, one entity** (decided 2026-12-09, Q15). However many rows an ID has, they are one entity, and a ref to it means that entity. Refs and formulas use the plain ID; a ref written `s3@>=1.4` is an error.
+- **Where it exists** is where any of its rows' conditions holds. A plain row means everywhere, which is the default. `s4@>=1.4` with no plain `s4` row exists only from 1.4 on.
+- **A field's value** in a context is the most specific matching row's, among the rows that fill it in; a blank falls through to the next. Rows whose conditions overlap with neither inside the other (`s3@ios` and `s3@>=1.4`) are an error until a row for the overlap settles them, as for override columns (§15.2).
+- **Narrowing** where an entity exists is editing its rows' conditions: s3 gone in 2.0 is its plain row renamed `s3@<2.0`. **Adding** an entity for one context is a row with only a conditioned ID.
+- **Each place it exists is validated:** a required field must be filled in from some row, wherever the entity exists.
+- **The entity's form and its row** are its least specific row: the one whose condition holds everywhere the others' do, else its first in document order. The form lists the other rows as overrides, and can add one.
+- **Renaming** an entity renames its conditioned rows too. Two rows with the same ID and the same condition are a duplicate, as two plain rows are.
+- **A typo makes an entity, not an override**: `s33@>=1.4` is a new entity that exists from 1.4 on. The grid marks such IDs ("new in ≥1.4") so it shows, and a required field left blank usually catches it.
+- **Through the API**, an entity's JSON has `$where`, where it exists, and its overrides as `field@condition` fields, however the sheet shows them. Setting `$where` rewrites its rows' conditions.
+- **The importer** folds rows that repeat an ID under different conditions into one entity's rows.
 - **Reference validation by containment.** A ref from A to B is valid if B exists everywhere A exists while the ref holds that value. For an overridden ref, "everywhere" is A's existence narrowed by the override's condition. Lists of values and version ranges make this a cheap containment check. Validation never needs to walk the product of every platform with every version.
 - **The rules of §7.2 still apply.** Packs and existence are independent: a ref must reach by pack and be contained by where things exist.
 
@@ -1345,7 +1365,7 @@ Variants are run from all three, as everything else in Sapwood is. Each action i
 | Preview retiring a value | The retire dialog | `sapwood variants retire <dim> <value> --preview` | `variants_preview` tool |
 | Retire a value | The retire dialog | `sapwood variants retire <dim> <value>` | patch op `retireVariantValue` |
 | Set or clear an override | The form's override columns | `sapwood set <type> <id> damage@ios=12` | patch op `set` with the field written `damage@ios` |
-| Make an entity exist only in some places | The form | `sapwood set <type> <id> '$where=platform:ios'` | patch op `set` on `$where` |
+| Make an entity exist only in some places | Its ID in the sheet (`s4@>=1.4`), or the form | `sapwood set <type> <id> '$where=>=1.4'` | patch op `set` on `$where` |
 | Read data as one variant sees it | A variant picker in the toolbar | `get` and `query` with `--variant ios,1.4,fr` (built so far: `--locale fr`) | `get` and `query` with `variant` (built so far: `locale`) |
 | List stale overrides and missing translations | Validation, and the page's completeness counts | `sapwood validate` | `validate` |
 | Export translations, and import them back | Buttons on the variants page (built so far: on the home page) | `sapwood translations export\|import` | patch op `importTranslations` for a file's text; export, none: these are files for translators |
