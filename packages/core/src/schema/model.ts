@@ -171,24 +171,27 @@ export interface WizardRow {
 }
 
 /**
- * A dimension the data varies by (§15.1). Only `locale` is built so far: its values are the
- * locales the project ships, `base` the one its fields' cells are written in, and `fallback`
- * where a locale without a translation looks next (`pt-BR: pt`), before the base.
+ * A dimension the data varies by (§15.1). `locale` is the players' language: its values are
+ * the locales the project ships, `base` the one its fields' cells are written in, and
+ * `fallback` where a locale without a translation looks next (`pt-BR: pt`), before the base.
+ * Any other name is a platform, an audience or, `ordered`, a client version: its values are
+ * names, or for an ordered one, versions from oldest to newest.
  */
 export interface DimensionDef {
   id: Id;
   name: string;
   description?: string;
   values: string[];
+  ordered?: boolean;
   base?: string;
   fallback?: Record<string, string>;
 }
 
-/** The dimensions built so far. */
-export const DIMENSIONS: readonly string[] = ["locale"];
-
 /** A dimension's value as it may be written in a column (`displayName@pt-BR`): letters, digits, `-` and `_`. */
 export const isDimensionValue = (v: string): boolean => /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(v);
+
+/** An ordered dimension's value (`1.4`, `2.0-beta`): letters, digits, `.`, `-` and `_`. */
+export const isOrderedValue = (v: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v);
 
 export interface Schema {
   dimensions: DimensionDef[];

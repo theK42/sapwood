@@ -201,12 +201,17 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
   };
 
   for (const [name, v, path] of section("dimensions")) {
-    unknownKeys(v, ["id", "description", "values", "base", "fallback"], path);
+    unknownKeys(v, ["id", "description", "values", "ordered", "base", "fallback"], path);
     const d: DimensionDef = { id: idOf(v, PREFIX.dimensions, path, priorDef("dimensions", name)), name, values: [] };
-    if (!Array.isArray(v.values) || v.values.some((x) => typeof x !== "string")) issue(`${path}.values`, "A dimension needs a list of values, such as [en, fr, de]");
+    if (!Array.isArray(v.values) || v.values.some((x) => typeof x !== "string"))
+      issue(`${path}.values`, Array.isArray(v.values) && v.values.some((x) => typeof x === "number") ? 'Quote versions, so 1.10 stays 1.10: ["1.0", "1.4"]' : "A dimension needs a list of values, such as [en, fr, de]");
     else d.values = v.values as string[];
     const desc = optString(v, "description", path);
     if (desc !== undefined) d.description = desc;
+    if (v.ordered !== undefined) {
+      if (typeof v.ordered !== "boolean") issue(`${path}.ordered`, '"ordered" is true or false');
+      else if (v.ordered) d.ordered = true;
+    }
     const base = optString(v, "base", path);
     if (base !== undefined) d.base = base;
     if (v.fallback !== undefined) {
@@ -373,6 +378,7 @@ export function formatSchema(s: Schema): string {
   };
   block("dimensions", s.dimensions, (d: DimensionDef) => {
     const parts = d.id ? [`id: ${q(d.id)}`] : [];
+    if (d.ordered) parts.push("ordered: true");
     parts.push(`values: [${d.values.map(q).join(", ")}]`);
     if (d.base !== undefined) parts.push(`base: ${q(d.base)}`);
     if (d.fallback !== undefined) parts.push(`fallback: { ${Object.entries(d.fallback).map(([k, x]) => `${q(k)}: ${q(x)}`).join(", ")} }`);

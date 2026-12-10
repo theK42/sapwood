@@ -1168,6 +1168,7 @@ dimensions:
 - **Ordered** dimensions (`clientVersion`) compare their values. An override on an ordered dimension means "from this value on", not "at exactly this value", so a change that ships in 1.4 is entered once rather than once per later version.
 - **Audiences** are other player states the project selects data by, such as whether the player has finished the tutorial. They are unordered dimensions like any other.
 - **Adding a value is a schema change.** Removing one first shows the overrides that would go with it.
+- **As built** (2026-12-09): any identifier names a dimension. `locale` is the only one with a base and fallbacks. At most one dimension is ordered, so `>=1.4` needs no name, and its versions are quoted in YAML so `1.10` stays `1.10`. A value of an unordered dimension may be in only one dimension, and not be a locale too, since a condition (§15.2) names a value alone. Conditions are read, written, compared for containment and intersected; nothing varies by them yet.
 
 ### 15.2 Fields that vary
 

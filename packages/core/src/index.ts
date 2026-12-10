@@ -17,6 +17,7 @@ export * from "./api/translators.ts";
 export * from "./schema/model.ts";
 export * from "./schema/yaml.ts";
 export * from "./schema/resolve.ts";
+export * from "./schema/condition.ts";
 export * from "./project/values.ts";
 export * from "./project/layout.ts";
 export * from "./project/rows.ts";

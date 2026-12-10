@@ -4,7 +4,7 @@
 // whatever it could resolve, so a schema editor can show every problem at once.
 
 import type { EnumDef, FieldDef, FieldType, Id, Schema, StructDef, TraitDef, TypeDef, UnionDef } from "./model.ts";
-import { DIMENSIONS, formatType, isDimensionValue, isValidName, parseType, PATTERNS, readPattern } from "./model.ts";
+import { formatType, isDimensionValue, isOrderedValue, isValidName, parseType, PATTERNS, readPattern } from "./model.ts";
 import type { SchemaIssue } from "./yaml.ts";
 
 export interface ResolvedField {
@@ -33,10 +33,26 @@ export interface ResolvedLocale {
   chain: Map<string, string[]>;
 }
 
+/** A dimension other than locale (§15.1): a platform, an audience, or an ordered one such as clientVersion. */
+export interface ResolvedDimension {
+  name: string;
+  /** In the schema's order: for an ordered dimension, oldest first. */
+  values: string[];
+  ordered: boolean;
+  /** Each value's place in `values`. */
+  index: Map<string, number>;
+}
+
 export interface ResolvedSchema {
   schema: Schema;
   /** The locales, if the schema declares them. */
   locale: ResolvedLocale | null;
+  /** The other dimensions, in the schema's order: what a condition (`ios >=1.4`) is written in. */
+  dimensions: ResolvedDimension[];
+  /** The ordered dimension, if there is one: what `>=1.4` and `<2.0` bound. */
+  ordered: ResolvedDimension | null;
+  /** Each unordered dimension's values, to the dimension: a condition names `ios`, not `platform=ios`. */
+  dimensionOf: Map<string, ResolvedDimension>;
   types: Map<string, ResolvedType>;
   traits: Map<string, TraitDef>;
   structs: Map<string, StructDef>;
@@ -58,6 +74,9 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     unions: new Map(),
     enums: new Map(),
     locale: null,
+    dimensions: [],
+    ordered: null,
+    dimensionOf: new Map(),
     issues,
   };
 
@@ -92,18 +111,36 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
   for (const d of schema.dimensions) {
     const p = `dimensions.${d.name}`;
     claimId(d.id, p);
-    if (!DIMENSIONS.includes(d.name)) {
-      issue(p, `"${d.name}" isn't a dimension Sapwood knows: so far there is only locale`);
+    if (!isValidName(d.name)) {
+      issue(p, `"${d.name}" isn't a valid dimension name: use letters, digits and _, not starting with a digit`);
       continue;
     }
     dimNames.add(d.name);
     const values = new Set<string>();
     for (const v of d.values) {
-      if (!isDimensionValue(v)) issue(`${p}.values`, `"${v}" isn't a valid value: use letters, digits, - and _`);
+      if (d.ordered ? !isOrderedValue(v) : !isDimensionValue(v)) issue(`${p}.values`, `"${v}" isn't a valid value: use letters, digits, ${d.ordered ? ". " : ""}- and _`);
       if (values.has(v)) issue(`${p}.values`, `"${v}" is listed twice`);
       values.add(v);
     }
     if (!d.values.length) issue(`${p}.values`, "A dimension needs at least one value");
+    if (d.name !== "locale") {
+      if (d.base !== undefined) issue(`${p}.base`, `Only locale has a base: ${d.name}'s base is its cells' values, which hold everywhere without an override`);
+      if (d.fallback !== undefined) issue(`${p}.fallback`, `Only locale falls back: where ${d.name} has no override, the base value holds`);
+      const dim: ResolvedDimension = { name: d.name, values: [...values], ordered: !!d.ordered, index: new Map([...values].map((v, i) => [v, i])) };
+      out.dimensions.push(dim);
+      if (d.ordered) {
+        if (out.ordered) issue(`${p}.ordered`, `Only one dimension can be ordered, and ${out.ordered.name} already is: >=1.4 has to say which it bounds`);
+        else out.ordered = dim;
+        continue;
+      }
+      for (const v of values) {
+        const other = out.dimensionOf.get(v);
+        if (other) issue(`${p}.values`, `"${v}" is a value of ${other.name} too: a condition names a value alone, so each may be in only one dimension`);
+        else out.dimensionOf.set(v, dim);
+      }
+      continue;
+    }
+    if (d.ordered) issue(`${p}.ordered`, "Locales aren't ordered");
     if (d.base === undefined) issue(`${p}.base`, "Name the base locale: the one fields' cells are written in");
     else if (!values.has(d.base)) issue(`${p}.base`, `The base, "${d.base}", isn't one of the values`);
     const fallback = d.fallback ?? {};
@@ -129,6 +166,8 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     }
     out.locale = { values: [...values], base, others: [...values].filter((v) => v !== base), chain };
   }
+  for (const v of out.locale?.values ?? [])
+    if (out.dimensionOf.has(v)) issue(`dimensions.${out.dimensionOf.get(v)!.name}.values`, `"${v}" is a locale too: in name@${v}, it has to be one or the other`);
 
   // ---- enums
   for (const e of schema.enums) {
@@ -163,8 +202,8 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     for (const d of f.varies) {
       if (seen.has(d)) issue(`${p}.varies`, `"${d}" is listed twice`);
       seen.add(d);
-      if (!DIMENSIONS.includes(d)) issue(`${p}.varies`, `"${d}" isn't a dimension Sapwood knows: so far there is only locale`);
-      else if (!dimNames.has(d)) issue(`${p}.varies`, `The schema declares no ${d} dimension: add it under dimensions`);
+      if (!dimNames.has(d)) issue(`${p}.varies`, `The schema declares no ${d} dimension: add it under dimensions`);
+      else if (d !== "locale") issue(`${p}.varies`, `Fields can't vary by ${d} yet: so far only by locale`);
       if (d === "locale" && f.type.kind !== "string") issue(`${p}.varies`, `Only string fields can be localized, not ${formatType(f.type)}`);
     }
   };
