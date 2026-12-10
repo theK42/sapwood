@@ -175,6 +175,12 @@ function layout(x: unknown, at: At): Layout | null {
       if (!Number.isInteger(o.index) || (o.index as number) < 0) fail(a.in("index"), "expected a whole number, 0 or more");
       col.index = o.index as number;
     }
+    // A translation's locale (§15.5) and an override's condition (§15.2).
+    for (const k of ["locale", "condition"] as const)
+      if (o[k] !== undefined) {
+        if (typeof o[k] !== "string" || o[k] === "") fail(a.in(k), "expected text");
+        col[k] = o[k] as string;
+      }
     return col;
   });
 }

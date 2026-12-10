@@ -321,6 +321,24 @@ describe("the sapwood command, on a server", () => {
     expect((await ada.sw("translations", "export", "fr", "--format", "xliff")).out).toContain('trgLang="fr"');
   });
 
+  it("overrides: written by condition, read back, and checked for overlaps", async () => {
+    const { loggedIn } = setup();
+    const ada = await loggedIn("ada");
+    const yaml = (await ada.sw("schema", "get")).out;
+    const dims = `dimensions:\n  platform: { values: [ios, switch] }\n  clientVersion: { ordered: true, values: ["1.0", "1.4"] }\n\n`;
+    const varying = dims + yaml.replace(/(speed: \{[^}]*?) ?\}/, "$1, varies: [platform, clientVersion] }");
+    expect(varying).toContain("varies: [platform, clientVersion] }");
+    writeFileSync(join(ada.dir, "edited.yaml"), varying);
+    expect((await ada.sw("schema", "apply", "edited.yaml")).out).toBe("Schema updated (task 1).");
+    const r = await ada.sw("set", "a1", "speed@ios=700", "speed@>=1.4=800");
+    expect(r.err).toBe("");
+    expect(r.out).toBe("Set speed@ios, speed@>=1.4 on a1 (task 1).");
+    expect(await ada.json("get", "a1")).toMatchObject({ "speed@ios": 700, "speed@>=1.4": 800 });
+    expect((await ada.sw("validate")).out).toContain("speed@ios and speed@>=1.4 both hold for ios >=1.4");
+    expect((await ada.sw("set", "a1", "speed@ios >=1.4=750")).code).toBe(0);
+    expect((await ada.sw("validate")).out).not.toContain("both hold");
+  });
+
   it("schema, patch files and export", async () => {
     const { loggedIn } = setup();
     const ada = await loggedIn("ada");
