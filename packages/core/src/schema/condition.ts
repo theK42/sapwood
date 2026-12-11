@@ -90,3 +90,38 @@ export function intersect(a: Condition, b: Condition): Condition | null {
 }
 
 export const sameCondition = (a: Condition, b: Condition): boolean => contains(a, b) && contains(b, a);
+
+/**
+ * Where `region` holds but none of `by` does, as one condition (the first found), or null
+ * where they cover it all. Split by the dimensions' values and the version bounds the others
+ * name, so a region covered by several together (ios, android and switch) is covered.
+ */
+export function uncovered(schema: ResolvedSchema, region: Condition, by: readonly Condition[]): Condition | null {
+  const live: Condition[] = [];
+  for (const b of by) {
+    const x = intersect(region, b);
+    if (x === null) continue;
+    if (contains(x, region)) return null;
+    live.push(x);
+  }
+  if (!live.length) return region;
+  // Each one left is narrower than the region somewhere: split it there.
+  const b = live[0]!;
+  for (const [d, v] of Object.entries(b.is))
+    if (region.is[d] === undefined) {
+      const dim = schema.dimensions.find((x) => x.name === d);
+      if (!dim) continue;
+      for (const x of [v, ...dim.values.filter((y) => y !== v)]) {
+        const w = uncovered(schema, { ...region, is: { ...region.is, [d]: x } }, live);
+        if (w) return w;
+      }
+      return null;
+    }
+  const cut = b.from !== undefined && (region.from === undefined || b.from > region.from) ? b.from : b.until;
+  if (cut === undefined) return region; // can't be: b is inside the region and narrower
+  const below: Condition = { ...region, until: cut };
+  const above: Condition = { ...region, from: cut };
+  if (region.from === undefined) delete below.from;
+  if (region.until === undefined) delete above.until;
+  return uncovered(schema, below, live) ?? uncovered(schema, above, live);
+}

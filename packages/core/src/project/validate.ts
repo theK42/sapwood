@@ -16,7 +16,7 @@ import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations } from "./translations.ts";
 import { mainRow, overrideRowLayers, rowCondition, rowOverrides, sameRowCondition, unsettled, type Override } from "./overrides.ts";
-import { contains, formatCondition, intersect, sameCondition, type Condition } from "../schema/condition.ts";
+import { contains, EVERYWHERE, formatCondition, intersect, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
 
 export interface Validation {
   projection: Projection;
@@ -36,6 +36,11 @@ interface RefUse {
   from: PackId;
   field: string;
   at: Location;
+  /**
+   * Where the value holds (§15.3), as written: its override row's condition, or its override
+   * column's (with the row's). None: wherever its entity exists, unless overridden.
+   */
+  where?: string;
 }
 
 /** Empty, shared by the many entities with no issues or no references. */
@@ -81,7 +86,9 @@ function recOf(project: Project, e: Entity): Rec {
         continue;
       }
       const at = entry?.cells[0] ?? e.at;
+      const from = refs.length;
       checkField(project, f.def, entry, at, e.pack, e.type, issues, refs);
+      if (e.cond !== undefined) for (let i = from; i < refs.length; i++) refs[i] = { ...refs[i]!, where: e.cond };
     }
     checkTranslations(project, e, issues, refs);
     const cols = checkOverrides(project, e, issues, refs);
@@ -673,8 +680,13 @@ function* updateSteps(project: Project, was: Held, changes: ReadChanges, progres
     ids = [];
     refs = [];
   };
+  // With dimensions, an entity's refs hang on its other rows too (its overrides, §15.3).
+  const rows = project.schema.dimensions.length > 0;
   for (const lower of dirty) {
-    for (const e of idList(h, lower)) ids.push(e);
+    for (const e of idList(h, lower)) {
+      ids.push(e);
+      if (rows) refs.push(e);
+    }
     const x = h.refsTo.get(lower);
     if (x instanceof Set) for (const e of x) refs.push(e);
     else if (x) refs.push(x);
@@ -742,7 +754,7 @@ function checkRefs(project: Project, h: Held, recs: Iterable<Rec>, reach: Map<st
     }
     const out: Issue[] = [];
     for (const u of e.refs) {
-      const i = checkRef(project, h, u, reach);
+      const i = checkRef(project, h, u, reach, e);
       if (i) out.push(i);
     }
     setIssues(h.refIssues, e, out);
@@ -830,7 +842,7 @@ function rowClashes(project: Project, e: Rec, rows: readonly Rec[], at: () => Lo
 }
 
 /** A reference's issue, if it has one: its entity missing, commented out, of another type, or out of reach. */
-function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, boolean>): Issue | null {
+function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, boolean>, owner?: Rec): Issue | null {
   if (u.id.includes("@")) return { level: "error", code: "ref.condition", message: `${u.field}: refer to an entity by its plain ID, ${u.id.slice(0, u.id.indexOf("@"))}, not one of its override rows`, at: u.at };
   const list = idList(h, u.lower);
   const exact = list.length === 1 ? (list[0]!.id === u.id ? list : []) : list.filter((x) => x.id === u.id);
@@ -858,7 +870,50 @@ function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, bo
       message: `${u.field}: "${u.id}" is in pack ${target.pack}, which ${u.from} can't reach. Refs may point at their own pack or its ancestors${u.reach ? " and descendants" : ""}`,
       at: u.at,
     };
-  return null;
+  // Where it exists (§15.3): wherever the ref holds this value. Most have a plain row: everywhere.
+  if (!project.schema.dimensions.length || (exact.length === 1 && target.cond === undefined)) return null;
+  return checkRefWhere(project, h, u, exact.filter((r) => r.active && r.type === target.type), owner);
+}
+
+/**
+ * A ref's target exists wherever the ref holds its value (§15.3): where its row's (or
+ * column's) condition holds, but for where the referrer's own more specific overrides of
+ * the field give it another.
+ */
+function checkRefWhere(project: Project, h: Held, u: RefUse, rows: readonly Rec[], owner: Rec | undefined): Issue | null {
+  const schema = project.schema;
+  if (rows.some((r) => r.cond === undefined)) return null;
+  const exists: Condition[] = [];
+  for (const r of rows) {
+    const c = rowCondition(schema, r.cond!);
+    if ("condition" in c) exists.push(c.condition);
+    else return null; // id.condition says so
+  }
+  let region = EVERYWHERE;
+  if (u.where !== undefined) {
+    const c = rowCondition(schema, u.where);
+    if (!("condition" in c)) return null;
+    region = c.condition;
+  }
+  const by = [...exists];
+  const field = /^[^@.[]+/.exec(u.field)?.[0];
+  if (owner?.id != null && field)
+    for (const o of idList(h, owner.id.toLowerCase()))
+      if (o.active && o.type === owner.type)
+        for (const [f, text] of o.layers ?? NONE)
+          if (f === field) {
+            const c = rowCondition(schema, text);
+            if ("condition" in c && contains(region, c.condition) && !contains(c.condition, region)) by.push(c.condition);
+          }
+  const gap = uncovered(schema, region, by);
+  if (!gap) return null;
+  const fmt = (c: Condition) => formatCondition(schema, c) || "everywhere";
+  return {
+    level: "error",
+    code: "ref.where",
+    message: `${u.field}: "${u.id}" exists only for ${exists.filter((c, i) => !exists.some((o, j) => j !== i && contains(o, c) && (!contains(c, o) || j < i))).map(fmt).join(" or ")}, so it's missing for ${fmt(gap)}: override ${field ?? u.field} there, or make ${u.id} exist there too`,
+    at: u.at,
+  };
 }
 
 // ------------------------------------------------------------ saved with snapshots
@@ -873,13 +928,13 @@ function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, bo
  */
 export type SavedChecks = SavedCheckRow[];
 type SavedCheckRow = [row: RowId, type: string, id: string | null, flags: number, refs: SavedRef[] | 0, own: SavedIssue[] | 0, read: SavedIssue[] | 0, layers?: Layer[]];
-type SavedRef = [id: string, field: string, col: string | null, targets: string[] | "any", reach?: "descendants"];
+type SavedRef = [id: string, field: string, col: string | null, targets: string[] | "any", reach?: "descendants" | 0, where?: string];
 type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | null, col: string | null, also?: string[]];
 /**
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 6; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3)
+export const CHECKS_VERSION = 7; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold
 
 /**
  * Where the entities with an ID are, ignoring case, in document order, from what validation
@@ -1117,7 +1172,7 @@ export function savedChecks(project: Project, sheet: SheetId): SavedChecks {
     const flags = (e ? 1 : 0) | (e?.active ? 2 : 0) | (e?.positional ? 4 : 0) | (h.singletonRows.get(sheet)?.has(row) ? 8 : 0);
     const line: SavedCheckRow = [
       row, e?.type ?? "", e?.id == null ? null : e.cond === undefined ? e.id : `${e.id}@${e.cond}`, flags,
-      e?.refs.length ? e.refs.map((u) => (u.reach ? [u.id, u.field, u.at.col ?? null, u.targets, u.reach] : [u.id, u.field, u.at.col ?? null, u.targets])) : 0,
+      e?.refs.length ? e.refs.map((u): SavedRef => (u.where !== undefined ? [u.id, u.field, u.at.col ?? null, u.targets, u.reach ?? 0, u.where] : u.reach ? [u.id, u.field, u.at.col ?? null, u.targets, u.reach] : [u.id, u.field, u.at.col ?? null, u.targets])) : 0,
       e?.own.length ? e.own.map(issue) : 0,
       read.length ? read.map(issue) : 0,
     ];
@@ -1162,11 +1217,11 @@ export function restoreChecks(project: Project, saved: (sheet: SheetId) => Saved
           at, type, id, active: (flags & 2) !== 0, pack: s.pack, positional: (flags & 4) !== 0,
           own: own ? own.map(issue) : NONE,
           refs: refs
-            ? refs.map(([rid, field, col, t, reach]) => {
+            ? refs.map(([rid, field, col, t, reach, where]): RefUse => {
                 const k = JSON.stringify(t);
                 let ts = targets.get(k);
                 if (!ts) targets.set(k, (ts = t));
-                return { id: rid, lower: rid.toLowerCase(), targets: ts, ...(reach ? { reach } : {}), from: s.pack, field, at: col === null ? at : { sheet, row, col } };
+                return { id: rid, lower: rid.toLowerCase(), targets: ts, ...(reach ? { reach } : {}), from: s.pack, field, at: col === null ? at : { sheet, row, col }, ...(where !== undefined ? { where } : {}) };
               })
             : NONE,
         };
@@ -1259,7 +1314,17 @@ function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefU
     if (o.error !== undefined) issues.push({ level: "error", code: "field.parse", message: `${label}: ${o.error}`, at });
     else if (o.clears) {
       if (o.field.required) issues.push({ level: "error", code: "field.required", message: `${o.field.name} is required, but ${label} takes it away`, at });
-    } else checkValue(project, o.field, o.field.type, o.value!, label, at, e.pack, issues, refs);
+    } else {
+      const from = refs.length;
+      checkValue(project, o.field, o.field.type, o.value!, label, at, e.pack, issues, refs);
+      if (refs.length > from) {
+        // Where it holds: the column's condition, on this row's.
+        const row = e.cond === undefined ? null : rowCondition(project.schema, e.cond);
+        const both = row && "condition" in row ? intersect(row.condition, o.condition) : o.condition;
+        const where = both ? formatCondition(project.schema, both) : o.text;
+        for (let i = from; i < refs.length; i++) refs[i] = { ...refs[i]!, where };
+      }
+    }
   }
   for (const [def, list] of byField)
     for (const { a, b, both } of unsettled(list))

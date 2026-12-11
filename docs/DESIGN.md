@@ -1201,7 +1201,7 @@ Declaring is mostly for locale. Ordered dimensions can't be declared: a version 
   - Validation checks each override as its field, reports `=BLANK()` on a required field, and reports each place two overrides overlap unsettled (`override.overlap`) once, marking both cells.
   - The form lists a field's overrides under it, and adds one from the field's value.
   - Override rows are built too (§15.3, as built there).
-  - Not yet: existence and containment (§15.3), the stale note (§15.4), reading in a context (get and query), and export per variant (§15.7).
+  - Not yet: the stale note (§15.4), reading in a context (get and query), and export per variant (§15.7).
 - **Each override is validated as the field is.** A blank is no override, so an override that removes a value, such as the last step losing its `next` in 2.0, is written `=BLANK()`: visible and deliberate.
 - **Which override wins** when a player matches several (decided 2026-12-09, Q17): the most specific wins. `ios ≥1.4` beats `ios`, and on an ordered dimension `≥1.4` beats `≥1.0`. Two overrides that both match some context with neither more specific than the other, such as `ios` and `≥1.4` on the same field, are a validation error until an override for the overlap (`ios ≥1.4`) settles it. There are no priorities to remember: a conflict is made visible and resolved once.
 - **Formulas** compute in the base context. An override cell may hold a formula, which is also computed there, so `damage@switch` can be `=damage * 0.8`. Evaluating each formula in every context is out of scope.
@@ -1243,7 +1243,8 @@ The rules:
   - Renaming, deleting or moving an entity to another pack takes its override rows with it.
   - Export writes each entity once, from its main row, without overrides, until export per variant (§15.7). Translators' lists leave override rows out.
   - Setting `$where` (2026-12-10) takes one condition, or null or "" for everywhere: the main row's ID gets it, and each other row's condition is narrowed to fit inside it (`s3@>=1.4` under `$where: "<2.0"` becomes `s3@>=1.4 <2.0`). It's refused where a row would then never hold, or hold wherever the entity does (its values belong on the main row), or two rows would hold in the same place. Several places are several rows, written in the sheet; setting back the list a get gave changes nothing. `create` takes `$where` too, and an `$id` has no `@`. The form has a Where box beside the ID, and the entity page lists each entity once, its override rows' issues with it.
-  - Not yet: existence and containment, the grid's "new in ≥1.4" mark, and commenting an entity out with its override rows.
+  - Refs by where they hold (2026-12-11): each ref keeps where its value holds, its override row's condition or its override column's (on the row's), and its target must exist there, but for where the referrer's own more specific overrides of the field give it another value. Otherwise it's `ref.where`, naming a place where it's missing (`next: "s4" exists only for >=1.4, so it's missing for <1.4`). Rows that together cover the place count (`@ios`, `@android` and `@switch` are everywhere). A target with a plain row is everywhere, so most refs cost nothing more. Changing either side's rows checks the other again.
+  - Not yet: the grid's "new in ≥1.4" mark, and commenting an entity out with its override rows.
 
 ### 15.4 Overrides that know what they override
 

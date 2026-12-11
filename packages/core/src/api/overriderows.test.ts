@@ -170,7 +170,8 @@ describe("setting $where", () => {
     expect(s.get("s3")).toMatchObject({ $where: ["<2.0"], label: "Done", "next@>=1.4 <2.0": "s4" });
     s.set("s3", { $where: "ios <2.0" });
     expect(ids(s)).toEqual(["s1", "s2", "s3@ios <2.0", "s3@ios >=1.4 <2.0", "s4@>=1.4"]);
-    expect(issues(s)).toEqual([]);
+    // s2 still goes on to s3 everywhere.
+    expect(issues(s)).toEqual(['ref.where: next: "s3" exists only for ios <2.0, so it\'s missing for ios >=2.0: override next there, or make s3 exist there too']);
   });
 
   it("widens one back to everywhere, and leaves its other rows", () => {
@@ -222,5 +223,64 @@ describe("setting $where", () => {
     const s = Sapwood.load("types:\n  T:\n    fields:\n      n: int\n", { sheets: [{ name: "T", rows: [["T", "a", 1]] as never }] });
     expect(() => s.set("a", { $where: "ios" })).toThrow(/no dimensions/);
     s.set("a", { $where: null });
+  });
+});
+
+describe("a ref to an entity that exists only somewhere", () => {
+  const said = (p: Project) => validate(p).issues.map((i) => `${i.code} ${i.message} ${JSON.stringify(i.at ?? null)}`).sort();
+  const fresh = (p: Project) => Project.fromDoc(cloneDoc(p.doc));
+  const same = (s: Sapwood) => {
+    const now = said(s.project);
+    expect(now).toEqual(said(fresh(s.project)));
+    const back = fresh(s.project);
+    restoreChecks(back, (sheet) => savedChecks(s.project, sheet));
+    expect(said(back)).toEqual(now);
+    return now;
+  };
+
+  it("is fine where the ref holds only where it exists", () => {
+    const s = load(base); // s3@>=1.4 → s4, which exists from 1.4 on
+    expect(issues(s)).toEqual([]);
+  });
+
+  it("is an error where the ref holds where it doesn't exist, until overridden there", () => {
+    const s = load(base);
+    s.set("s1", { next: "s4" });
+    expect(issues(s, "ref.where")).toEqual(['ref.where: next: "s4" exists only for >=1.4, so it\'s missing for <1.4: override next there, or make s4 exist there too']);
+    expect(same(s)).toHaveLength(1);
+    s.set("s1", { "next@<1.4": "s2" }); // a column
+    expect(same(s)).toEqual([]);
+  });
+
+  it("is overridden by an override row as well", () => {
+    const s = load([...base.slice(0, 1).map((r) => ["Step", "s1", "Open", "s4", 1]), ...base.slice(1), ["Step", "s1@<1.4", "", "s2", ""]]);
+    expect(issues(s)).toEqual([]);
+    s.set("s1", { "next@<1.4": null });
+    expect(issues(s, "ref.where")).toHaveLength(1);
+    expect(same(s)).toHaveLength(1);
+  });
+
+  it("counts rows that together cover where it's needed", () => {
+    const s = load([
+      ...base,
+      ["Step", "s6@ios", "Six", "", ""],
+      ["Step", "s6@android", "Six", "", ""],
+      ["Step", "s1@>=2.0", "", "s6", ""],
+    ]);
+    expect(issues(s, "ref.where")).toEqual(['ref.where: next: "s6" exists only for ios or android, so it\'s missing for switch >=2.0: override next there, or make s6 exist there too']);
+  });
+
+  it("is checked again as either side's rows change", () => {
+    const s = load(base);
+    s.set("s4", { $where: ">=2.0" });
+    expect(same(s)).toEqual([expect.stringContaining('ref.where next: "s4" exists only for >=2.0, so it\'s missing for >=1.4 <2.0')]);
+    s.set("s4", { $where: null });
+    expect(same(s)).toEqual([]);
+    s.set("s4", { $where: "ios" });
+    expect(same(s)).toHaveLength(1);
+    s.set("s3", { $where: "ios" }); // s3@>=1.4 becomes s3@ios >=1.4, and s2 → s3 misses it elsewhere
+    expect(same(s)).toEqual([expect.stringContaining('ref.where next: "s3" exists only for ios, so it\'s missing for android')]);
+    s.set("s2", { "next@android": "s1", "next@switch": "s1" });
+    expect(same(s)).toEqual([]);
   });
 });
