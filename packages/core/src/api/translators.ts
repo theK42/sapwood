@@ -9,6 +9,7 @@
 import type { Project } from "../project/project.ts";
 import { basisOf, isStale, localizedFields, rowTranslations, sourceText } from "../project/translations.ts";
 import { validate } from "../project/validate.ts";
+import { layerRows } from "../project/overrides.ts";
 
 export type TranslatorFormat = "csv" | "xliff";
 
@@ -39,8 +40,10 @@ export function translationLines(project: Project, locale: string, opts: Transla
   if (!loc.others.includes(locale)) throw new Error(locale === loc.base ? `${locale} is the base locale: it's the source text` : `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`);
   const out: TranslationLine[] = [];
   const localized = new Map<string, ReadonlySet<string>>();
-  for (const e of validate(project).projection.entities) {
-    if (!e.active || e.id === null) continue;
+  const entities = validate(project).projection.entities;
+  const layers = layerRows(project.schema, entities); // override rows (§15.3): their text isn't translated apart, yet
+  for (const e of entities) {
+    if (!e.active || e.id === null || layers.has(e)) continue;
     const t = project.schema.types.get(e.type)!;
     const mine = localized.get(e.type) ?? localized.set(e.type, localizedFields(project, e.type)).get(e.type)!;
     const fields = t.fields.filter((f) => mine.has(f.def.id));

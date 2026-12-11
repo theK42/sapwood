@@ -34,7 +34,8 @@ import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
 import { basisOf, isStale, localizedFields, resolveText, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
-import { rowOverrides } from "../project/overrides.ts";
+import { mainRow, overrideRowLayers, rowCondition, rowOverrides } from "../project/overrides.ts";
+import { formatCondition, sameCondition } from "../schema/condition.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -58,6 +59,8 @@ export interface EntityJson {
   $active: boolean;
   /** Marked "don't suggest moving" (§7.4); absent when not. */
   $keepHere?: true;
+  /** For an entity with no plain row (§15.3): where it exists, its rows' conditions. */
+  $where?: string[];
   [field: string]: JsonValue;
 }
 
@@ -454,20 +457,35 @@ export class Sapwood {
     if (!schema.types.has(typeOrTrait) && !schema.traits.has(typeOrTrait)) throw new ApiError("unknown-type", `No type or trait called ${typeOrTrait}`);
     const pack = opts.pack === undefined ? undefined : this.packId(opts.pack);
     if (opts.locale !== undefined) this.checkLocale(opts.locale);
-    const json = (e: Entity) => (opts.locale === undefined ? this.entityJson(e) : this.inLocale(this.entityJson(e), opts.locale));
+    let rows: Map<string, Entity[]> | undefined;
+    const json = (e: Entity) => (opts.locale === undefined ? this.entityJson(e, rows) : this.inLocale(this.entityJson(e, rows), opts.locale));
     const out: EntityJson[] = [];
     const held = this.heldRowsOf(typeOrTrait);
     if (held) {
+      // An entity's rows are all of its type, so all here: those of IDs with override rows, read once (§15.3).
+      const layered = new Set<string>();
+      for (const r of held) if (r.cond !== undefined && r.id !== null) layered.add(r.id);
+      rows = new Map();
+      if (layered.size)
+        for (const r of held)
+          if (r.id !== null && layered.has(r.id)) {
+            const e = this.project.rowView(r.sheet, r.row)?.entity;
+            if (e) (rows.get(r.id) ?? rows.set(r.id, []).get(r.id)!).push(e);
+          }
       for (const { sheet, row } of held) {
         const e = this.project.rowView(sheet, row)?.entity;
         if (!e || e.id === null || (!e.active && !opts.inactive) || (pack !== undefined && e.pack !== pack)) continue;
+        if (e.cond !== undefined && !this.isMainRow(e, rows)) continue; // an override row: part of its entity (§15.3)
         const j = json(e);
         if (!opts.where || opts.where(j)) out.push(j);
       }
       return out;
     }
-    for (const e of this.project.project().entities) {
+    const all = this.project.project().entities;
+    rows = layeredRows(all);
+    for (const e of all) {
       if (e.id === null || (!e.active && !opts.inactive) || (pack !== undefined && e.pack !== pack)) continue;
+      if (e.cond !== undefined && !this.isMainRow(e, rows)) continue;
       if (e.type !== typeOrTrait && !schema.types.get(e.type)!.traits.has(typeOrTrait)) continue;
       const j = json(e);
       if (!opts.where || opts.where(j)) out.push(j);
@@ -480,9 +498,9 @@ export class Sapwood {
    * order, rows down: from what validation holds, so a query reads only their rows, not every
    * row of the project. Null while a long validation is due.
    */
-  private heldRowsOf(typeOrTrait: string): { sheet: SheetId; row: RowId }[] | null {
+  private heldRowsOf(typeOrTrait: string): { sheet: SheetId; row: RowId; id: string | null; cond?: string }[] | null {
     const types = this.schema.types.has(typeOrTrait) ? [typeOrTrait] : [...this.schema.types.values()].filter((t) => t.traits.has(typeOrTrait)).map((t) => t.def.name);
-    const out: { sheet: SheetId; row: RowId }[] = [];
+    const out: { sheet: SheetId; row: RowId; id: string | null; cond?: string }[] = [];
     for (const s of this.project.wb.sheets.values()) {
       if (s.kind !== "data") continue;
       const on: HeldRow[] = [];
@@ -492,7 +510,7 @@ export class Sapwood {
         for (const r of rows) on.push(r); // not push(...rows): a sheet can hold 800k of a type, past the stack's limit
       }
       if (types.length > 1) on.sort((a, b) => a.pos - b.pos);
-      for (const r of on) out.push({ sheet: s.id, row: r.row });
+      for (const r of on) out.push(r.cond === undefined ? { sheet: s.id, row: r.row, id: r.id } : { sheet: s.id, row: r.row, id: r.id, cond: r.cond });
     }
     return out;
   }
@@ -967,7 +985,10 @@ export class Sapwood {
   delete(id: string): Change {
     return this.write(() => {
       const e = this.find(id);
-      return { ops: [{ kind: "delete", sheet: e.at.sheet, axis: "row", ids: [e.at.row] }] };
+      // Its override rows (§15.3) are part of it.
+      const bySheet = new Map<SheetId, RowId[]>();
+      for (const r of [e, ...this.overrideRows(e)]) (bySheet.get(r.at.sheet) ?? bySheet.set(r.at.sheet, []).get(r.at.sheet)!).push(r.at.row);
+      return { ops: [...bySheet].map(([sheet, ids]): Op => ({ kind: "delete", sheet, axis: "row", ids })) };
     });
   }
 
@@ -1528,7 +1549,8 @@ export class Sapwood {
     const wb = this.project.wb;
     const doc = this.project.doc;
     const seen = new Set<string>();
-    const ents = ids.map((id) => this.find(id)).filter((e) => !seen.has(`${e.at.sheet}|${e.at.row}`) && seen.add(`${e.at.sheet}|${e.at.row}`));
+    const withRows = (e: Entity) => [e, ...this.overrideRows(e)]; // its override rows go with it (§15.3)
+    const ents = ids.flatMap((id) => withRows(this.find(id))).filter((e) => !seen.has(`${e.at.sheet}|${e.at.row}`) && seen.add(`${e.at.sheet}|${e.at.row}`));
     const { needs, breaks } = moveReach(this.project, ents, pack);
     const moved = new Map<string, Moved>();
     const rows = new Set<string>();
@@ -1586,7 +1608,7 @@ export class Sapwood {
         if (dest !== null) moved.set(`${e.at.sheet}|${e.at.row}|${o.col}`, { sheet: to, row, col: dest });
       }
       plans.push({ e, to, row, whole, layout: old });
-      report.moved.push({ id: e.id!, sheet: wb.sheet(to).name, pack: packName });
+      if (e.cond === undefined) report.moved.push({ id: e.id!, sheet: wb.sheet(to).name, pack: packName });
     }
 
     // The cells, each to its new place; formulas in them follow too.
@@ -2168,6 +2190,12 @@ export class Sapwood {
     const o = readOverride(this.schema, def, spec.slice(spec.indexOf("@") + 1));
     if ("error" in o) throw new ApiError("bad-value", `${spec}: ${o.error}`);
     const label = `${def.name}@${o.text}`;
+    // An override row for the same place (§15.3) holds it, if the entity has one.
+    const layer = this.overrideRows(e).find((r) => {
+      const c = rowCondition(this.schema, r.cond!);
+      return "condition" in c && sameCondition(c.condition, o.condition);
+    });
+    if (layer) return this.fieldOps(layer, def.name, value, force);
     const { sheet, row } = e.at;
     const col = this.overlayColumn(sheet, e.type, def, { condition: o.text }, value !== null);
     if (col === null) return [];
@@ -2465,6 +2493,9 @@ export class Sapwood {
     const active = all.filter((e) => e.active);
     if (active.length === 1) return active[0]!;
     if (active.length === 0 && all.length === 1) return all[0]!;
+    // Override rows (§15.3) are layers of one entity: its main row stands for it.
+    const live = active.length ? active : all;
+    if (live.length && live.filter((e) => e.cond === undefined).length < 2 && new Set(live.map((e) => e.type)).size === 1) return mainRow(this.schema, live)!;
     if (all.length === 0) {
       const near = nearId(this.project, id);
       if (this.schema.types.get(id)?.def.singleton) throw new ApiError("singleton", `${id} is a singleton, not an entity: read it with singleton("${id}")`);
@@ -2510,7 +2541,31 @@ export class Sapwood {
     return found[0]![0];
   }
 
-  private entityJson(e: Entity): EntityJson {
+  /**
+   * An entity's other rows (§15.3): its override rows, active and of its type, but for `e`'s
+   * own. From `index` (layeredRows) when given, else looked up by its ID.
+   */
+  private overrideRows(e: Entity, index?: ReadonlyMap<string, Entity[]>): Entity[] {
+    if (e.id === null || !this.schema.dimensions.length) return [];
+    let rows: readonly Entity[];
+    if (index) rows = index.get(e.id) ?? [];
+    else {
+      const at = heldWithId(this.project, e.id);
+      if (at && at.length < 2) return [];
+      rows = entitiesWithId(this.project, e.id);
+    }
+    return rows.filter((r) => r.cond !== undefined && r.active && r.type === e.type && !(r.at.sheet === e.at.sheet && r.at.row === e.at.row));
+  }
+
+  /** Whether an override row is its entity's main row: the entity has no plain row, and it holds wherever the others do (§15.3). */
+  private isMainRow(e: Entity, index?: ReadonlyMap<string, Entity[]>): boolean {
+    if (e.cond === undefined || e.id === null) return true;
+    const rows = (index ? index.get(e.id) : entitiesWithId(this.project, e.id))?.filter((r) => r.type === e.type) ?? [e];
+    const main = mainRow(this.schema, rows);
+    return main?.at.sheet === e.at.sheet && main.at.row === e.at.row;
+  }
+
+  private entityJson(e: Entity, index?: ReadonlyMap<string, Entity[]>): EntityJson {
     const wb = this.project.wb;
     const out: EntityJson = { $type: e.type, $id: e.id!, $pack: wb.packs.get(e.pack)!.name, $sheet: wb.sheet(e.at.sheet).name, $active: e.active };
     if (this.project.doc.sheets.get(e.at.sheet)?.rowFlags.get(e.at.row)?.has("keepHere")) out.$keepHere = true;
@@ -2548,6 +2603,25 @@ export class Sapwood {
       } else if (o.formula) out[key] = { $value: v, $formula: this.formulaAt(e.at.sheet, e.at.row, o.col) };
       else out[key] = v;
     }
+    // Override rows (§15.3): the same, from the entity's other rows. One with no plain row
+    // exists only where its rows hold: `$where`.
+    const others = this.overrideRows(e, index);
+    for (const r of others)
+      for (const o of overrideRowLayers(this.project, r)) {
+        const key = `${o.field.name}@${o.text}`;
+        if (key in out) continue; // set twice: validation says so
+        const at = o.at!;
+        const v = o.value === undefined ? null : valueJson(schema, o.field.type, o.value, { ref, defaults: false });
+        if (o.error !== undefined) {
+          const raw = this.project.engine.cellById(at.sheet, at.row, o.col).value;
+          out[key] = { $invalid: raw === null || typeof raw === "object" ? null : raw };
+        } else if (o.formula) out[key] = { $value: v, $formula: this.formulaAt(at.sheet, at.row, o.col) };
+        else out[key] = v;
+      }
+    if (e.cond !== undefined) out.$where = [e.cond, ...others.map((r) => r.cond!)].map((c) => {
+      const r = rowCondition(schema, c);
+      return "condition" in r ? formatCondition(schema, r.condition) : c;
+    });
     return out;
   }
 
@@ -2634,4 +2708,12 @@ function nearId(project: Project, id: string): string | undefined {
   const held = heldAnyCase(project, id);
   if (held) return held[0]?.id ?? undefined;
   return project.project().entities.find((e) => e.id?.toLowerCase() === id.toLowerCase())?.id ?? undefined;
+}
+
+/** The rows of every ID that has override rows (§15.3), by ID, from a projection's entities: looked up without reading them again. */
+function layeredRows(all: readonly Entity[]): Map<string, Entity[]> {
+  const out = new Map<string, Entity[]>();
+  for (const e of all) if (e.cond !== undefined && e.id !== null) out.set(e.id, []);
+  if (out.size) for (const e of all) if (e.id !== null) out.get(e.id)?.push(e);
+  return out;
 }

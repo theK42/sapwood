@@ -8,10 +8,11 @@
 // reports that (validate.ts), and `valueIn` says so rather than pick one.
 
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
-import { contains, intersect, sameCondition, type Condition } from "../schema/condition.ts";
+import { contains, formatCondition, intersect, parseCondition, sameCondition, type Condition } from "../schema/condition.ts";
 import type { FieldDef } from "../schema/model.ts";
+import type { ResolvedSchema } from "../schema/resolve.ts";
 import { overrideColumns } from "./layout.ts";
-import type { Project } from "./project.ts";
+import type { Entity, Location, Project } from "./project.ts";
 import { parseCell, type FieldValue } from "./values.ts";
 
 export interface Override {
@@ -27,6 +28,8 @@ export interface Override {
   /** Why the cell can't be read as the field's value. */
   error?: string;
   formula: boolean;
+  /** On an override row (§15.3): the cell it's in, on that row rather than the entity's. */
+  at?: Location;
 }
 
 /** An entity's overrides on its row, in its sheet's column order: blank cells, which are none, left out. */
@@ -97,5 +100,91 @@ export function unsettled(overrides: readonly Override[]): { a: Override; b: Ove
       const both = intersect(a.condition, b.condition);
       if (both && !overrides.some((o) => sameCondition(o.condition, both)) && !out.some((x) => sameCondition(x.both, both))) out.push({ a, b, both });
     }
+  return out;
+}
+
+// ------------------------------------------------------------ override rows (§15.3)
+
+const rowConditions = new WeakMap<ResolvedSchema, Map<string, { condition: Condition } | { error: string }>>();
+
+/** An override row's condition (`s3@>=1.4`'s `>=1.4`), read, or what's wrong with it. */
+export function rowCondition(schema: ResolvedSchema, text: string): { condition: Condition } | { error: string } {
+  let m = rowConditions.get(schema);
+  if (!m) rowConditions.set(schema, (m = new Map()));
+  let r = m.get(text);
+  if (!r) {
+    if (text === "") r = { error: "write where the row holds after the @, as in s3@>=1.4" };
+    else if (!schema.dimensions.length) r = { error: "the schema has no dimensions, so an ID can't have an @ condition" };
+    else r = parseCondition(schema, text);
+    m.set(text, r);
+  }
+  return r;
+}
+
+/** Whether two of an entity's rows hold in the same place: both plain, or conditions the same. */
+export function sameRowCondition(schema: ResolvedSchema, a: string | undefined, b: string | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a === b) return true;
+  const x = rowCondition(schema, a);
+  const y = rowCondition(schema, b);
+  return "condition" in x && "condition" in y && sameCondition(x.condition, y.condition);
+}
+
+/**
+ * An entity's main row among its rows (§15.3), active ones first: its plain row, else the one
+ * whose condition holds wherever the others' do, else the first in document order.
+ */
+export function mainRow<T extends { cond?: string; active: boolean }>(schema: ResolvedSchema, rows: readonly T[]): T | undefined {
+  const live = rows.some((r) => r.active) ? rows.filter((r) => r.active) : rows;
+  const plain = live.find((r) => r.cond === undefined);
+  if (plain) return plain;
+  const conds = live.map((r) => rowCondition(schema, r.cond!));
+  const widest = live.find((_, i) => {
+    const c = conds[i]!;
+    return "condition" in c && conds.every((o) => "condition" in o && contains(c.condition, o.condition));
+  });
+  return widest ?? live[0];
+}
+
+/**
+ * The overrides an override row makes (§15.3): each field it fills in, where its condition
+ * holds; and each of its override columns, where both hold. Empty if its condition is wrong.
+ */
+export function overrideRowLayers(project: Project, e: Entity): Override[] {
+  if (e.cond === undefined) return [];
+  const c = rowCondition(project.schema, e.cond);
+  if (!("condition" in c)) return [];
+  const out: Override[] = [];
+  for (const entry of e.fields.values()) {
+    const at = entry.cells[0];
+    if (!at?.col) continue;
+    const clears = entry.value === undefined && entry.formula && !entry.invalid;
+    if (entry.value === undefined && !clears && !entry.invalid) continue;
+    const o: Override = { field: entry.field, text: e.cond, condition: c.condition, col: at.col, clears, formula: entry.formula, at };
+    if (entry.value !== undefined) o.value = entry.value;
+    if (entry.invalid) o.error = "it can't be read";
+    out.push(o);
+  }
+  for (const o of rowOverrides(project, e.at.sheet, e.at.row, e.type)) {
+    const both = intersect(c.condition, o.condition);
+    if (both) out.push({ ...o, text: formatCondition(project.schema, both), condition: both, at: { ...e.at, col: o.col } });
+  }
+  return out;
+}
+
+/**
+ * Of these entities, the override rows that aren't their entity's main row (§15.3): layers, to
+ * pass over where each entity is wanted once (export, suggestions).
+ */
+export function layerRows(schema: ResolvedSchema, all: Iterable<Entity>): Set<Entity> {
+  const out = new Set<Entity>();
+  const layered = new Map<string, Entity[]>();
+  for (const e of all) if (e.cond !== undefined && e.id !== null) layered.set(`${e.type}|${e.id}`, []);
+  if (!layered.size) return out;
+  for (const e of all) if (e.id !== null) layered.get(`${e.type}|${e.id}`)?.push(e);
+  for (const rows of layered.values()) {
+    const main = mainRow(schema, rows);
+    for (const r of rows) if (r !== main && r.cond !== undefined) out.add(r);
+  }
   return out;
 }

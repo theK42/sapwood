@@ -8,6 +8,7 @@ import type { Expr } from "../formula/bind.ts";
 import type { PackId, SheetId } from "../formula/model.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { refsIn } from "../project/refs.ts";
+import { layerRows } from "../project/overrides.ts";
 
 export interface MoveSuggestion {
   id: string;
@@ -34,7 +35,9 @@ function lowestCommon(project: Project, packs: readonly PackId[]): PackId {
 export function suggestMoves(project: Project, within?: PackId): MoveSuggestion[] {
   const wb = project.wb;
   const doc = project.doc;
-  const all = project.project().entities.filter((e) => e.active && e.id !== null);
+  const entities = project.project().entities;
+  const layers = layerRows(project.schema, entities); // override rows move with their entity (§15.3)
+  const all = entities.filter((e) => e.active && e.id !== null && !layers.has(e));
   const byRow = new Map<string, Entity>();
   const byId = new Map<string, Entity>();
   for (const e of all) {

@@ -15,8 +15,8 @@ import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChan
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations } from "./translations.ts";
-import { rowOverrides, unsettled, type Override } from "./overrides.ts";
-import { formatCondition } from "../schema/condition.ts";
+import { mainRow, overrideRowLayers, rowCondition, rowOverrides, sameRowCondition, unsettled, type Override } from "./overrides.ts";
+import { contains, formatCondition, intersect, sameCondition, type Condition } from "../schema/condition.ts";
 
 export interface Validation {
   projection: Projection;
@@ -58,31 +58,53 @@ interface Rec {
   refs: readonly RefUse[];
   /** The ID's formula uses ROW() or COLUMN(). */
   positional: boolean;
+  /** An override row's condition as written (§15.3): `id` is its entity's. */
+  cond?: string;
+  /** The overrides it makes, where others' rows may clash with them: field and condition. */
+  layers?: readonly Layer[];
 }
+type Layer = readonly [field: string, cond: string];
 
 /** An entity's record, its values checked. */
 function recOf(project: Project, e: Entity): Rec {
   const issues: Issue[] = [];
   const refs: RefUse[] = [];
+  let layers: Layer[] | null = null;
+  const b = colB(project, e.at);
   if (e.active) {
     const t = project.schema.types.get(e.type)!;
     for (const f of t.fields) {
       const entry = e.fields.get(f.def.name);
+      if (e.cond !== undefined && entry?.value === undefined) {
+        // An override row fills in only what changes (§15.3); =BLANK() takes a value away.
+        if (entry?.formula && !entry.invalid && f.def.required) issues.push({ level: "error", code: "field.required", message: `${f.def.name} is required, but this row takes it away where ${e.cond} holds`, at: entry.cells[0] ?? e.at });
+        continue;
+      }
       const at = entry?.cells[0] ?? e.at;
       checkField(project, f.def, entry, at, e.pack, e.type, issues, refs);
     }
     checkTranslations(project, e, issues, refs);
-    checkOverrides(project, e, issues, refs);
+    const cols = checkOverrides(project, e, issues, refs);
+    if (e.cond !== undefined) {
+      const c = rowCondition(project.schema, e.cond);
+      if ("error" in c) issues.push({ level: "error", code: "id.condition", message: `${e.id}@${e.cond}: ${c.error}`, at: b ? { ...e.at, ...b } : e.at });
+      else layers = overrideRowLayers(project, e).map((o) => [o.field.name, o.text]);
+    } else if (cols.length) layers = cols.map((o) => [o.field.name, o.text]);
   }
   // Rendering a formula's text costs; most IDs aren't formulas, which the stored cell says.
-  const b = colB(project, e.at);
   const stored = b === null ? undefined : project.doc.sheets.get(e.at.sheet)?.cells.get(`${e.at.row}|${b.col}`);
   const f = stored && "f" in stored ? formulaText(project, { ...e.at, ...b }) : null;
-  return {
+  const rec: Rec = {
     at: e.at, type: e.type, id: e.id, active: e.active, pack: e.pack,
     own: issues.length ? issues : NONE, refs: refs.length ? refs : NONE, positional: f !== null && /\b(ROW|COLUMN)\s*\(/i.test(f),
   };
+  if (e.cond !== undefined) rec.cond = e.cond;
+  if (layers?.length) rec.layers = layers;
+  return rec;
 }
+
+const sameLayers = (a: readonly Layer[] | undefined, b: readonly Layer[] | undefined): boolean =>
+  a === b || (a !== undefined && b !== undefined && a.length === b.length && a.every((x, i) => x[0] === b[i]![0] && x[1] === b[i]![1]));
 
 /**
  * What validation keeps between runs, per project (DESIGN §12.4 step 4): every row that holds
@@ -537,7 +559,7 @@ function* updateSteps(project: Project, was: Held, changes: ReadChanges, progres
   // most of a large project may refer to it.
   const same = new Set<Rec>();
   const compare = (o: Rec | undefined, e: Rec): void => {
-    if (o && o.id === e.id && o.type === e.type && o.active === e.active && o.pack === e.pack) same.add(o).add(e);
+    if (o && o.id === e.id && o.cond === e.cond && o.type === e.type && o.active === e.active && o.pack === e.pack && sameLayers(o.layers, e.layers)) same.add(o).add(e);
   };
   const singletonSheets = new Set<SheetId>();
   for (const sheet of changes.sheets) {
@@ -746,20 +768,73 @@ function idIssues(project: Project, h: Held, e: Rec): Issue[] {
     out.push({ level: "error", code: "id.invalid", message: `"${e.id}" isn't a valid ID: use letters, digits and _, not starting with a digit${/^\d+$/.test(e.id) ? ` (a number alone can't be an ID: say ${e.type.toLowerCase()}_${e.id})` : ""}`, at: at() });
   const list = idList(h, e.id.toLowerCase());
   const same = list.length === 1 ? list : list.filter((x) => x.active);
-  if (same.length > 1) {
-    const others = same.filter((x) => x !== e).map((x) => `${x.type} on ${project.wb.sheet(x.at.sheet).name}`);
-    const exact = same.every((x) => x.id === e.id);
-    out.push({ level: "error", code: "id.duplicate", message: `ID "${e.id}" is also used by ${others.join(", ")}${exact ? "" : " (IDs are unique regardless of case)"}`, at: at() });
+  // An entity's rows (§15.3) are one each for where they hold, and of one type.
+  const clash = same.filter((x) => x !== e && (x.type !== e.type || x.id !== e.id || sameRowCondition(project.schema, x.cond, e.cond)));
+  if (clash.length) {
+    const others = clash.map((x) => `${x.type} on ${project.wb.sheet(x.at.sheet).name}`);
+    const exact = clash.every((x) => x.id === e.id);
+    const named = e.cond === undefined ? e.id : `${e.id}@${e.cond}`;
+    out.push({ level: "error", code: "id.duplicate", message: `ID "${named}" is also used by ${others.join(", ")}${exact ? "" : " (IDs are unique regardless of case)"}`, at: at() });
   }
+  if (e.active && e.layers && same.length > 1) out.push(...rowClashes(project, e, same, at));
   if (e.positional) out.push({ level: "warning", code: "id.positional", message: "This ID uses ROW() or COLUMN(): moving the row renames the entity", at: at() });
+  return out;
+}
+
+/**
+ * Where an entity's row makes an override another of its rows makes too (§15.3): the same
+ * field, for the same place, or for places that overlap with neither inside the other and no
+ * override for where both hold.
+ */
+function rowClashes(project: Project, e: Rec, rows: readonly Rec[], at: () => Location): Issue[] {
+  const schema = project.schema;
+  const parse = (t: string): Condition | null => {
+    const r = rowCondition(schema, t);
+    return "condition" in r ? r.condition : null;
+  };
+  const all: { r: Rec; field: string; text: string; c: Condition }[] = [];
+  for (const r of rows)
+    if (r.active && r.type === e.type && r.layers)
+      for (const [field, text] of r.layers) {
+        const c = parse(text);
+        if (c) all.push({ r, field, text, c });
+      }
+  const out: Issue[] = [];
+  const told = new Set<string>();
+  const where = (r: Rec) => `${project.wb.sheet(r.at.sheet).name} row ${project.wb.sheet(r.at.sheet).rows.posOf(r.at.row)}`;
+  for (const a of all) {
+    if (a.r !== e) continue;
+    for (const b of all) {
+      if (b.r === e || b.field !== a.field || sameRowCondition(schema, b.r.cond, e.cond)) continue; // a duplicate row is reported as one
+      if (sameCondition(a.c, b.c)) {
+        if (told.has(`=${a.field}|${a.text}`)) continue;
+        told.add(`=${a.field}|${a.text}`);
+        out.push({ level: "error", code: "override.twice", message: `${a.field}@${a.text} is also set on ${where(b.r)}: keep one`, at: at() });
+        continue;
+      }
+      if (contains(a.c, b.c) || contains(b.c, a.c)) continue;
+      const both = intersect(a.c, b.c);
+      if (!both || all.some((x) => x.field === a.field && sameCondition(x.c, both))) continue;
+      const k = `${a.field}|${formatCondition(schema, both)}`;
+      if (told.has(k)) continue;
+      told.add(k);
+      out.push({
+        level: "error",
+        code: "override.overlap",
+        message: `${a.field}@${a.text} here and ${a.field}@${b.text} on ${where(b.r)} both hold for ${formatCondition(schema, both)}: add ${a.field}@${formatCondition(schema, both)} to say which value it has there`,
+        at: at(),
+      });
+    }
+  }
   return out;
 }
 
 /** A reference's issue, if it has one: its entity missing, commented out, of another type, or out of reach. */
 function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, boolean>): Issue | null {
+  if (u.id.includes("@")) return { level: "error", code: "ref.condition", message: `${u.field}: refer to an entity by its plain ID, ${u.id.slice(0, u.id.indexOf("@"))}, not one of its override rows`, at: u.at };
   const list = idList(h, u.lower);
   const exact = list.length === 1 ? (list[0]!.id === u.id ? list : []) : list.filter((x) => x.id === u.id);
-  const target = exact.find((x) => x.active) ?? exact[0];
+  const target = exact.length > 1 ? mainRow(project.schema, exact) : exact[0];
   if (!target) {
     const near = list[0];
     return { level: "error", code: "ref.missing", message: `${u.field}: no entity "${u.id}"${near ? ` (IDs are case-sensitive: did you mean "${near.id}"?)` : ""}`, at: u.at };
@@ -797,14 +872,14 @@ function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, bo
  * issues `[warning?, code, message, row, column]`, on the same sheet.
  */
 export type SavedChecks = SavedCheckRow[];
-type SavedCheckRow = [row: RowId, type: string, id: string | null, flags: number, refs: SavedRef[] | 0, own: SavedIssue[] | 0, read: SavedIssue[] | 0];
+type SavedCheckRow = [row: RowId, type: string, id: string | null, flags: number, refs: SavedRef[] | 0, own: SavedIssue[] | 0, read: SavedIssue[] | 0, layers?: Layer[]];
 type SavedRef = [id: string, field: string, col: string | null, targets: string[] | "any", reach?: "descendants"];
 type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | null, col: string | null, also?: string[]];
 /**
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 5; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells
+export const CHECKS_VERSION = 6; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3)
 
 /**
  * Where the entities with an ID are, ignoring case, in document order, from what validation
@@ -841,6 +916,8 @@ export interface HeldRow {
   pos: number;
   id: string | null;
   active: boolean;
+  /** An override row's condition (§15.3). */
+  cond?: string;
 }
 
 /**
@@ -868,7 +945,7 @@ export function heldTypeRows(project: Project, sheet: SheetId, type: string): re
       if (pos === null) continue;
       let list = types.get(r.type);
       if (!list) types.set(r.type, (list = []));
-      list.push({ row: r.at.row, pos: pos - 1, id: r.id, active: r.active });
+      list.push(r.cond === undefined ? { row: r.at.row, pos: pos - 1, id: r.id, active: r.active } : { row: r.at.row, pos: pos - 1, id: r.id, active: r.active, cond: r.cond });
     }
     for (const list of types.values()) list.sort((a, b) => a.pos - b.pos);
     bySheet.set(sheet, (had = { epoch, order, types }));
@@ -932,12 +1009,12 @@ export function heldNames(project: Project): readonly HeldNames[] | null {
         const now: Rec[] = [];
         for (const row of had.changed) {
           const r = recs.get(row);
-          if (r) now.push(r);
+          if (r && r.cond === undefined) now.push(r);
         }
         had.extra = namesOf(now);
       }
     }
-    if (!had || had.log !== log) bySheet.set(sheet, (had = { log, len: log.changes.length, base: namesOf([...recs.values()]), changed: new Set(), extra: null }));
+    if (!had || had.log !== log) bySheet.set(sheet, (had = { log, len: log.changes.length, base: namesOf([...recs.values()].filter((r) => r.cond === undefined)), changed: new Set(), extra: null }));
     out.push(had.changed.size ? { ...had.base, skip: had.changed } : had.base);
     if (had.extra?.recs.length) out.push(had.extra);
   }
@@ -1000,13 +1077,13 @@ export function sheetEntityCounts(project: Project): ReadonlyMap<SheetId, Readon
       const t = had.types;
       for (let i = had.len; i < log.changes.length; i++) {
         const c = log.changes[i]!;
-        if (c.old && --t[c.old.type]! === 0) delete t[c.old.type];
-        if (c.rec) t[c.rec.type] = (t[c.rec.type] ?? 0) + 1;
+        if (c.old && c.old.cond === undefined && --t[c.old.type]! === 0) delete t[c.old.type];
+        if (c.rec && c.rec.cond === undefined) t[c.rec.type] = (t[c.rec.type] ?? 0) + 1;
       }
       had.len = log.changes.length;
     } else {
       const types: Record<string, number> = {};
-      for (const r of recs.values()) types[r.type] = (types[r.type] ?? 0) + 1;
+      for (const r of recs.values()) if (r.cond === undefined) types[r.type] = (types[r.type] ?? 0) + 1;
       bySheet.set(sheet, (had = { log, len: log.changes.length, types }));
     }
     out.set(sheet, had.types);
@@ -1038,12 +1115,14 @@ export function savedChecks(project: Project, sheet: SheetId): SavedChecks {
     const e = h.recs.get(sheet)?.get(row);
     const read = h.rowIssues.get(sheet)?.get(row) ?? NONE;
     const flags = (e ? 1 : 0) | (e?.active ? 2 : 0) | (e?.positional ? 4 : 0) | (h.singletonRows.get(sheet)?.has(row) ? 8 : 0);
-    out.push([
-      row, e?.type ?? "", e?.id ?? null, flags,
+    const line: SavedCheckRow = [
+      row, e?.type ?? "", e?.id == null ? null : e.cond === undefined ? e.id : `${e.id}@${e.cond}`, flags,
       e?.refs.length ? e.refs.map((u) => (u.reach ? [u.id, u.field, u.at.col ?? null, u.targets, u.reach] : [u.id, u.field, u.at.col ?? null, u.targets])) : 0,
       e?.own.length ? e.own.map(issue) : 0,
       read.length ? read.map(issue) : 0,
-    ]);
+    ];
+    if (e?.layers) line.push([...e.layers]);
+    out.push(line);
   }
   return out;
 }
@@ -1073,10 +1152,12 @@ export function restoreChecks(project: Project, saved: (sheet: SheetId) => Saved
       ...(row === null ? {} : { at: col === null ? { sheet, row } : { sheet, row, col } }),
       ...(also ? { also } : {}),
     });
-    for (const [row, type, id, flags, refs, own, read] of rows) {
+    for (const [row, type, written, flags, refs, own, read, layers] of rows) {
       let rec: Rec | null = null;
       if (flags & 1) {
         const at: Location = { sheet, row };
+        const cut = written === null ? -1 : written.indexOf("@");
+        const id = cut < 0 ? written : written!.slice(0, cut);
         rec = {
           at, type, id, active: (flags & 2) !== 0, pack: s.pack, positional: (flags & 4) !== 0,
           own: own ? own.map(issue) : NONE,
@@ -1089,6 +1170,8 @@ export function restoreChecks(project: Project, saved: (sheet: SheetId) => Saved
               })
             : NONE,
         };
+        if (cut >= 0) rec.cond = written!.slice(cut + 1);
+        if (layers) rec.layers = layers;
         added.push(rec);
       }
       hold(h, sheet, row, rec, read ? read.map(issue) : NONE, (flags & 8) !== 0);
@@ -1164,10 +1247,10 @@ function checkTranslations(project: Project, e: Entity, issues: Issue[], refs: R
  * required field's value is an error; and two that overlap, neither inside the other, with no
  * override for where both hold, are an error until one is added (Q17).
  */
-function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefUse[]): void {
-  if (!project.schema.dimensions.length) return;
+function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefUse[]): readonly Override[] {
+  if (!project.schema.dimensions.length) return NONE;
   const all = rowOverrides(project, e.at.sheet, e.at.row, e.type);
-  if (!all.length) return;
+  if (!all.length) return all;
   const byField = new Map<FieldDef, Override[]>();
   for (const o of all) {
     const at: Location = { sheet: e.at.sheet, row: e.at.row, col: o.col };
@@ -1187,6 +1270,7 @@ function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefU
         at: { sheet: e.at.sheet, row: e.at.row, col: b.col },
         also: [a.col],
       });
+  return all;
 }
 
 function checkField(
@@ -1349,14 +1433,14 @@ function heldActive(project: Project, h: Held): Rec[] {
     if (!recs?.size) continue;
     for (const row of s.rows.liveIds()) {
       const e = recs.get(row);
-      if (e?.active) out.push(e);
+      if (e?.active && e.cond === undefined) out.push(e);
     }
   }
   return out;
 }
 
 /** Whether an entity's ID is the only active one: a rule checks only those. */
-const uniqueIn = (h: Held) => (e: RuleTarget) => e.id !== null && idList(h, e.id.toLowerCase()).filter((x) => x.active).length === 1;
+const uniqueIn = (h: Held) => (e: RuleTarget) => e.id !== null && idList(h, e.id.toLowerCase()).filter((x) => x.active && x.cond === undefined).length === 1;
 
 function runRule(project: Project, r: RuleDef, active: readonly RuleTarget[], unique: (e: RuleTarget) => boolean): { issues: Issue[]; checked: number; entities: (RuleTarget | null)[] } {
   return drain(ruleSteps(project, r, active, unique));
@@ -1428,7 +1512,7 @@ export function* checkRuleSteps(project: Project, r: RuleDef): Generator<void, {
     active = heldActive(project, h);
     unique = uniqueIn(h);
   } else {
-    active = project.project().entities.filter((e) => e.active);
+    active = project.project().entities.filter((e) => e.active && e.cond === undefined);
     const count = new Map<string, number>();
     for (const e of active) if (e.id !== null) count.set(e.id.toLowerCase(), (count.get(e.id.toLowerCase()) ?? 0) + 1);
     unique = (e) => e.id !== null && count.get(e.id.toLowerCase()) === 1;

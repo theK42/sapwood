@@ -1200,7 +1200,8 @@ Declaring is mostly for locale. Ordered dimensions can't be declared: a version 
   - The Schema page's forms edit dimensions: values, ordered or not and the versions' order, and for locale the base and each locale's fallback. A field's Varies is under More.
   - Validation checks each override as its field, reports `=BLANK()` on a required field, and reports each place two overrides overlap unsettled (`override.overlap`) once, marking both cells.
   - The form lists a field's overrides under it, and adds one from the field's value.
-  - Not yet: override rows, existence and containment (§15.3), the stale note (§15.4), reading in a context (get and query), and export per variant (§15.7).
+  - Override rows are built too (§15.3, as built there).
+  - Not yet: existence and containment (§15.3), the stale note (§15.4), reading in a context (get and query), and export per variant (§15.7).
 - **Each override is validated as the field is.** A blank is no override, so an override that removes a value, such as the last step losing its `next` in 2.0, is written `=BLANK()`: visible and deliberate.
 - **Which override wins** when a player matches several (decided 2026-12-09, Q17): the most specific wins. `ios ≥1.4` beats `ios`, and on an ordered dimension `≥1.4` beats `≥1.0`. Two overrides that both match some context with neither more specific than the other, such as `ios` and `≥1.4` on the same field, are a validation error until an override for the overlap (`ios ≥1.4`) settles it. There are no priorities to remember: a conflict is made visible and resolved once.
 - **Formulas** compute in the base context. An override cell may hold a formula, which is also computed there, so `damage@switch` can be `=damage * 0.8`. Evaluating each formula in every context is out of scope.
@@ -1234,6 +1235,14 @@ The rules:
 - **The importer** folds rows that repeat an ID under different conditions into one entity's rows.
 - **Reference validation by containment.** A ref from A to B is valid if B exists everywhere A exists while the ref holds that value. For an overridden ref, "everywhere" is A's existence narrowed by the override's condition. Lists of values and version ranges make this a cheap containment check. Validation never needs to walk the product of every platform with every version.
 - **The rules of §7.2 still apply.** Packs and existence are independent: a ref must reach by pack and be contained by where things exist.
+- **Override rows, as built** (2026-12-10):
+  - Reading a row splits its ID at the first `@`: the part before is the entity's ID, the rest the row's condition. Every row of an ID, of one type, is that one entity.
+  - The main row is the plain one; with none, the row whose condition holds wherever the others' do, else the first active one. `get`, `query`, the form, export, search, counts and rules see the entity once, by its main row. A form opened on an override row is its entity's.
+  - Through the API, each field an override row fills in is `field@condition`, as an override column is; an override column on the row itself holds where both conditions do. Setting `field@condition` writes into the override row for that condition if the entity has one, else into an override column. An entity with no plain row has `$where`, its rows' conditions (read only for now).
+  - Validation checks an override row's filled cells as the field and skips presence (`=BLANK()` on a required field is an error); a wrong condition is `id.condition`; two rows of one ID for the same place, or of different types, are `id.duplicate`; one override set on two rows (or a row and a column) is `override.twice`; overrides on different rows that overlap unsettled are `override.overlap`, on each row. A ref written with `@` is `ref.condition`.
+  - Renaming, deleting or moving an entity to another pack takes its override rows with it.
+  - Export writes each entity once, from its main row, without overrides, until export per variant (§15.7). Translators' lists leave override rows out.
+  - Not yet: setting `$where`, existence and containment, the grid's "new in ≥1.4" mark, and commenting an entity out with its override rows.
 
 ### 15.4 Overrides that know what they override
 

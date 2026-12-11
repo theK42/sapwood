@@ -287,10 +287,11 @@ function Overrides(p: { schema: ResolvedSchema; def: FieldDef; base: unknown; li
     <details className="vf-translations vf-overrides small" open={p.list.some((o) => o.issues.length > 0)}>
       <summary className="muted">Overrides: {p.list.length}</summary>
       {p.list.map((o) => (
-        <div key={o.condition} className="vf-field">
+        <div key={`${o.condition}|${o.rowPos ?? ""}`} className="vf-field">
           <label className="vf-row">
-            <span className="vf-name" title={`${def.name} where ${o.condition} holds`}>
+            <span className="vf-name" title={`${def.name} where ${o.condition} holds${o.rowPos === undefined ? "" : `, set on its override row, row ${o.rowPos + 1}`}`}>
               {o.condition}
+              {o.rowPos !== undefined && <span className="muted"> · row {o.rowPos + 1}</span>}
             </span>
             {o.formula !== null ? (
               <code title={o.formula.replace(/\s/g, "").toUpperCase() === "=BLANK()" ? "Takes the value away here" : "Computed by this formula"}>{o.formula}</code>

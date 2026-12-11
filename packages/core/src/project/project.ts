@@ -61,8 +61,10 @@ export interface FieldEntry {
 
 export interface Entity {
   type: string;
-  /** null when column B is blank or isn't text. */
+  /** null when column B is blank or isn't text. On an override row (`s3@>=1.4`, §15.3), the part before the @. */
   id: string | null;
+  /** On an override row, its condition as written after the @ (`>=1.4`): the row is a layer of its entity, not one of its own. */
+  cond?: string;
   pack: PackId;
   at: Location;
   active: boolean;
@@ -1569,7 +1571,14 @@ export class Project {
       if (fl) (flags ??= new Array<number>(n).fill(0))[i] = fl;
     }
     const at: Location = { sheet, row };
-    return { type, id, pack, at, active, fields: new FieldList(shape, at, vals, flags) };
+    const e: Entity = { type, id, pack, at, active, fields: new FieldList(shape, at, vals, flags) };
+    // An override row (§15.3): its ID, @, and where it holds.
+    const cut = id === null ? -1 : id.indexOf("@");
+    if (cut >= 0) {
+      e.id = id!.slice(0, cut).trim();
+      e.cond = id!.slice(cut + 1).trim();
+    }
+    return e;
   }
 
   /** Read one field from its column(s): whole, split struct, or repeated list. */

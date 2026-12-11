@@ -16,6 +16,7 @@ import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
 import { localizedFields, resolveText, rowTranslations, sourceText } from "../project/translations.ts";
 import { Sha256 } from "./sha256.ts";
+import { layerRows } from "../project/overrides.ts";
 
 export interface ExportOptions {
   branch?: string;
@@ -178,8 +179,9 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
   const texts = new Map<string, Map<PackId, Map<string, Map<string, JsonOut>>>>();
   for (const p of project.wb.packs.keys()) packs.set(p, new Map());
   for (const l of locale?.values ?? []) texts.set(l, new Map([...project.wb.packs.keys()].map((p) => [p, new Map()])));
+  const layers = layerRows(schema, v.projection.entities); // override rows (§15.3): exported per variant, not yet
   for (const e of v.projection.entities) {
-    if (!e.active || e.id === null) continue;
+    if (!e.active || e.id === null || layers.has(e)) continue;
     const byType = packs.get(e.pack)!;
     if (!byType.has(e.type)) byType.set(e.type, new Map());
     byType.get(e.type)!.set(e.id, entityJson(e));

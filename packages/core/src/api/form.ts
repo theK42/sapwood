@@ -9,10 +9,11 @@ import { display } from "../formula/values.ts";
 import type { ColId, PackId, RowId, SheetId } from "../formula/model.ts";
 import { valueJson, type JsonOut } from "../export/json.ts";
 import type { Entity, Issue, Location, Project } from "../project/project.ts";
-import { heldAnyCase, heldDown, heldNames, idCandidates, sheetEntityCounts } from "../project/validate.ts";
+import { heldAnyCase, heldDown, heldNames, heldWithId, idCandidates, sheetEntityCounts } from "../project/validate.ts";
+import { entitiesWithId } from "./move.ts";
 import { refAccepts } from "../schema/resolve.ts";
 import { isStale, localizedFields, rowTranslations } from "../project/translations.ts";
-import { rowOverrides } from "../project/overrides.ts";
+import { mainRow, overrideRowLayers, rowOverrides, type Override } from "../project/overrides.ts";
 import { overrideColumns } from "../project/layout.ts";
 import { currentValidation, issuesByRow, sheetOrder } from "./view.ts";
 
@@ -52,6 +53,8 @@ export interface FormOverrideJson {
   formula: string | null;
   cell: FormCellJson | null;
   issues: Issue[];
+  /** Made by an override row (§15.3), not a column on the entity's row: that row's position, 0-based. */
+  rowPos?: number;
 }
 
 export interface FormTranslationJson {
@@ -88,7 +91,20 @@ export interface FormJson {
 /** The form of the entity whose row this is, active or commented out; null for any other row. */
 export function formAt(project: Project, sheet: SheetId, row: RowId): FormJson | null {
   const e = project.rowView(sheet, row)?.entity;
-  return e ? formJson(project, e) : null;
+  if (!e) return null;
+  // An override row's form is its entity's (§15.3).
+  const rows = entityRows(project, e);
+  const main = e.cond === undefined ? e : (mainRow(project.schema, rows) ?? e);
+  return formJson(project, main, rows.filter((r) => r !== main && r.cond !== undefined && r.active));
+}
+
+/** The rows of an entity with this one's ID and type, this one among them. */
+function entityRows(project: Project, e: Entity): Entity[] {
+  if (e.id === null || !project.schema.dimensions.length) return [e];
+  const at = heldWithId(project, e.id);
+  if (at && at.length < 2) return [e];
+  const out = entitiesWithId(project, e.id).filter((x) => x.type === e.type && !(x.at.sheet === e.at.sheet && x.at.row === e.at.row));
+  return [e, ...out];
 }
 
 /**
@@ -100,11 +116,11 @@ export function formById(project: Project, id: string): FormJson | null | undefi
   const c = idCandidates(project, id);
   if (!c) return undefined;
   const found = c.defining.map((at) => project.rowView(at.sheet, at.row)?.entity).filter((e): e is Entity => !!e);
-  const e = found.find((x) => x.active) ?? found[0];
-  return e ? formJson(project, e) : null;
+  const first = found.find((x) => x.active) ?? found[0];
+  return first ? formAt(project, first.at.sheet, first.at.row) : null;
 }
 
-function formJson(project: Project, e: Entity): FormJson {
+function formJson(project: Project, e: Entity, layers: readonly Entity[] = []): FormJson {
   const schema = project.schema;
   const wb = project.wb;
   const sheet = wb.sheet(e.at.sheet);
@@ -124,6 +140,21 @@ function formJson(project: Project, e: Entity): FormJson {
   const localized = schema.locale ? localizedFields(project, e.type) : new Set<string>();
   const doc = project.doc.sheets.get(e.at.sheet);
   const overridden = new Set(doc && schema.dimensions.length ? overrideColumns(schema, doc, e.type).map((c) => c.field) : []);
+  // Override rows' overrides (§15.3), with their cells' issues, and their rows' others.
+  const fromRows: { o: Override; rowPos: number; issues: Issue[] }[] = [];
+  const layerIssues: Issue[] = [];
+  for (const r of layers) {
+    const theirs = v ? (issuesByRow(v, r.at.sheet).get(r.at.row) ?? []) : [];
+    const pos = (wb.sheet(r.at.sheet).rows.posOf(r.at.row) ?? 1) - 1;
+    const told = new Set<Issue>();
+    for (const o of overrideRowLayers(project, r)) {
+      const mine = theirs.filter((i) => i.at?.col === o.col);
+      for (const i of mine) told.add(i);
+      fromRows.push({ o, rowPos: pos, issues: mine });
+      overridden.add(o.field.id);
+    }
+    for (const i of theirs) if (!told.has(i)) layerIssues.push(i);
+  }
   for (const f of schema.types.get(e.type)?.fields ?? []) {
     const name = f.def.name;
     const entry = e.fields.get(name);
@@ -169,13 +200,21 @@ function formJson(project: Project, e: Entity): FormJson {
         else if (o.error !== undefined) r.invalid = display(project.engine.cellById(at.sheet, at.row, o.col).value);
         return r;
       });
+      for (const { o, rowPos, issues: theirs } of fromRows) {
+        if (o.field.id !== f.def.id) continue;
+        const at = o.at!;
+        const r: FormOverrideJson = { condition: o.text, formula: o.formula ? project.engine.formulaById(at.sheet, at.row, o.col) : null, cell: cellOf(at), issues: theirs, rowPos };
+        if (o.value !== undefined) r.value = valueJson(schema, f.def.type, o.value, { ref: (id) => id, defaults: false });
+        else if (o.error !== undefined) r.invalid = display(project.engine.cellById(at.sheet, at.row, o.col).value);
+        out.overrides.push(r);
+      }
     }
     fields.push(out);
   }
   const out: FormJson = {
     type: e.type, id: e.id, active: e.active, pack: e.pack, sheet: e.at.sheet, row: e.at.row, rowPos: (sheet.rows.posOf(e.at.row) ?? 1) - 1,
     keepHere: project.doc.sheets.get(e.at.sheet)?.rowFlags.get(e.at.row)?.has("keepHere") ?? false,
-    fields, rowIssues: issues.filter((i) => !used.has(i)),
+    fields, rowIssues: [...issues.filter((i) => !used.has(i)), ...layerIssues],
   };
   if (!v) out.validating = { done: 0, total: 0 };
   return out;
