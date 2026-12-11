@@ -118,7 +118,16 @@ describe("override rows elsewhere", () => {
     const f = formAt(p, sheet.id, sheet.rows.idAt(4))!; // s3@>=1.4's row
     expect(f).toMatchObject({ id: "s3", rowPos: 2 });
     expect(f.fields.find((x) => x.name === "next")!.overrides).toMatchObject([{ condition: ">=1.4", value: "s4", rowPos: 3 }]);
-    expect(formAt(p, sheet.id, sheet.rows.idAt(5))).toMatchObject({ id: "s4", rowPos: 4 });
+    expect(f).not.toHaveProperty("where");
+    expect(formAt(p, sheet.id, sheet.rows.idAt(5))).toMatchObject({ id: "s4", rowPos: 4, where: [">=1.4"] });
+  });
+
+  it("are listed once on the entity page, with their rows' issues", () => {
+    const s = load([...base, ["Step", "s3@ios", "", "", 500]]);
+    s.validate();
+    const list = s.entityList("Step") as { total: number; items: { id: string | null; rowPos: number; errors: number }[] };
+    expect(list.total).toBe(4);
+    expect(list.items.map((x) => [x.id, x.rowPos, x.errors])).toEqual([["s1", 0, 0], ["s2", 1, 0], ["s3", 2, 1], ["s4", 4, 0]]);
   });
 
   it("are exported once, as their entity", () => {
@@ -148,5 +157,70 @@ describe("override rows elsewhere", () => {
     restoreChecks(back, (sheet) => savedChecks(s.project, sheet));
     expect(said(back)).toEqual(said(fresh(s.project)));
     expect(said(back)).toHaveLength(2);
+  });
+});
+
+describe("setting $where", () => {
+  const ids = (s: Sapwood) => [1, 2, 3, 4, 5, 6].map((n) => row(s, n)[1] ?? null).filter((x) => x !== null);
+
+  it("narrows an entity: its main row, and its other rows to fit", () => {
+    const s = load(base);
+    s.set("s3", { $where: "<2.0" });
+    expect(ids(s)).toEqual(["s1", "s2", "s3@<2.0", "s3@>=1.4 <2.0", "s4@>=1.4"]);
+    expect(s.get("s3")).toMatchObject({ $where: ["<2.0"], label: "Done", "next@>=1.4 <2.0": "s4" });
+    s.set("s3", { $where: "ios <2.0" });
+    expect(ids(s)).toEqual(["s1", "s2", "s3@ios <2.0", "s3@ios >=1.4 <2.0", "s4@>=1.4"]);
+    expect(issues(s)).toEqual([]);
+  });
+
+  it("widens one back to everywhere, and leaves its other rows", () => {
+    const s = load(base);
+    s.set("s4", { $where: null });
+    expect(ids(s)).toEqual(["s1", "s2", "s3", "s3@>=1.4", "s4"]);
+    expect(s.get("s4")).not.toHaveProperty("$where");
+    s.set("s4", { $where: ">=2.0" });
+    s.set("s4", { $where: "" });
+    expect(row(s, 5)[1]).toBe("s4");
+  });
+
+  it("is unchanged when what a get says is set back, whatever the rows say", () => {
+    const s = load([...base, ["Step", "s5@ios", "Five", "", 5], ["Step", "s5@>=1.4", "", "", 6], ["Step", "s5@ios >=1.4", "", "", 7]]);
+    const before = s.project.changes;
+    expect(s.get("s5")).toMatchObject({ $where: ["ios", ">=1.4"] });
+    s.set("s5", { $where: s.get("s5").$where! });
+    s.set("s4", { $where: s.get("s4").$where! });
+    s.set("s3", { $where: null });
+    expect(s.project.changes).toBe(before);
+  });
+
+  it("refuses what would lose or muddle a row, and what isn't one condition", () => {
+    const s = load([...base, ["Step", "s3@android", "", "", 8]]);
+    const bad = (id: string, v: unknown) => expect(() => s.set(id, { $where: v as never })).toThrow();
+    bad("s3", "ios"); // s3@android would never hold
+    bad("s3", ">=1.4"); // s3@>=1.4 would hold wherever s3 does
+    bad("s3", ["ios", ">=1.4"]);
+    bad("s3", "nowhere");
+    bad("s3", 4);
+    expect(() => s.set("s3", { $where: "ios" })).toThrow(/s3@android would never hold/);
+    expect(ids(s)).toEqual(["s1", "s2", "s3", "s3@>=1.4", "s4@>=1.4", "s3@android"]);
+  });
+
+  it("makes an entity that exists only somewhere, and IDs have no @", () => {
+    const s = load(base);
+    s.create("Step", { $id: "s9", $where: "switch >=1.4", label: "Nine" });
+    expect(row(s, 6)[1]).toBe("s9@switch >=1.4");
+    expect(s.get("s9")).toMatchObject({ label: "Nine", $where: ["switch >=1.4"] });
+    expect(() => s.create("Step", { $id: "s8@ios", label: "Eight" })).toThrow(/has no @/);
+    expect(() => s.set("s9", { $id: "s9@ios" })).toThrow(/has no @/);
+    s.set("s9", { $id: "nine", $where: "switch" });
+    expect(row(s, 6)[1]).toBe("nine@switch");
+    s.undo();
+    expect(row(s, 6)[1]).toBe("s9@switch >=1.4");
+  });
+
+  it("needs dimensions", () => {
+    const s = Sapwood.load("types:\n  T:\n    fields:\n      n: int\n", { sheets: [{ name: "T", rows: [["T", "a", 1]] as never }] });
+    expect(() => s.set("a", { $where: "ios" })).toThrow(/no dimensions/);
+    s.set("a", { $where: null });
   });
 });

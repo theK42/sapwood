@@ -188,3 +188,22 @@ export function layerRows(schema: ResolvedSchema, all: Iterable<Entity>): Set<En
   }
   return out;
 }
+
+/**
+ * Where an entity exists (§15.3), from its rows: null where one is plain (everywhere), else the
+ * conditions of the rows no other row's holds around, as written. A wrong condition counts as
+ * its own place.
+ */
+export function rowsWhere(schema: ResolvedSchema, rows: readonly { cond?: string }[]): string[] | null {
+  if (!rows.length || rows.some((r) => r.cond === undefined)) return null;
+  const read = rows.map((r) => ({ text: r.cond!, c: rowCondition(schema, r.cond!) }));
+  const out: string[] = [];
+  read.forEach((x, i) => {
+    if (!("condition" in x.c)) return void out.push(x.text);
+    const c = x.c.condition;
+    // Inside another (the same: only the first of them counts).
+    const inside = read.some((y, j) => j !== i && "condition" in y.c && contains(y.c.condition, c) && (!contains(c, y.c.condition) || j < i));
+    if (!inside) out.push(formatCondition(schema, c));
+  });
+  return out;
+}

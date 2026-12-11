@@ -362,5 +362,7 @@ types:
       "label@fr": "Épée",
       "damage@ios": null,
     });
+    expect(assignments(schema, "Weapon", ["$where=>=1.4"])).toEqual({ $where: ">=1.4" });
+    expect(assignments(schema, "Weapon", ["$where="])).toEqual({ $where: "" });
   });
 });

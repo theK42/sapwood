@@ -8,6 +8,7 @@
 
 import type { PackId, RowId, SheetId } from "../formula/model.ts";
 import { columnSpecs, defaultSpecs, fullLayout, sheetLayout } from "../project/layout.ts";
+import { mainRow } from "../project/overrides.ts";
 import type { Project } from "../project/project.ts";
 import { heldTypeRows, validationProgress, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { formAt, type FormJson } from "./form.ts";
@@ -72,18 +73,39 @@ export function entityList(project: Project, type: string, q: EntityListQuery = 
   const offset = Math.max(0, Math.floor(q.offset ?? 0) || 0);
   const limit = Math.max(0, Math.min(MAX_ENTITY_LIST_PAGE, Math.floor(q.limit ?? ENTITY_LIST_PAGE) || 0));
   const v = currentValidation(project);
+  // Override rows (§15.3): each entity once, by its main row, with its other rows' issues.
+  const key = (sheet: SheetId, row: RowId) => `${sheet}|${row}`;
+  const layers = new Map<string, string>(); // an override row's key → its main row's
+  if (project.schema.dimensions.length) {
+    const byId = new Map<string, (HeldRow & { sheet: SheetId })[]>();
+    for (const { rows } of sheets) for (const r of rows) if (r.cond !== undefined && r.id !== null) byId.set(r.id.toLowerCase(), []);
+    if (byId.size) {
+      for (const { sheet, rows } of sheets) for (const r of rows) if (r.id !== null) byId.get(r.id.toLowerCase())?.push({ ...r, sheet });
+      for (const all of byId.values()) {
+        const main = mainRow(project.schema, all)!;
+        for (const x of all) if (x !== main && x.cond !== undefined) layers.set(key(x.sheet, x.row), key(main.sheet, main.row));
+      }
+    }
+  }
+  // Issue counts, from the issues (few) rather than the rows (many).
+  const counts = new Map<string, { errors: number; warnings: number }>();
+  if (v)
+    for (const { sheet } of sheets)
+      for (const [row, list] of issuesByRow(v, sheet)) {
+        const k = layers.get(key(sheet, row)) ?? key(sheet, row);
+        const c = counts.get(k) ?? counts.set(k, { errors: 0, warnings: 0 }).get(k)!;
+        for (const i of list) i.level === "error" ? c.errors++ : c.warnings++;
+      }
   const items: ListedEntityJson[] = [];
   let total = 0;
   for (const { sheet, rows } of sheets) {
     const where = whereOf(project, sheet);
     const sheetMatches = search !== "" && where.toLowerCase().includes(search);
-    const issues = v ? issuesByRow(v, sheet) : null;
     for (const r of rows) {
+      if (layers.size && layers.has(key(sheet, r.row))) continue;
       if (search && !sheetMatches && !(r.id ?? "").toLowerCase().includes(search)) continue;
       if (total++ < offset || items.length >= limit) continue;
-      let errors = 0;
-      let warnings = 0;
-      for (const i of issues?.get(r.row) ?? []) i.level === "error" ? errors++ : warnings++;
+      const { errors, warnings } = counts.get(key(sheet, r.row)) ?? { errors: 0, warnings: 0 };
       items.push({ id: r.id, at: { sheet, row: r.row }, rowPos: r.pos, where, active: r.active, errors, warnings });
     }
   }

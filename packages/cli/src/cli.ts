@@ -70,7 +70,8 @@ Data (on a server: reads show your current task, writes go into it)
                                   name@fr=… is a translation, and
                                   $confirmed=name@fr,… says ones still stand;
                                   damage@ios=…, "damage@ios >=1.4=…" an override,
-                                  =BLANK() one taking the value away
+                                  =BLANK() one taking the value away;
+                                  "$where=>=1.4" where it exists ($where= everywhere)
   create <type> <id> [<field>=<value>…] [--sheet <s>] [--pack <p>] [--after <id>]
                                   In root unless --pack; on the only sheet there with
                                   the type, else on the sheet named after the type

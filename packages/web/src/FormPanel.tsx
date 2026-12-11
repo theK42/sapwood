@@ -151,7 +151,7 @@ export function FormPanel(p: Props) {
           {error && <p className="vf-bad small" role="alert">{error}</p>}
           {e.validating && <p className="muted small">Validating: issues show once it's done.</p>}
           <Issues list={e.rowIssues} />
-          <div className="vf-fields" style={nameColumn(["ID", ...e.fields.map((f) => f.name)])}>
+          <div className="vf-fields" style={nameColumn(["ID", "Where", ...e.fields.map((f) => f.name)])}>
             <div className="vf-field">
               <label className="vf-row">
                 <span className="vf-name">ID</span>
@@ -159,6 +159,25 @@ export function FormPanel(p: Props) {
               </label>
               {e.id !== null && !readOnly && <p className="muted small vf-hint">A new ID renames it, and the refs to it.</p>}
             </div>
+            {e.id !== null && schema.dimensions.length > 0 && (
+              <div className="vf-field">
+                <label className="vf-row">
+                  <span className="vf-name">Where</span>
+                  <IdBox
+                    value={e.where?.join(", ") ?? ""}
+                    readOnly={readOnly || (e.where?.length ?? 0) > 1}
+                    set={(v) => write({ $where: v.trim() })}
+                    placeholder="everywhere"
+                    label="Where it exists"
+                  />
+                </label>
+                {!readOnly && (
+                  <p className="muted small vf-hint">
+                    {(e.where?.length ?? 0) > 1 ? "It exists in several places, a row for each: change them in the sheet." : "Where it exists, such as >=1.4 or ios; blank for everywhere."}
+                  </p>
+                )}
+              </div>
+            )}
             {e.id !== null && (
               <label className="vf-row vf-keep small">
                 <input type="checkbox" checked={e.keepHere} disabled={readOnly} onChange={(x) => write({ $keepHere: x.target.checked })} />

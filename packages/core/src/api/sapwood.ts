@@ -34,8 +34,8 @@ import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
 import { basisOf, isStale, localizedFields, resolveText, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
-import { mainRow, overrideRowLayers, rowCondition, rowOverrides } from "../project/overrides.ts";
-import { formatCondition, sameCondition } from "../schema/condition.ts";
+import { mainRow, overrideRowLayers, rowCondition, rowOverrides, rowsWhere } from "../project/overrides.ts";
+import { contains, formatCondition, intersect, isEverywhere, parseCondition, sameCondition, type Condition } from "../schema/condition.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
 import { entityList, formsAt, placing, typeRows, typeView, type EntityListJson, type EntityListQuery, type PlacingJson, type TypeRowsJson, type TypeViewJson } from "./entities.ts";
@@ -323,7 +323,7 @@ export interface QueryOptions {
   locale?: string;
 }
 
-const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere", "$stale", "$confirmed"]);
+const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere", "$stale", "$confirmed", "$where"]);
 /** How long each step of a long validation runs in previewSchemaSteps and checkRuleSteps. */
 const VALIDATION_STEP_MS = 20;
 
@@ -1934,6 +1934,7 @@ export class Sapwood {
       if (keep !== now) ops.push({ kind: "setRowFlag", sheet: e.at.sheet, row: e.at.row, flag: "keepHere", on: keep });
     }
     for (const k of ["$type", "$pack", "$sheet"]) if (k in fields) throw new ApiError("bad-value", `${k} can't be set: create the entity anew where it should be, and delete this one`);
+    if ("$where" in fields) ops.push(...this.whereOps(e, fields.$where!));
     if ("$id" in fields && fields.$id !== e.id) {
       const to = this.newId(fields.$id);
       ops.push({ kind: "renameId", from: e.id!, to });
@@ -1959,7 +1960,7 @@ export class Sapwood {
     const ops: Op[] = [
       { kind: "insert", sheet, axis: "row", after, ids: [row] },
       this.cellOp(sheet, row, this.colAt(sheet, 1), { v: active ? type : `#${type}` }),
-      this.cellOp(sheet, row, this.colAt(sheet, 2), { v: id }),
+      this.cellOp(sheet, row, this.colAt(sheet, 2), { v: this.idText(id, "$where" in fields ? this.whereOf(fields.$where!) : null) }),
     ];
     const e: Entity = { type, id, pack: this.project.wb.sheet(sheet).pack, at: { sheet, row }, active, fields: new Map() };
     for (const [name, value] of Object.entries(fields))
@@ -2466,8 +2467,81 @@ export class Sapwood {
     return op.sheet;
   }
 
+  /**
+   * `$where` (§15.3) read: one condition, or null for everywhere (null, "", or none in a list).
+   * Several places are several rows; this sets one.
+   */
+  private whereOf(v: JsonValue): Condition | null {
+    const list = v === null ? [] : typeof v === "string" ? [v] : Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null;
+    if (list === null) throw new ApiError("bad-value", '$where is where the entity exists: a condition, such as ">=1.4" or "ios", or null for everywhere');
+    const texts = list.map((x) => x.trim()).filter((x) => x !== "");
+    if (texts.length > 1) throw new ApiError("bad-value", `$where is one condition: an entity in several places (${texts.join(", ")}) is a row for each, written in the sheet`);
+    if (!texts.length) return null;
+    if (!this.schema.dimensions.length) throw new ApiError("bad-value", "$where: the schema has no dimensions (platform, clientVersion, …) for an entity to exist in some of");
+    const r = parseCondition(this.schema, texts[0]!);
+    if ("error" in r) throw new ApiError("bad-value", `$where: ${r.error}`);
+    return isEverywhere(r.condition) ? null : r.condition;
+  }
+
+  /** An entity row's ID cell: its ID, and `@` its condition if it has one. */
+  private idText(id: string, c: Condition | null): string {
+    return c === null ? id : `${id}@${formatCondition(this.schema, c)}`;
+  }
+
+  /**
+   * Setting `$where` (§15.3): the main row holds there, and each other row where it held and
+   * there. Unchanged where the rows already say so (a get's JSON set back as it is).
+   */
+  private whereOps(e: Entity, v: JsonValue): Op[] {
+    const others = this.overrideRows(e);
+    const rows = [e, ...others];
+    const now = rowsWhere(this.schema, rows);
+    // As read: several places, given back unchanged.
+    if (Array.isArray(v) && v.length > 1 && now && v.length === now.length) {
+      const read = (t: string) => rowCondition(this.schema, t);
+      const same = (a: string, b: string) => {
+        const x = read(a), y = read(b);
+        return "condition" in x && "condition" in y ? sameCondition(x.condition, y.condition) : a.trim() === b.trim();
+      };
+      if (v.every((x) => typeof x === "string" && now.some((n) => same(x, n)))) return [];
+    }
+    const to = this.whereOf(v);
+    const label = to === null ? "everywhere" : formatCondition(this.schema, to);
+    const plans: { r: Entity; c: Condition | null }[] = [{ r: e, c: to }];
+    for (const r of others) {
+      const c = rowCondition(this.schema, r.cond!);
+      const name = `${r.id}@${r.cond}`;
+      if (!("condition" in c)) throw new ApiError("bad-value", `$where: the row ${name}'s condition is wrong (${c.error}): fix it first`);
+      if (to === null || contains(to, c.condition)) {
+        plans.push({ r, c: c.condition });
+        continue;
+      }
+      const both = intersect(c.condition, to);
+      if (both === null) throw new ApiError("bad-value", `$where: the row ${name} would never hold, as ${e.id} would exist only ${label}: delete the row first`);
+      if (contains(both, to)) throw new ApiError("bad-value", `$where: the row ${name} would hold wherever ${e.id} exists (${label}): move its values to ${e.id}'s main row first`);
+      plans.push({ r, c: both });
+    }
+    // Two rows for one place: a duplicate.
+    for (let i = 0; i < plans.length; i++)
+      for (let j = i + 1; j < plans.length; j++) {
+        const a = plans[i]!.c, b = plans[j]!.c;
+        if (a === null ? b === null : b !== null && sameCondition(a, b))
+          throw new ApiError("bad-value", `$where: two of ${e.id}'s rows would both hold ${a === null ? "everywhere" : formatCondition(this.schema, a)}: delete or change one first`);
+      }
+    const ops: Op[] = [];
+    for (const { r, c } of plans) {
+      const text = this.idText(r.id!, c);
+      const col = this.colAt(r.at.sheet, 2);
+      const cell = this.project.engine.cellById(r.at.sheet, r.at.row, col);
+      if (cell.formula) throw new ApiError("formula", `$where: ${e.id}'s ID on ${this.project.wb.sheet(r.at.sheet).name} is computed by a formula (${this.formulaAt(r.at.sheet, r.at.row, col)})`);
+      if (cell.value !== text) ops.push(this.cellOp(r.at.sheet, r.at.row, col, { v: text }));
+    }
+    return ops;
+  }
+
   private newId(v: JsonValue | undefined): string {
     if (typeof v !== "string" || v.trim() === "") throw new ApiError("bad-value", "$id is non-empty text");
+    if (v.includes("@")) throw new ApiError("bad-value", `$id "${v}": an ID has no @; say where the entity exists with $where`);
     const lower = v.toLowerCase();
     // From what validation holds, so a large project's rows aren't all read for each new entity.
     const held = heldWithId(this.project, v);
@@ -2618,10 +2692,8 @@ export class Sapwood {
         } else if (o.formula) out[key] = { $value: v, $formula: this.formulaAt(at.sheet, at.row, o.col) };
         else out[key] = v;
       }
-    if (e.cond !== undefined) out.$where = [e.cond, ...others.map((r) => r.cond!)].map((c) => {
-      const r = rowCondition(schema, c);
-      return "condition" in r ? formatCondition(schema, r.condition) : c;
-    });
+    const where = rowsWhere(schema, [e, ...others]);
+    if (where) out.$where = where;
     return out;
   }
 

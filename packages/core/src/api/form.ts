@@ -13,7 +13,7 @@ import { heldAnyCase, heldDown, heldNames, heldWithId, idCandidates, sheetEntity
 import { entitiesWithId } from "./move.ts";
 import { refAccepts } from "../schema/resolve.ts";
 import { isStale, localizedFields, rowTranslations } from "../project/translations.ts";
-import { mainRow, overrideRowLayers, rowOverrides, type Override } from "../project/overrides.ts";
+import { mainRow, overrideRowLayers, rowOverrides, rowsWhere, type Override } from "../project/overrides.ts";
 import { overrideColumns } from "../project/layout.ts";
 import { currentValidation, issuesByRow, sheetOrder } from "./view.ts";
 
@@ -80,6 +80,8 @@ export interface FormJson {
   rowPos: number;
   /** Marked not to be suggested moving to another pack. */
   keepHere: boolean;
+  /** Where it exists (§15.3), from its rows' conditions: none, everywhere. */
+  where?: string[];
   /** In the schema's order. */
   fields: FormFieldJson[];
   /** Issues on the row that no field's cell has: the ID, a missing required field. */
@@ -216,6 +218,8 @@ function formJson(project: Project, e: Entity, layers: readonly Entity[] = []): 
     keepHere: project.doc.sheets.get(e.at.sheet)?.rowFlags.get(e.at.row)?.has("keepHere") ?? false,
     fields, rowIssues: [...issues.filter((i) => !used.has(i)), ...layerIssues],
   };
+  const where = rowsWhere(schema, [e, ...layers]);
+  if (where) out.where = where;
   if (!v) out.validating = { done: 0, total: 0 };
   return out;
 }
