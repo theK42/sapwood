@@ -15,7 +15,7 @@ import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChan
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations } from "./translations.ts";
-import { mainRow, overrideRowLayers, rowCondition, rowOverrides, sameRowCondition, unsettled, type Override } from "./overrides.ts";
+import { mainRow, overrideRowLayers, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
 import { contains, EVERYWHERE, formatCondition, intersect, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
 
 export interface Validation {
@@ -935,6 +935,23 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * checked, changes, and checks saved before are made again rather than trusted.
  */
 export const CHECKS_VERSION = 7; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold
+
+/**
+ * For the grid's "new in ≥1.4" mark (§15.3): a sheet's rows that are the main row of an entity
+ * with no plain row, to where it exists; null for the rest. From what validation holds; null
+ * with no dimensions, or while a long validation is due.
+ */
+export function heldNewIn(project: Project, sheet: SheetId): ((row: RowId) => string[] | null) | null {
+  if (!project.schema.dimensions.length || longValidationDue(project)) return null;
+  const h = current(project);
+  const recs = h.recs.get(sheet);
+  return (row) => {
+    const e = recs?.get(row);
+    if (e?.cond === undefined || !e.active || e.id === null) return null;
+    const rows = idList(h, e.id.toLowerCase()).filter((r) => r.active && r.type === e.type);
+    return mainRow(project.schema, rows) === e ? rowsWhere(project.schema, rows) : null;
+  };
+}
 
 /**
  * Where the entities with an ID are, ignoring case, in document order, from what validation

@@ -1244,7 +1244,8 @@ The rules:
   - Export writes each entity once, from its main row, without overrides, until export per variant (§15.7). Translators' lists leave override rows out.
   - Setting `$where` (2026-12-10) takes one condition, or null or "" for everywhere: the main row's ID gets it, and each other row's condition is narrowed to fit inside it (`s3@>=1.4` under `$where: "<2.0"` becomes `s3@>=1.4 <2.0`). It's refused where a row would then never hold, or hold wherever the entity does (its values belong on the main row), or two rows would hold in the same place. Several places are several rows, written in the sheet; setting back the list a get gave changes nothing. `create` takes `$where` too, and an `$id` has no `@`. The form has a Where box beside the ID, and the entity page lists each entity once, its override rows' issues with it.
   - Refs by where they hold (2026-12-11): each ref keeps where its value holds, its override row's condition or its override column's (on the row's), and its target must exist there, but for where the referrer's own more specific overrides of the field give it another value. Otherwise it's `ref.where`, naming a place where it's missing (`next: "s4" exists only for >=1.4, so it's missing for <1.4`). Rows that together cover the place count (`@ios`, `@android` and `@switch` are everywhere). A target with a plain row is everywhere, so most refs cost nothing more. Changing either side's rows checks the other again.
-  - Not yet: the grid's "new in ≥1.4" mark, and commenting an entity out with its override rows.
+  - The grid's mark (2026-12-11): the ID cell of an entity's main row, where it has no plain row, shows "new in ≥1.4" (where it exists) at its right, and hovering says it's an entity of its own, not an override. From what validation holds, so it shows once validation has run.
+  - Not yet: commenting an entity out with its override rows.
 
 ### 15.4 Overrides that know what they override
 

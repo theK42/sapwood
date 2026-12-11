@@ -92,7 +92,7 @@ export function SheetView(p: SheetProps) {
   const [pinned, setPinned] = useState("");
   const [topRow, setTopRow] = useState(0);
   const [draft, setDraft] = useState<string | null>(null);
-  const [tip, setTip] = useState<{ x: number; y: number; level: Issue["level"]; message: string } | null>(null);
+  const [tip, setTip] = useState<{ x: number; y: number; level: Issue["level"] | "note"; message: string } | null>(null);
   const [widths, setWidths] = useState<Record<number, number>>({});
   const [menu, setMenu] = useState<{ x: number; y: number; rect: Rect; cell: { row: number; col: number } | null; whole: Axis | null } | null>(null);
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -206,12 +206,34 @@ export function SheetView(p: SheetProps) {
           args.ctx.restore();
         }
       }
+      // An ID that's an entity of its own only somewhere, not an override (§15.3): "new in ≥1.4".
+      if (args.col === 1) {
+        const n = g!.newIn(args.row);
+        if (n) {
+          const { ctx, rect } = args;
+          ctx.save();
+          ctx.font = "10px system-ui, sans-serif";
+          const w = ctx.measureText(n.mark).width + 8;
+          const x = rect.x + rect.width - w - 3;
+          ctx.globalAlpha = 0.9;
+          ctx.fillStyle = theme.glide.bgCell!;
+          ctx.fillRect(x - 2, rect.y + 1, w + 4, rect.height - 2);
+          ctx.fillStyle = theme.glide.accentLight!;
+          ctx.beginPath();
+          ctx.roundRect(x, rect.y + 5, w, rect.height - 10, 4);
+          ctx.fill();
+          ctx.fillStyle = theme.glide.accentColor!;
+          ctx.textBaseline = "middle";
+          ctx.fillText(n.mark, x + 4, rect.y + rect.height / 2 + 0.5);
+          ctx.restore();
+        }
+      }
       const issue = g!.cell(args.row, args.col).issue;
       if (issue) drawIssue(args.ctx, args.rect, issue.level);
       const fl = pulse.current?.cells.get(`${args.row},${args.col}`);
       if (fl) drawPulse(args.ctx, args.rect, fl.color, (performance.now() - pulse.current!.start) / PULSE_MS);
     },
-    [g],
+    [g, theme],
   );
 
   const drawHeader = useCallback<DrawHeaderCallback>(
@@ -578,7 +600,8 @@ export function SheetView(p: SheetProps) {
             if (e.kind !== "cell") return setTip(null);
             const v = g.cell(e.location[1], e.location[0]);
             const at = { x: e.bounds.x + e.bounds.width, y: e.bounds.y };
-            setTip(v.issue ? { ...at, level: v.issue.level, message: v.issue.message } : v.why ? { ...at, level: "error", message: v.why } : null);
+            const n = e.location[0] === 1 ? g.newIn(e.location[1]) : null;
+            setTip(v.issue ? { ...at, level: v.issue.level, message: v.issue.message } : v.why ? { ...at, level: "error", message: v.why } : n ? { ...at, level: "note", message: n.tip } : null);
           }}
           getRowThemeOverride={(row) => {
             const l = g.rowLevel(row);

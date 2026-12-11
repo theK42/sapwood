@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { Sapwood } from "./sapwood.ts";
+import { sheetRows } from "./view.ts";
 import { formAt } from "./form.ts";
 import { exportJson } from "../export/json.ts";
 import { Project } from "../project/project.ts";
@@ -282,5 +283,16 @@ describe("a ref to an entity that exists only somewhere", () => {
     expect(same(s)).toEqual([expect.stringContaining('ref.where next: "s3" exists only for ios, so it\'s missing for android')]);
     s.set("s2", { "next@android": "s1", "next@switch": "s1" });
     expect(same(s)).toEqual([]);
+  });
+});
+
+describe("the grid's new-in mark", () => {
+  it("is on the main row of an entity with no plain row, with where it exists", () => {
+    const s = load([...base, ["Step", "s33@>=1.4", "", "s1", ""], ["Step", "s6@ios", "Six", "", ""], ["Step", "s6@android", "Six", "", ""], ["Step", "s6@ios >=1.4", "", "", 9]]);
+    const sheet = [...s.project.wb.sheets.values()].find((x) => x.name === "Steps")!;
+    const marks = () => (s.validate(), sheetRows(s.project, sheet.id, 0, 20)).rows.map((r) => r.newIn ?? null);
+    expect(marks()).toEqual([null, null, null, null, [">=1.4"], [">=1.4"], ["ios", "android"], null, null]);
+    s.set("s4", { $where: null });
+    expect(marks()[4]).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import { classify } from "../project/rows.ts";
 import type { Issue, Location, Project } from "../project/project.ts";
 import { findReferences, refsIn } from "../project/refs.ts";
 import { numberToCol } from "../formula/parse.ts";
-import { entityCounts, longValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
+import { entityCounts, heldNewIn, longValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
 import { display, isErr } from "../formula/values.ts";
 import { showDate, showDuration } from "../formula/time.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
@@ -48,6 +48,8 @@ export interface RowJson {
   issues?: RowIssue[];
   /** Marked "don't suggest moving" (DESIGN §7.4). */
   keepHere?: true;
+  /** The main row of an entity with no plain row: where it exists (§15.3), for the "new in ≥1.4" mark. */
+  newIn?: string[];
 }
 
 export interface RowsJson {
@@ -184,6 +186,7 @@ export function sheetRows(project: Project, sheet: SheetId, from: number, count:
   const start = Math.max(0, Math.min(from, total));
   const end = Math.max(start, Math.min(total, from + count));
   const byRow = v ? issuesByRow(v, sheet) : null;
+  const newIn = heldNewIn(project, sheet);
   const rows: RowJson[] = [];
   for (let i = start; i < end; i++) {
     const r = s.rows.idAt(i + 1);
@@ -200,6 +203,8 @@ export function sheetRows(project: Project, sheet: SheetId, from: number, count:
         return [one(col), ...(x.also ?? []).flatMap((c) => (colPos.has(c) ? [one(colPos.get(c)!)] : []))];
       });
     if (doc.rowFlags.get(r)?.has("keepHere")) row.keepHere = true;
+    const where = newIn?.(r);
+    if (where) row.newIn = where;
     rows.push(row);
   }
   const out: RowsJson = { sheet, from: start, total, rows };

@@ -509,3 +509,4 @@ button.link.muted:hover { text-decoration: underline; }
 .translations .tr-preview { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .translations .tr-preview p { margin: 4px 0; }
 .translations .tr-preview ul { margin: 2px 0 6px; padding-left: 1.2em; }
+.tip.note { color: var(--text); }

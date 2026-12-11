@@ -251,6 +251,19 @@ export class SheetGrid {
     return this.data.row(row)?.keepHere === true;
   }
 
+  /** The row is the main row of an entity with no plain row (§15.3): its mark, "new in ≥1.4", and what it means. */
+  newIn(row: number): { mark: string; tip: string } | null {
+    const r = this.data.row(row);
+    if (!r?.newIn) return null;
+    const where = r.newIn.map((c) => c.replace(/>=/g, "≥")).join(" or ");
+    const id = this.cell(row, 1).text;
+    const base = id.slice(0, id.indexOf("@"));
+    return {
+      mark: `new in ${where}`,
+      tip: `${base} is an entity of its own that exists only for ${where}. To override another entity there instead, use its ID before the @.`,
+    };
+  }
+
   /** Mark entities "don't suggest moving", or clear the mark. */
   keepHere(ids: readonly string[], on: boolean): { ops: Op[] } {
     this.editable();
