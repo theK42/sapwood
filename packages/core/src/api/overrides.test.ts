@@ -213,6 +213,38 @@ describe("override columns", () => {
     expect(s.get("s1")).toMatchObject({ label: "Open", next: "s2" });
   });
 
+  it("are made on a sheet a type's first rows come onto, however they come", () => {
+    const s = load();
+    s.applySchema(SCHEMA.replace("speed: { type: int, required: true }", "speed: { type: int, required: true, varies: [platform] }"));
+    const declared = ["displayName", "displayName@fr", "damage", "speed", "speed@ios", "speed@android", "speed@switch", "weight"];
+    // Created through the API onto a new sheet.
+    s.createSheet("More");
+    s.create("Weapon", { $id: "axe", displayName: "Axe", "displayName@fr": "Hache", damage: 7, speed: 2, "speed@ios": 3 }, { sheet: "More" });
+    expect(header(s, "More", "Weapon")).toEqual(declared);
+    expect(s.get("axe")).toMatchObject({ damage: 7, speed: 2, "speed@ios": 3 });
+    // Typed into an empty sheet's column A: one change, taken back by one undo.
+    s.createSheet("Typed");
+    s.editSheet("Typed", { kind: "cells", cells: [{ row: 0, col: 0, input: "Weapon" }, { row: 0, col: 1, input: "club" }, { row: 0, col: 2, input: "Club" }] });
+    expect(header(s, "Typed", "Weapon")).toEqual(declared);
+    // Its columns have moved over for displayName@fr: damage is E now.
+    s.editSheet("Typed", { kind: "cells", cells: [{ row: 0, col: 4, input: "9" }, { row: 0, col: 5, input: "1" }] });
+    expect(s.get("club")).toMatchObject({ displayName: "Club", damage: 9, speed: 1 });
+    s.undo();
+    s.undo();
+    expect(header(s, "Typed", "Weapon")).toEqual([]);
+    expect(s.project.doc.sheets.get([...s.project.wb.sheets.values()].find((x) => x.name === "Typed")!.id)!.layouts.size).toBe(0);
+    // Moved to another pack, onto a sheet of its own there, with its overrides.
+    s.createPack("dlc");
+    s.moveEntities(["axe"], "dlc");
+    const moved = s.get("axe") as { $sheet: string };
+    expect(moved).toMatchObject({ $pack: "dlc", speed: 2, "speed@ios": 3, "displayName@fr": "Hache" });
+    expect(moved).not.toHaveProperty("$stale");
+    expect(header(s, moved.$sheet, "Weapon")).toEqual(declared);
+    // A sheet the type has a layout on keeps it: what was taken out stays out.
+    s.create("Weapon", { $id: "mace", displayName: "Mace", damage: 6, speed: 2 }, { sheet: "Weapons" });
+    expect(header(s, "Weapons", "Weapon").filter((x) => x.startsWith("displayName"))).toEqual(["displayName"]);
+  });
+
   it("are made for a new field the sheet has no column for yet", () => {
     const s = load();
     s.applySchema(SCHEMA.replace('next: "ref<Step>"', 'next: "ref<Step>"\n      tier: { type: int, varies: [platform] }'));

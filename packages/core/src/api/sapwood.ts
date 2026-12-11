@@ -1572,6 +1572,19 @@ export class Sapwood {
         if (dest) moved.set(`${e.at.sheet}|${e.at.row}|${c.col}`, { sheet: to, row, col: dest.col });
         else whole.add(c.field);
       }
+      // Its translations and overrides (§15.2, §15.5): each to the same column there, made if need be.
+      const fromDoc = doc.sheets.get(e.at.sheet)!;
+      const overlays: { col: ColId; field: string; key: { locale: string } | { condition: string } }[] = [
+        ...translationColumns(this.schema, fromDoc, e.type).map((c) => ({ col: c.col, field: c.field, key: { locale: c.locale! } })),
+        ...overrideColumns(this.schema, fromDoc, e.type).map((c) => ({ col: c.col, field: c.field, key: { condition: c.text } })),
+      ];
+      for (const o of overlays) {
+        const content = fromDoc.cells.get(cellKey(e.at.row, o.col));
+        const def = t.fields.find((f) => f.def.id === o.field)?.def;
+        if (content === undefined || content === null || !def) continue;
+        const dest = this.overlayColumn(to, e.type, def, o.key, true);
+        if (dest !== null) moved.set(`${e.at.sheet}|${e.at.row}|${o.col}`, { sheet: to, row, col: dest });
+      }
       plans.push({ e, to, row, whole, layout: old });
       report.moved.push({ id: e.id!, sheet: wb.sheet(to).name, pack: packName });
     }
@@ -1664,7 +1677,7 @@ export class Sapwood {
 
   /** Apply ops directly (DESIGN §8.1), as one change. */
   applyOps(ops: readonly Op[]): Change {
-    return this.write(() => ({ ops: [...ops] }));
+    return this.write(() => ({ ops: [...ops] }), true);
   }
 
   /** Undo the last change. False when there is nothing to undo. */
@@ -1740,7 +1753,11 @@ export class Sapwood {
   }
 
   /** Build ops against the current state, apply them atomically, and record the change. */
-  private write(plan: () => Planned): Change {
+  /**
+   * Make a change: `plan` may stage ops as it goes (stage), and gives the rest. Unless `raw`,
+   * a type whose first rows it brings onto a sheet gets the columns its fields declare (§15.2).
+   */
+  private write(plan: () => Planned, raw = false): Change {
     const grown: { ops: Op[]; inverses: Op[][] } = { ops: [], inverses: [] };
     this.grown = grown;
     let planned: Planned;
@@ -1748,6 +1765,32 @@ export class Sapwood {
     try {
       planned = plan();
       inverse = this.project.apply(planned.ops);
+      if (!raw) {
+        // The rows whose column A it wrote: a cell written there, a sheet made, rows restored.
+        const wb = this.project.wb;
+        const written = new Map<SheetId, Set<RowId> | "all">();
+        const add = (sheet: SheetId, rows: readonly RowId[] | "all") => {
+          const had = written.get(sheet);
+          if (had === "all") return;
+          if (rows === "all") return void written.set(sheet, "all");
+          const set = had ?? written.set(sheet, new Set()).get(sheet)! as Set<RowId>;
+          for (const r of rows) set.add(r);
+        };
+        for (const op of [...grown.ops, ...planned.ops]) {
+          if (op.kind === "setCell" && wb.sheets.has(op.sheet) && op.col === wb.sheet(op.sheet).cols.idAt(1)) add(op.sheet, [op.row]);
+          else if (op.kind === "createSheet") add(op.sheet, "all");
+          else if (op.kind === "restore" && op.axis === "row") add(op.sheet, op.ids);
+        }
+        let more: Op[] = [];
+        try {
+          more = written.size ? this.project.arrivedColumnOps(written) : [];
+          if (more.length) inverse = [...this.project.apply(more), ...inverse];
+        } catch (e) {
+          this.project.apply(inverse);
+          throw e;
+        }
+        if (more.length) planned = { ...planned, ops: [...planned.ops, ...more] };
+      }
     } catch (e) {
       this.project.apply(undoAll(grown.inverses));
       throw e;
@@ -2199,6 +2242,10 @@ export class Sapwood {
       : overrideColumns(this.schema, doc(), type).find((c) => c.field === def.id && c.text === key.condition);
     if (have) return have.col;
     if (!add) return null;
+    // A default layout reaches as far as its type's fields: columns the sheet hasn't yet are made first, so pinning keeps them.
+    const unpinned = [...new Set([...this.project.entityTypesOn(sheet), type])].filter((name) => !doc().layouts.has(name) && this.schema.types.has(name));
+    const short = Math.max(0, ...unpinned.map((name) => this.schema.types.get(name)!.fields.length + 2)) - liveIds(doc().cols).length;
+    if (short > 0) this.stage({ kind: "insert", sheet, axis: "col", after: doc().cols.order.at(-1) ?? null, ids: this.project.wb.sheet(sheet).cols.freshIds(short) });
     for (const name of this.project.entityTypesOn(sheet))
       if (!doc().layouts.has(name)) this.stage({ kind: "setLayout", sheet, type: name, layout: this.project.layout(sheet, name) });
     if (!doc().layouts.has(type)) this.stage({ kind: "setLayout", sheet, type, layout: this.project.layout(sheet, type) });

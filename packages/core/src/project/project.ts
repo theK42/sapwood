@@ -32,6 +32,9 @@ export interface Location {
   col?: ColId;
 }
 
+/** Per schema: the entity types with a field that declares columns (§15.2). */
+const declaringTypes = new WeakMap<ResolvedSchema, ReadonlySet<string>>();
+
 export interface Issue {
   level: "error" | "warning";
   /** Stable kind, for tests and filtering: "row.unknown-type", "cell.parse", … */
@@ -867,7 +870,6 @@ export class Project {
     const run = (op: Op) => (out.push(op), applyOp(doc, op));
     for (const s of this.wb.sheets.values()) {
       if (s.kind !== "data" || s.cols.length < 1) continue;
-      const sd = () => doc.sheets.get(s.id)!;
       // The types of its rows once the edit is done: by ID, so a rename keeps them.
       const types = new Set<string>();
       for (const text of this.columnATexts(s.id)) {
@@ -879,39 +881,91 @@ export class Project {
           if (rn.kind === "entity") types.add(rn.type);
         }
       }
-      // Types with a declared column to add here: for a field with a column (a default layout has one for each).
-      const wanted = [...types].filter((t) => {
-        const custom = sd().layouts.get(t);
-        const kept = keptOverlays(sd(), t);
-        return fresh.get(t)?.some((d) => !kept.some((c) => isDeclared(c, d)) && (!custom || custom.some((c) => c.field === d.field && !isOverlay(c))));
-      });
-      if (!wanted.length) continue;
-      // Inserting columns shifts default layouts: every type on the sheet keeps its columns, those
-      // past the sheet's end (fields it has no column for yet) made first.
-      const reach = Math.max(0, ...[...types].filter((t) => !sd().layouts.has(t) && next.types.has(t)).map((t) => next.types.get(t)!.fields.length + 2));
-      const short = reach - liveIds(sd().cols).length;
-      if (short > 0) run({ kind: "insert", sheet: s.id, axis: "col", after: sd().cols.order.at(-1) ?? null, ids: s.cols.freshIds(short) });
-      for (const name of types) if (!sd().layouts.has(name) && next.types.has(name)) run({ kind: "setLayout", sheet: s.id, type: name, layout: sheetLayout(next, sd(), name) });
-      for (const name of wanted) {
-        const base = sheetLayout(next, sd(), name);
-        const kept = keptOverlays(sd(), name);
-        const added: LayoutColumn[] = [];
-        const byField = new Map<string, DeclaredColumn[]>();
-        for (const d of fresh.get(name)!) {
-          if (!base.some((c) => c.field === d.field)) continue; // the field has no column here
-          if (kept.some((c) => isDeclared(c, d))) continue;
-          (byField.get(d.field) ?? byField.set(d.field, []).get(d.field)!).push(d);
-        }
-        for (const [field, list] of byField) {
-          const live = liveIds(sd().cols);
-          const at = new Map(live.map((c, i) => [c, i]));
-          const anchor = [...base, ...kept].filter((c) => c.field === field).reduce((a, c) => ((at.get(c.col) ?? -1) > (at.get(a) ?? -1) ? c.col : a), live[1]!);
-          const ids = s.cols.freshIds(list.length);
-          run({ kind: "insert", sheet: s.id, axis: "col", after: anchor, ids });
-          list.forEach((d, i) => added.push(d.locale !== undefined ? { col: ids[i]!, field, path: [], locale: d.locale } : { col: ids[i]!, field, path: [], condition: d.condition! }));
-        }
-        if (added.length) run({ kind: "setLayout", sheet: s.id, type: name, layout: [...base, ...kept, ...added] });
+      this.declaredOnSheet(next, doc, run, s, types, fresh);
+    }
+    return out;
+  }
+
+  /**
+   * Add a sheet's declared columns that `fresh` lists for its types (§15.2), working on `doc`
+   * (a copy, brought up to date as each op is `run`): every type on the sheet is pinned to its
+   * columns first, since inserting shifts default layouts.
+   */
+  private declaredOnSheet(next: ResolvedSchema, doc: Doc, run: (op: Op) => void, s: { id: SheetId; cols: { freshIds(n: number): string[] } }, types: ReadonlySet<string>, fresh: ReadonlyMap<string, DeclaredColumn[]>): void {
+    const sd = () => doc.sheets.get(s.id)!;
+    // Types with a declared column to add here: for a field with a column (a default layout has one for each).
+    const wanted = [...types].filter((t) => {
+      const custom = sd().layouts.get(t);
+      const kept = keptOverlays(sd(), t);
+      return fresh.get(t)?.some((d) => !kept.some((c) => isDeclared(c, d)) && (!custom || custom.some((c) => c.field === d.field && !isOverlay(c))));
+    });
+    if (!wanted.length) return;
+    // Inserting columns shifts default layouts: every type on the sheet keeps its columns, those
+    // past the sheet's end (fields it has no column for yet) made first.
+    const reach = Math.max(0, ...[...types].filter((t) => !sd().layouts.has(t) && next.types.has(t)).map((t) => next.types.get(t)!.fields.length + 2));
+    const short = reach - liveIds(sd().cols).length;
+    if (short > 0) run({ kind: "insert", sheet: s.id, axis: "col", after: sd().cols.order.at(-1) ?? null, ids: s.cols.freshIds(short) });
+    for (const name of types) if (!sd().layouts.has(name) && next.types.has(name)) run({ kind: "setLayout", sheet: s.id, type: name, layout: sheetLayout(next, sd(), name) });
+    for (const name of wanted) {
+      const base = sheetLayout(next, sd(), name);
+      const kept = keptOverlays(sd(), name);
+      const added: LayoutColumn[] = [];
+      const byField = new Map<string, DeclaredColumn[]>();
+      for (const d of fresh.get(name)!) {
+        if (!base.some((c) => c.field === d.field)) continue; // the field has no column here
+        if (kept.some((c) => isDeclared(c, d))) continue;
+        (byField.get(d.field) ?? byField.set(d.field, []).get(d.field)!).push(d);
       }
+      for (const [field, list] of byField) {
+        const live = liveIds(sd().cols);
+        const at = new Map(live.map((c, i) => [c, i]));
+        const anchor = [...base, ...kept].filter((c) => c.field === field).reduce((a, c) => ((at.get(c.col) ?? -1) > (at.get(a) ?? -1) ? c.col : a), live[1]!);
+        const ids = s.cols.freshIds(list.length);
+        run({ kind: "insert", sheet: s.id, axis: "col", after: anchor, ids });
+        list.forEach((d, i) => added.push(d.locale !== undefined ? { col: ids[i]!, field, path: [], locale: d.locale } : { col: ids[i]!, field, path: [], condition: d.condition! }));
+      }
+      if (added.length) run({ kind: "setLayout", sheet: s.id, type: name, layout: [...base, ...kept, ...added] });
+    }
+  }
+
+  /**
+   * The declared columns (§15.2) for types whose first rows on a sheet a change just wrote:
+   * `written` holds, by sheet, the rows whose column A it wrote ("all" for a sheet it made). A
+   * type with other rows there was there before, and keeps its columns as they are, so one
+   * taken out by hand stays out.
+   */
+  arrivedColumnOps(written: ReadonlyMap<SheetId, ReadonlySet<RowId> | "all">): Op[] {
+    const schema = this.schema;
+    const out: Op[] = [];
+    let declaring = declaringTypes.get(schema);
+    if (!declaring) declaringTypes.set(schema, (declaring = new Set([...schema.types.values()].filter((t) => !t.def.singleton && declaredColumns(schema, t).length).map((t) => t.def.name))));
+    if (!declaring.size) return out;
+    let doc: Doc | null = null;
+    for (const [id, rows] of written) {
+      const s = this.wb.sheets.get(id);
+      if (!s || s.kind !== "data" || s.cols.length < 1) continue;
+      const colA = s.cols.idAt(1);
+      const typeAt = (row: RowId) => {
+        const rc = classify(schema, String(this.engine.cellById(id, row, colA).value ?? ""));
+        return rc.kind === "entity" ? rc.type : null;
+      };
+      const live = s.rows.liveIds();
+      const arrived = new Set<string>();
+      for (const row of rows === "all" ? live : rows) {
+        const t = s.rows.has(row) && !s.rows.isDead(row) ? typeAt(row) : null;
+        if (t !== null && declaring.has(t)) arrived.add(t);
+      }
+      if (rows !== "all" && arrived.size)
+        for (const row of live) {
+          if (rows.has(row)) continue;
+          const t = typeAt(row);
+          if (t !== null) arrived.delete(t);
+          if (!arrived.size) break;
+        }
+      if (!arrived.size) continue;
+      const fresh = new Map([...arrived].map((t) => [t, declaredColumns(schema, schema.types.get(t)!)]));
+      const d = (doc ??= cloneDoc(this.doc));
+      this.declaredOnSheet(schema, d, (op) => (out.push(op), applyOp(d, op)), s, this.entityTypesOn(id), fresh);
     }
     return out;
   }
