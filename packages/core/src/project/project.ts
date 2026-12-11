@@ -13,7 +13,7 @@ import { Engine, parseInput, type FieldsChanged, type SavedValue } from "../form
 import { Workbook, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import { colToNumber, FormulaSyntaxError, parseFormula } from "../formula/parse.ts";
 import { formatNumber, isErr, type Scalar } from "../formula/values.ts";
-import { cellKey, cloneDoc, emptyDoc, primeResolved, resolvedOf, resolvedSchema, rootPack, splitCellKey, type Axis, type Doc, type Format } from "../ops/doc.ts";
+import { cellKey, cloneDoc, emptyDoc, liveIds, primeResolved, resolvedOf, resolvedSchema, rootPack, splitCellKey, type Axis, type Doc, type Format } from "../ops/doc.ts";
 import { applyOp, applyPlain, expand, undoAll, type Op } from "../ops/ops.ts";
 import {
   renameFieldMentions, renameIdFormulas, renameMemberMentions, renameTypeMentions, type RenameReport,
@@ -21,7 +21,7 @@ import {
 import { defByName, schemaNodes, siblings, type SchemaDef, type Section } from "../ops/schema.ts";
 import { parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
 import type { ResolvedField, ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
-import { buildLayout, isOverlay, keptOverlays, sheetLayout, type Layout, type LayoutColumn } from "./layout.ts";
+import { buildLayout, declaredColumns, isDeclared, isOverlay, keptOverlays, sheetLayout, type DeclaredColumn, type Layout, type LayoutColumn } from "./layout.ts";
 import { classify, type RowClass } from "./rows.ts";
 import { parseCell, type FieldValue } from "./values.ts";
 
@@ -39,6 +39,8 @@ export interface Issue {
   message: string;
   /** Absent for issues that aren't about one place, such as a missing required singleton field. */
   at?: Location;
+  /** Other cells of the same row it's about, marked as `at` is (two overrides that clash). */
+  also?: ColId[];
 }
 
 /** One field of one entity or singleton, as read from its cells. */
@@ -278,7 +280,7 @@ function readView(schema: ResolvedSchema): Map<string, string> {
     };
     for (const f of t.fields) walk(f.def.type);
     // Its translation columns read by the locales (§15.5): which there are, and which is the base.
-    const locale = schema.locale && t.fields.some((f) => f.def.varies?.includes("locale")) ? [schema.locale.base, ...schema.locale.others] : null;
+    const locale = schema.locale && t.fields.some((f) => f.def.type.kind === "string") ? [schema.locale.base, ...schema.locale.others] : null;
     const view = { def: { ...t.def, fields: undefined }, fields: t.fields.map((f) => [f.from, f.def]), traits: [...t.traits].sort(), deps: [...deps].sort((a, b) => (a[0] < b[0] ? -1 : 1)), locale };
     v.set(name, JSON.stringify(view, (k, x) => (k === "description" ? undefined : x)));
   }
@@ -834,7 +836,84 @@ export class Project {
   withPinnedLayouts(ops: Op[]): Op[] {
     const after = cloneDoc(this.doc);
     for (const op of ops) applyOp(after, op);
-    return [...this.pinLayouts(resolvedSchema(after)), ...ops];
+    const next = resolvedSchema(after);
+    const pinned = [...this.pinLayouts(next), ...ops];
+    return [...pinned, ...this.declaredColumnOps(next, pinned)];
+  }
+
+  /**
+   * The columns a schema edit newly declares (§15.2): a field given `varies: [locale]` or
+   * `[platform]`, or a declared dimension given a value, gets a column for each new one on each
+   * sheet with rows of its type, just after the field's columns. Columns already there stay as
+   * they are; one taken out by hand comes back only when it's declared afresh.
+   */
+  private declaredColumnOps(next: ResolvedSchema, done: readonly Op[]): Op[] {
+    const now = this.schema;
+    const nowById = new Map([...now.types.values()].map((t) => [t.def.id, t]));
+    const nextById = new Map([...next.types.values()].map((t) => [t.def.id, t]));
+    const key = (d: DeclaredColumn) => `${d.field}\u0000${d.locale ?? ""}\u0000${d.condition ?? ""}`;
+    const fresh = new Map<string, DeclaredColumn[]>(); // by the type's name after the edit
+    for (const t of next.types.values()) {
+      if (t.def.singleton) continue;
+      const before = nowById.get(t.def.id);
+      const had = new Set(before && !before.def.singleton ? declaredColumns(now, before).map(key) : []);
+      const add = declaredColumns(next, t).filter((d) => !had.has(key(d)));
+      if (add.length) fresh.set(t.def.name, add);
+    }
+    if (!fresh.size) return [];
+    const doc = cloneDoc(this.doc);
+    for (const op of done) applyOp(doc, op);
+    const out: Op[] = [];
+    const run = (op: Op) => (out.push(op), applyOp(doc, op));
+    for (const s of this.wb.sheets.values()) {
+      if (s.kind !== "data" || s.cols.length < 1) continue;
+      const sd = () => doc.sheets.get(s.id)!;
+      // The types of its rows once the edit is done: by ID, so a rename keeps them.
+      const types = new Set<string>();
+      for (const text of this.columnATexts(s.id)) {
+        const rc = classify(now, text);
+        const same = rc.kind === "entity" ? nextById.get(now.types.get(rc.type)!.def.id) : undefined;
+        if (same) types.add(same.def.name);
+        else {
+          const rn = classify(next, text);
+          if (rn.kind === "entity") types.add(rn.type);
+        }
+      }
+      // Types with a declared column to add here: for a field with a column (a default layout has one for each).
+      const wanted = [...types].filter((t) => {
+        const custom = sd().layouts.get(t);
+        const kept = keptOverlays(sd(), t);
+        return fresh.get(t)?.some((d) => !kept.some((c) => isDeclared(c, d)) && (!custom || custom.some((c) => c.field === d.field && !isOverlay(c))));
+      });
+      if (!wanted.length) continue;
+      // Inserting columns shifts default layouts: every type on the sheet keeps its columns, those
+      // past the sheet's end (fields it has no column for yet) made first.
+      const reach = Math.max(0, ...[...types].filter((t) => !sd().layouts.has(t) && next.types.has(t)).map((t) => next.types.get(t)!.fields.length + 2));
+      const short = reach - liveIds(sd().cols).length;
+      if (short > 0) run({ kind: "insert", sheet: s.id, axis: "col", after: sd().cols.order.at(-1) ?? null, ids: s.cols.freshIds(short) });
+      for (const name of types) if (!sd().layouts.has(name) && next.types.has(name)) run({ kind: "setLayout", sheet: s.id, type: name, layout: sheetLayout(next, sd(), name) });
+      for (const name of wanted) {
+        const base = sheetLayout(next, sd(), name);
+        const kept = keptOverlays(sd(), name);
+        const added: LayoutColumn[] = [];
+        const byField = new Map<string, DeclaredColumn[]>();
+        for (const d of fresh.get(name)!) {
+          if (!base.some((c) => c.field === d.field)) continue; // the field has no column here
+          if (kept.some((c) => isDeclared(c, d))) continue;
+          (byField.get(d.field) ?? byField.set(d.field, []).get(d.field)!).push(d);
+        }
+        for (const [field, list] of byField) {
+          const live = liveIds(sd().cols);
+          const at = new Map(live.map((c, i) => [c, i]));
+          const anchor = [...base, ...kept].filter((c) => c.field === field).reduce((a, c) => ((at.get(c.col) ?? -1) > (at.get(a) ?? -1) ? c.col : a), live[1]!);
+          const ids = s.cols.freshIds(list.length);
+          run({ kind: "insert", sheet: s.id, axis: "col", after: anchor, ids });
+          list.forEach((d, i) => added.push(d.locale !== undefined ? { col: ids[i]!, field, path: [], locale: d.locale } : { col: ids[i]!, field, path: [], condition: d.condition! }));
+        }
+        if (added.length) run({ kind: "setLayout", sheet: s.id, type: name, layout: [...base, ...kept, ...added] });
+      }
+    }
+    return out;
   }
 
   private pinLayouts(next: ResolvedSchema): Op[] {

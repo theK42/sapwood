@@ -14,7 +14,7 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 import { parseCell, Json, Ref, type FieldValue } from "../project/values.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
-import { resolveText, rowTranslations, sourceText } from "../project/translations.ts";
+import { localizedFields, resolveText, rowTranslations, sourceText } from "../project/translations.ts";
 import { Sha256 } from "./sha256.ts";
 
 export interface ExportOptions {
@@ -171,7 +171,9 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
 
   // ---- entities by pack, then type, then ID; localized fields by locale, then pack, type and ID
   const locale = schema.locale;
-  const localized = (f: FieldDef): boolean => locale !== null && f.varies?.includes("locale") === true;
+  const localizedOf = new Map<string, ReadonlySet<string>>();
+  const localized = (type: string, f: FieldDef): boolean =>
+    locale !== null && (localizedOf.get(type) ?? localizedOf.set(type, localizedFields(project, type)).get(type)!).has(f.id);
   const packs = new Map<PackId, Map<string, Map<string, JsonOut>>>();
   const texts = new Map<string, Map<PackId, Map<string, Map<string, JsonOut>>>>();
   for (const p of project.wb.packs.keys()) packs.set(p, new Map());
@@ -181,13 +183,13 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
     const byType = packs.get(e.pack)!;
     if (!byType.has(e.type)) byType.set(e.type, new Map());
     byType.get(e.type)!.set(e.id, entityJson(e));
-    if (locale && schema.types.get(e.type)!.fields.some((f) => localized(f.def))) localize(e);
+    if (locale && schema.types.get(e.type)!.fields.some((f) => localized(e.type, f.def))) localize(e);
   }
   function entityJson(e: Entity): JsonOut {
     const t = schema.types.get(e.type)!;
     const res: { [k: string]: JsonOut } = {};
     for (const f of t.fields) {
-      if (localized(f.def)) continue;
+      if (localized(e.type, f.def)) continue;
       const val = e.fields.get(f.def.name)?.value ?? defaultOf(f.def);
       if (val !== undefined) res[f.def.name] = out(f.def.type, val);
     }
@@ -202,7 +204,7 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
     for (const l of locale!.values) {
       const res: { [k: string]: JsonOut } = {};
       for (const f of t.fields) {
-        if (!localized(f.def)) continue;
+        if (!localized(e.type, f.def)) continue;
         const val = e.fields.get(f.def.name)?.value ?? defaultOf(f.def);
         const text = resolveText(schema, l, val === undefined ? null : sourceText(val), byField.get(f.def.name) ?? new Map());
         if (text !== null) res[f.def.name] = text;

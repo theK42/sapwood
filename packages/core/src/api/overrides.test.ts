@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, Sapwood, type ApiErrorCode } from "./sapwood.ts";
 import { holds, overrideIn, rowOverrides, type Context } from "../project/overrides.ts";
+import { columnSpecs, fullLayout } from "../project/layout.ts";
 
 const SCHEMA = `
 dimensions:
@@ -14,13 +15,13 @@ types:
   Weapon:
     fields:
       displayName: { type: string, varies: [locale] }
-      damage: { type: int, varies: [platform, clientVersion], max: 100 }
-      speed: { type: int, varies: [platform], required: true }
+      damage: { type: int, max: 100 }
+      speed: { type: int, required: true }
       weight: int
   Step:
     fields:
       label: string
-      next: { type: "ref<Step>", varies: [clientVersion] }
+      next: "ref<Step>"
 `;
 
 const load = () =>
@@ -67,7 +68,7 @@ describe("override columns", () => {
     expect(issues(s)).toEqual([]);
   });
 
-  it("are written in one order however they're typed, and refused where the field doesn't vary so", () => {
+  it("are written in one order however they're typed, for any field, with no declaration", () => {
     const err = (layout: string[]) => {
       try {
         Sapwood.load(SCHEMA, { sheets: [{ name: "W", layouts: { Weapon: layout }, rows: [] }] });
@@ -77,12 +78,10 @@ describe("override columns", () => {
       return "";
     };
     expect(err(["damage", "damage@>=1.4 ios", "damage@ios ≥1.4"])).toMatch(/"damage@ios ≥1.4" appears twice/);
-    expect(err(["damage", "weight@ios"])).toMatch(/weight@ios: "weight" doesn't vary: add varies/);
-    expect(err(["damage", "speed@>=1.4"])).toMatch(/speed@>=1.4: speed doesn't vary by clientVersion: it varies by platform/);
+    expect(err(["damage", "weight@ios", "speed@>=1.4", "displayName@ios"])).toBe("");
     expect(err(["damage", "damage@xbox"])).toMatch(/"xbox" isn't a value of any dimension/);
     expect(err(["damage", "damage@"])).toMatch(/name where it holds, as in damage@ios/);
-    expect(err(["damage", "displayName@ios"])).toMatch(/"displayName" doesn't vary/);
-    expect(err(["damage", "damage@fr"])).toMatch(/"damage" isn't localized/);
+    expect(err(["damage", "damage@fr"])).toMatch(/Only text is translated: damage is an int/);
   });
 
   it("are added by a set, as the field's values are, and taken out with null", () => {
@@ -92,7 +91,8 @@ describe("override columns", () => {
     expect(s.get("bow")).not.toHaveProperty("damage@switch");
     s.set("sword", { "damage@switch": null });
     expect(s.get("sword")).not.toHaveProperty("damage@switch");
-    expect(fails("bad-value", () => s.set("sword", { "weight@ios": 3 }))).toMatch(/weight@ios: "weight" doesn't vary/);
+    s.set("sword", { "weight@ios": 3 });
+    expect(s.get("sword")).toMatchObject({ weight: 5, "weight@ios": 3 });
     expect(fails("bad-value", () => s.set("sword", { "damage@ios": "lots" }))).toMatch(/damage@ios/);
     expect(fails("unknown-field", () => s.set("sword", { "nope@ios": 1 }))).toMatch(/no field nope/);
   });
@@ -127,6 +127,9 @@ describe("override columns", () => {
     // damage@ios and damage@>=1.4 overlap for iOS from 1.4 on.
     s.set("sword", { "damage@>=1.4": 15 });
     expect(issues(s)).toEqual(["override.overlap: damage@ios and damage@>=1.4 both hold for ios >=1.4: add damage@ios >=1.4 to say which value it has there"]);
+    // The grid marks both cells, columns G and H (0-based 6 and 7).
+    const sheet = [...s.project.wb.sheets.values()].find((x) => x.name === "Weapons")!.id;
+    expect(s.rows(sheet, 0, 1).rows[0]!.issues!.map((i) => [i.col, i.code])).toEqual([[7, "override.overlap"], [6, "override.overlap"]]);
     s.set("sword", { "damage@ios >=1.4": 18 });
     expect(issues(s)).toEqual([]);
     // Inside one another is no overlap: the more specific wins.
@@ -178,4 +181,51 @@ describe("override columns", () => {
     expect(of("weight")).toBeUndefined();
     expect(of("displayName")).toBeUndefined();
   });
+
+  it("are added from the sheet, beside their field, blank, and refused twice", () => {
+    const s = load();
+    s.editSheet("Weapons", { kind: "addColumn", type: "Weapon", spec: "weight@<2.0" });
+    expect(header(s, "Weapons", "Weapon")).toEqual(["displayName", "damage", "speed", "weight", "weight@<2.0", "damage@ios", "damage@>=1.4"]);
+    expect(s.get("sword")).not.toHaveProperty("weight@<2.0");
+    expect(fails("bad-value", () => s.editSheet("Weapons", { kind: "addColumn", type: "Weapon", spec: "weight@<2.0" }))).toMatch(/has that column already/);
+    expect(fails("bad-value", () => s.editSheet("Weapons", { kind: "addColumn", type: "Weapon", spec: "weight@xbox" }))).toMatch(/"xbox" isn't a value/);
+    s.editSheet("Weapons", { kind: "addColumn", type: "Weapon", spec: "displayName@fr" });
+    expect(header(s, "Weapons", "Weapon").slice(0, 2)).toEqual(["displayName", "displayName@fr"]);
+    s.undo();
+    expect(header(s, "Weapons", "Weapon")).not.toContain("displayName@fr");
+  });
+
+  it("are made on each sheet of the type when the schema declares a dimension, and once only", () => {
+    const s = load();
+    const declared = SCHEMA.replace("speed: { type: int, required: true }", "speed: { type: int, required: true, varies: [platform] }");
+    expect(s.previewSchema(declared).changes).toContain("columns added for speed@ios, speed@android, speed@switch");
+    expect(s.previewSchema(declared, { issues: false }).changes).toContain("columns added for speed@ios, speed@android, speed@switch");
+    s.applySchema(declared);
+    expect(header(s, "Weapons", "Weapon")).toEqual(["displayName", "damage", "speed", "speed@ios", "speed@android", "speed@switch", "weight", "damage@ios", "damage@>=1.4"]);
+    expect(s.get("sword")).toMatchObject({ speed: 3, weight: 5, "damage@ios": 12 });
+    // Taken out by hand, it stays out; a new value gets its column.
+    const at = header(s, "Weapons", "Weapon").indexOf("speed@switch") + 2;
+    s.editSheet("Weapons", { kind: "remove", axis: "col", from: at, count: 1 });
+    const more = s.schemaYaml().replace("[ios, android, switch]", "[ios, android, switch, web]");
+    s.applySchema(more);
+    expect(header(s, "Weapons", "Weapon").filter((x) => x.startsWith("speed"))).toEqual(["speed", "speed@ios", "speed@android", "speed@web"]);
+    // The other sheet's rows keep their columns.
+    expect(s.get("s1")).toMatchObject({ label: "Open", next: "s2" });
+  });
+
+  it("are made for a new field the sheet has no column for yet", () => {
+    const s = load();
+    s.applySchema(SCHEMA.replace('next: "ref<Step>"', 'next: "ref<Step>"\n      tier: { type: int, varies: [platform] }'));
+    expect(header(s, "Steps", "Step")).toEqual(["label", "next", "tier", "tier@ios", "tier@android", "tier@switch"]);
+    s.set("s1", { tier: 2, "tier@ios": 3 });
+    expect(s.get("s1")).toMatchObject({ label: "Open", next: "s2", tier: 2, "tier@ios": 3 });
+  });
 });
+
+/** A sheet's header for a type, in column order from C. */
+function header(s: Sapwood, sheet: string, type: string): string[] {
+  const p = s.project;
+  const id = [...p.wb.sheets.values()].find((x) => x.name === sheet)!.id;
+  const specs = columnSpecs(p.schema, p.schema.types.get(type)!, fullLayout(p.schema, p.doc.sheets.get(id)!, type));
+  return p.wb.sheet(id).cols.liveIds().slice(2).map((c) => specs.get(c) ?? "");
+}

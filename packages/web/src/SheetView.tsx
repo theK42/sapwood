@@ -658,6 +658,37 @@ function Spread(p: { field: string; start: number; run(n: number): void }) {
   );
 }
 
+/** "Add an override of price where [ios]": typed, then added with Enter or the button. */
+function AddOverride(p: { field: string; placeholder: string; run(where: string): void }) {
+  const [x, setX] = useState("");
+  const ok = x.trim() !== "";
+  return (
+    <span className="menu-spread">
+      <button role="menuitem" disabled={!ok} onClick={() => p.run(x.trim())}>
+        Add an override of {p.field} where
+      </button>
+      <input className="menu-where" value={x} spellCheck={false} placeholder={p.placeholder} aria-label="Where it holds" onChange={(e) => setX(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ok && p.run(x.trim())} />
+    </span>
+  );
+}
+
+/** "Add a translation of label into [fr]": one of the locales the sheet has no column for. */
+function AddTranslation(p: { field: string; locales: string[]; run(locale: string): void }) {
+  const [x, setX] = useState(p.locales[0]!);
+  return (
+    <span className="menu-spread">
+      <button role="menuitem" onClick={() => p.run(x)}>
+        Add a translation of {p.field} into
+      </button>
+      <select value={x} aria-label="Locale" onChange={(e) => setX(e.target.value)}>
+        {p.locales.map((l) => (
+          <option key={l}>{l}</option>
+        ))}
+      </select>
+    </span>
+  );
+}
+
 /** Right-click: copy and cut, clear, and inserting and deleting rows and columns. */
 function SheetMenu(p: {
   grid: SheetGrid;
@@ -777,8 +808,38 @@ function SheetMenu(p: {
     ] : []),
     ...(fc.form.kind === "split" || fc.form.kind === "spread" ? [item(`Put ${fc.field} in one cell`, true, to({ kind: "whole" }))] : []),
   ];
+  // The column's field's translations and overrides (DESIGN §15.2, §15.5): one added beside it, or this one taken out.
+  const schema = g.project.schema;
+  const vt = p.canEdit && p.at.whole !== "row" && g.kind === "data" && p.columnType !== null ? schema.types.get(p.columnType) : undefined;
+  const vcol = c?.col ?? r.col;
+  const vspec = vt && !vt.def.singleton && vcol >= 2 ? g.columnName(p.columnType, vcol) : "";
+  const vdef = /^[A-Za-z_]\w*(?=$|@)/.test(vspec) ? vt!.fieldByName.get(/^[A-Za-z_]\w*/.exec(vspec)![0])?.def : undefined;
+  const addColumn = (spec: string) => p.change({ kind: "addColumn", type: p.columnType!, spec });
+  const variantItems = !vdef ? [] : (() => {
+    const have = new Set(Array.from({ length: Math.max(0, g.liveCols - 2) }, (_, i) => g.columnName(p.columnType, i + 2)));
+    const missing = schema.locale && vdef.type.kind === "string" ? schema.locale.others.filter((l) => !have.has(`${vdef.name}@${l}`)) : [];
+    const example = schema.dimensions.map((d) => (d.ordered ? `>=${d.values.at(-1)}` : d.values[0])).join(" or ");
+    return [
+      ...(schema.dimensions.length ? [<AddOverride key="override" field={vdef.name} placeholder={example} run={(w) => addColumn(`${vdef.name}@${w}`)} />] : []),
+      ...(missing.length ? [<AddTranslation key="translation" field={vdef.name} locales={missing} run={(l) => addColumn(`${vdef.name}@${l}`)} />] : []),
+      ...(vspec.includes("@") ? [item(`Remove the ${vspec} column and its values`, g.canChange("col", vcol, 1), () => p.change({ kind: "remove", axis: "col", from: vcol, count: 1 }))] : []),
+    ];
+  })();
   return (
     <div className="menu-list sheet-menu" role="menu" ref={ref} style={pos}>
+      {variantItems.length > 0 && (
+        <>
+          <span className="muted small hint">
+            {vdef!.name}'s {[schema.locale && vdef!.type.kind === "string" ? "translations" : "", schema.dimensions.length ? "overrides" : ""].filter(Boolean).join(" and ") || "columns"}
+          </span>
+          {variantItems.map((x, i) => (
+            <span key={i} style={{ display: "contents" }}>
+              {x}
+            </span>
+          ))}
+          <hr />
+        </>
+      )}
       {columnsItems.length > 0 && (
         <>
           <span className="muted small hint">{fc!.type} columns on this sheet</span>

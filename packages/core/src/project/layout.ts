@@ -137,40 +137,60 @@ export function columnSpecs(schema: ResolvedSchema, type: ResolvedType, layout: 
 
 /** Why a field can't have a column for `locale`, or null if it can. */
 export function translationProblem(schema: ResolvedSchema, def: FieldDef, locale: string): string | null {
-  if (!def.varies?.includes("locale")) return `"${def.name}" isn't localized: add varies: [locale] to it in the schema`;
   const loc = schema.locale;
   if (!loc) return "The schema declares no locales";
+  if (def.type.kind !== "string") return `Only text is translated: ${def.name} is ${/^[aeiou]/.test(def.type.kind) ? "an" : "a"} ${def.type.kind}`;
   if (locale === loc.base) return `${locale} is the base locale: its text is in ${def.name}'s own column`;
   if (!loc.others.includes(locale)) return `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`;
   return null;
 }
 
 /**
- * Whether `field@x` is a translation rather than an override: x is a locale, or the field
- * varies by locale alone (so `displayName@de` says de isn't a locale, not that it isn't a platform).
+ * Whether `field@x` is a translation rather than an override: x is a locale, or looks like
+ * one (a bare word that's no dimension's value) and the field is text that can be translated.
  */
 export function isLocaleSpec(schema: ResolvedSchema, def: FieldDef, x: string): boolean {
   if (schema.locale?.values.includes(x)) return true;
   if (schema.dimensionOf.has(x.trim()) || /[\s<>=≥]/.test(x)) return false;
-  const varies = def.varies ?? [];
-  return varies.includes("locale") && !varies.some((d) => d !== "locale") && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x);
+  return def.type.kind === "string" && schema.locale !== null && schema.dimensions.length === 0 && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x);
 }
 
-/**
- * An override's condition for a field, as it's written (`ios >=1.4`), or why the field can't
- * have one there: it doesn't vary by a dimension the condition names, or the condition is bad.
- */
+/** An override's condition for a field, as it's written (`ios >=1.4`), or why it's no condition. */
 export function readOverride(schema: ResolvedSchema, def: FieldDef, text: string): { text: string; condition: Condition } | { error: string } {
-  const varies = (def.varies ?? []).filter((d) => d !== "locale");
-  if (!varies.length) return { error: `"${def.name}" doesn't vary: add varies: [${schema.dimensions.map((d) => d.name).join(", ") || "platform"}] to it in the schema` };
   const r = parseCondition(schema, text);
   if ("error" in r) return r;
-  if (isEverywhere(r.condition)) return { error: `name where it holds, as in ${def.name}@${schema.dimensions.find((d) => varies.includes(d.name))?.values[0] ?? "ios"}` };
-  const named = [...Object.keys(r.condition.is), ...(r.condition.from !== undefined || r.condition.until !== undefined ? [schema.ordered!.name] : [])];
-  const not = named.filter((d) => !varies.includes(d));
-  if (not.length) return { error: `${def.name} doesn't vary by ${not.join(" or ")}: it varies by ${varies.join(", ")}` };
+  if (isEverywhere(r.condition)) {
+    const d = schema.dimensions[0];
+    return { error: `name where it holds, as in ${def.name}@${d ? (d.ordered ? `>=${d.values.at(-1)}` : d.values[0]) : "ios"}` };
+  }
   return { text: formatCondition(schema, r.condition), condition: r.condition };
 }
+
+/** A column a field's declared dimensions call for (§15.2): a translation, or an override for one value. */
+export interface DeclaredColumn {
+  field: string;
+  locale?: string;
+  condition?: string;
+}
+
+/** The columns a type's declarations (`varies`) call for on each of its sheets, field by field. */
+export function declaredColumns(schema: ResolvedSchema, type: ResolvedType): DeclaredColumn[] {
+  const out: DeclaredColumn[] = [];
+  for (const f of type.fields)
+    for (const d of f.def.varies ?? []) {
+      if (d === "locale") {
+        if (schema.locale && f.def.type.kind === "string") for (const l of schema.locale.others) out.push({ field: f.def.id, locale: l });
+        continue;
+      }
+      const dim = schema.dimensions.find((x) => x.name === d);
+      if (dim && !dim.ordered) for (const v of dim.values) out.push({ field: f.def.id, condition: formatCondition(schema, { is: { [d]: v } }) });
+    }
+  return out;
+}
+
+/** Whether a layout column is the one a declared column calls for. */
+export const isDeclared = (c: LayoutColumn, d: DeclaredColumn): boolean =>
+  c.field === d.field && (d.locale !== undefined ? c.locale === d.locale : c.condition === d.condition);
 
 /**
  * How a field sits in a sheet's columns (§6.3, §6.4, §5.6): one whole cell, a struct split
@@ -222,8 +242,8 @@ export function sheetLayout(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layou
 
 /**
  * The translation columns in force for `type` on a sheet (§15.5): those of its custom layout
- * whose field is still localized and whose locale is still one of the schema's, other than
- * the base. The rest hold nothing: their cells are scratch until the locale comes back.
+ * whose field is still text and whose locale is still one of the schema's, other than the
+ * base. The rest hold nothing: their cells are scratch until the locale comes back.
  */
 export function translationColumns(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): Layout {
   const known = overlays(schema, sheet, type);
@@ -243,8 +263,8 @@ export interface OverrideColumn {
 
 /**
  * The override columns in force for `type` on a sheet (§15.2): those of its custom layout whose
- * field still varies by what their condition names, in values the schema still has. The rest
- * hold nothing: their cells are scratch until the schema allows them again.
+ * condition names values the schema still has. The rest hold nothing: their cells are scratch
+ * until the schema has those values again.
  */
 export function overrideColumns(schema: ResolvedSchema, sheet: Pick<SheetDoc, "layouts" | "cols">, type: string): readonly OverrideColumn[] {
   const known = overlays(schema, sheet, type);

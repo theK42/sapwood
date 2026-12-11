@@ -104,6 +104,20 @@ export function describeSchemaOps(old: Schema, now: Schema, ops: readonly Op[]):
         break;
     }
   if (cells) out.push(`${cells} ${cells === 1 ? "cell" : "cells"} rewritten to match`);
+  // Columns its declarations make (§15.2): the translation and override columns new here.
+  const made = new Set(ops.flatMap((op) => (op.kind === "insert" && op.axis === "col" ? op.ids : [])));
+  const sheets = new Map<string, Set<string>>(); // spec → sheets
+  for (const op of ops)
+    if (op.kind === "setLayout")
+      for (const c of op.layout ?? [])
+        if (made.has(c.col) && (c.locale !== undefined || c.condition !== undefined)) {
+          const spec = `${name(c.field, after).split(".").at(-1)}@${c.locale ?? c.condition}`;
+          (sheets.get(spec) ?? sheets.set(spec, new Set()).get(spec)!).add(op.sheet);
+        }
+  if (sheets.size) {
+    const on = new Set([...sheets.values()].flatMap((x) => [...x])).size;
+    out.push(`${sheets.size === 1 ? "a column" : "columns"} added for ${[...sheets.keys()].join(", ")}${on > 1 ? ` on ${on} sheets` : ""}`);
+  }
   return out;
 }
 

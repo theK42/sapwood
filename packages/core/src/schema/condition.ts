@@ -41,7 +41,8 @@ export function parseCondition(schema: ResolvedSchema, text: string): { conditio
       if (schema.ordered?.index.has(part)) return { error: `${part}: say >=${part} for from ${part} on, or <${part} for before it` };
       if (schema.locale?.values.includes(part)) return { error: `${part} is a locale: a translation is a column, as in displayName@${part}` };
       const known = schema.dimensions.filter((d) => !d.ordered).flatMap((d) => d.values);
-      return { error: `"${part}" isn't a value of any dimension${known.length ? `: try ${known.join(", ")}` : ""}` };
+      const locales = schema.locale?.others ?? [];
+      return { error: `"${part}" isn't a value of any dimension${known.length ? `: try ${known.join(", ")}` : ""}${locales.length ? `${known.length ? ", or" : ":"} a locale, such as ${locales[0]}` : ""}` };
     }
     if (out.is[dim.name] !== undefined) return { error: `${out.is[dim.name]} and ${part} are both ${dim.name}s: a condition holds for one of each` };
     out.is[dim.name] = part;

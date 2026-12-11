@@ -11,8 +11,9 @@ import { valueJson, type JsonOut } from "../export/json.ts";
 import type { Entity, Issue, Location, Project } from "../project/project.ts";
 import { heldAnyCase, heldDown, heldNames, idCandidates, sheetEntityCounts } from "../project/validate.ts";
 import { refAccepts } from "../schema/resolve.ts";
-import { isStale, rowTranslations } from "../project/translations.ts";
+import { isStale, localizedFields, rowTranslations } from "../project/translations.ts";
 import { rowOverrides } from "../project/overrides.ts";
+import { overrideColumns } from "../project/layout.ts";
 import { currentValidation, issuesByRow, sheetOrder } from "./view.ts";
 
 /** A field's cell, by IDs and by position (0-based). */
@@ -35,9 +36,9 @@ export interface FormFieldJson {
   /** A cell doesn't read as the field's type: what's in it, as it shows. */
   invalid?: string;
   issues: Issue[];
-  /** A localized field (§15.5): its translation into each locale other than the base, in the schema's order. */
+  /** A localized field (§15.5, declared or with a translation column): its translation into each locale other than the base, in the schema's order. */
   translations?: FormTranslationJson[];
-  /** A field that varies by platform, version or audience (§15.2): its overrides, in column order. */
+  /** A field declared to vary by platform, version or audience, or with an override column on its sheet (§15.2): its overrides, in column order. */
   overrides?: FormOverrideJson[];
 }
 
@@ -120,6 +121,9 @@ function formJson(project: Project, e: Entity): FormJson {
   const fields: FormFieldJson[] = [];
   let translations: ReturnType<typeof rowTranslations> | undefined;
   let overrides: ReturnType<typeof rowOverrides> | undefined;
+  const localized = schema.locale ? localizedFields(project, e.type) : new Set<string>();
+  const doc = project.doc.sheets.get(e.at.sheet);
+  const overridden = new Set(doc && schema.dimensions.length ? overrideColumns(schema, doc, e.type).map((c) => c.field) : []);
   for (const f of schema.types.get(e.type)?.fields ?? []) {
     const name = f.def.name;
     const entry = e.fields.get(name);
@@ -144,7 +148,7 @@ function formJson(project: Project, e: Entity): FormJson {
       const raw = entry.cells.map((c) => (c.col === undefined ? null : project.engine.cellById(c.sheet, c.row, c.col).value)).find((x) => x !== null);
       if (raw !== undefined && raw !== null) out.invalid = display(raw);
     }
-    if (schema.locale && f.def.varies?.includes("locale")) {
+    if (schema.locale && localized.has(f.def.id)) {
       const trs = (translations ??= rowTranslations(project, e.at.sheet, e.at.row, e.type)).filter((t) => t.field.id === f.def.id);
       out.translations = schema.locale.others.map((locale): FormTranslationJson => {
         const tr = trs.find((t) => t.locale === locale);
@@ -155,7 +159,7 @@ function formJson(project: Project, e: Entity): FormJson {
         return { locale, text: tr.text, formula: tr.formula ? project.engine.formulaById(at.sheet, at.row, tr.col) : null, stale: isStale(tr, entry?.value), cell: cellOf(at), issues: theirs };
       });
     }
-    if (f.def.varies?.some((d) => d !== "locale")) {
+    if (schema.dimensions.length && (overridden.has(f.def.id) || f.def.varies?.some((d) => d !== "locale"))) {
       out.overrides = (overrides ??= rowOverrides(project, e.at.sheet, e.at.row, e.type)).filter((o) => o.field.id === f.def.id).map((o): FormOverrideJson => {
         const at: Location = { sheet: e.at.sheet, row: e.at.row, col: o.col };
         const theirs = issues.filter((i) => i.at?.col === o.col);

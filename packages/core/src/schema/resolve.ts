@@ -203,6 +203,8 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       if (seen.has(d)) issue(`${p}.varies`, `"${d}" is listed twice`);
       seen.add(d);
       if (!dimNames.has(d)) issue(`${p}.varies`, `The schema declares no ${d} dimension: add it under dimensions`);
+      else if (schema.dimensions.find((x) => x.name === d)?.ordered)
+        issue(`${p}.varies`, `${d} is ordered: its overrides are ranges, added as columns such as ${f.name}@>=${schema.dimensions.find((x) => x.name === d)!.values.at(-1) ?? "1.4"}, not declared`);
       if (d === "locale" && f.type.kind !== "string") issue(`${p}.varies`, `Only string fields can be localized, not ${formatType(f.type)}`);
     }
   };

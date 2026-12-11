@@ -6,17 +6,17 @@
 // Alt+↑↓ (reorder.tsx); like any change, it's applied with the rest.
 
 import { useEffect, useState } from "react";
-import { formatType, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
+import { formatType, isDimensionValue, isOrderedValue, type DimensionDef, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
 import { RuleForm } from "./RuleForm.tsx";
 import { useReorder } from "./reorder.tsx";
 import type { WizardDef } from "@thek42/sapwood-core";
 import {
-  addDef, addField, addRule, constraintsFor, defOf, keyOf, moveDef, moveField, NAME, removeDef, removeField, renameDef, renameMember, SECTIONS, setDef, setField,
-  type Def, type Section, type WithFields,
+  addDef, addDimension, addField, addRule, constraintsFor, removeDimension, removeDimensionValue, renameDimension, renameDimensionValue, setDimension, defOf, keyOf, moveDef, moveField, NAME, removeDef, removeField, renameDef, renameMember, SECTIONS, setDef, setField,
+  type Def, type DimensionPatch, type Section, type WithFields,
 } from "./schemaEdit.ts";
 
 export interface Selected {
-  section: Section | "rules" | "wizards";
+  section: Section | "rules" | "wizards" | "dimensions";
   id: string;
 }
 
@@ -27,7 +27,7 @@ interface Props {
   packs: string[];
   canEdit: boolean;
   /** A change to the working copy; `select` names a definition to show after it (by name: a new one has no ID yet). */
-  change(next: Schema, select?: { section: Section | "rules"; name: string }): void;
+  change(next: Schema, select?: { section: Section | "rules" | "dimensions"; name: string }): void;
   selected: Selected | null;
   select(s: Selected | null): void;
   /** A rule checked on the project as applying the draft would leave it: a new function when that changes. */
@@ -46,7 +46,11 @@ export function SchemaForms(p: Props) {
       ? (p.schema.rules.some((r) => r.id === p.selected!.id) ? p.selected : null)
       : p.selected.section === "wizards"
         ? (p.schema.wizards.some((w) => w.id === p.selected!.id) ? p.selected : null)
-        : defOf(p.schema, p.selected.section, p.selected.id) ? p.selected : null;
+        : p.selected.section === "dimensions"
+          ? (p.schema.dimensions.some((d) => d.id === p.selected!.id) ? p.selected : null)
+          : defOf(p.schema, p.selected.section, p.selected.id) ? p.selected : null;
+  const dimension = sel?.section === "dimensions" ? p.schema.dimensions.find((d) => d.id === sel.id)! : null;
+  const [addingDim, setAddingDim] = useState(false);
   const wizard = sel?.section === "wizards" ? p.schema.wizards.find((w) => w.id === sel.id)! : null;
   const rule = sel?.section === "rules" ? p.schema.rules.find((r) => r.id === sel.id)! : null;
   const [adding, setAdding] = useState<Section | null>(null);
@@ -63,6 +67,36 @@ export function SchemaForms(p: Props) {
   return (
     <div className="schema-forms">
       <nav className="schema-defs" aria-label="Definitions">
+        <section>
+          <h3>
+            Dimensions
+            {p.canEdit && (
+              <button className="link small" onClick={() => setAddingDim(true)} title="A new dimension: locale, a platform, a client version or an audience">
+                + Add
+              </button>
+            )}
+          </h3>
+          <ul>
+            {p.schema.dimensions.map((d) => (
+              <li key={keyOf(d)} {...order.item(`dimensions|${keyOf(d)}`)}>
+                <button className={sel?.section === "dimensions" && sel.id === d.id ? "on" : ""} onClick={() => p.select({ section: "dimensions", id: d.id })} onKeyDown={order.keys(`dimensions|${keyOf(d)}`, listed("dimensions", p.schema.dimensions))}>
+                  {d.name}
+                  {!p.applied.dimensions.some((x) => x.id === d.id) && <span className="tag">new</span>}
+                  <span className="muted small"> {d.values.length}</span>
+                </button>
+              </li>
+            ))}
+            {addingDim && (
+              <li>
+                <NameBox
+                  start={p.schema.dimensions.some((d) => d.name === "locale") ? "" : "locale"}
+                  label="New dimension's name"
+                  done={(n) => (setAddingDim(false), n && !p.schema.dimensions.some((d) => d.name === n) && p.change(addDimension(p.schema, n), { section: "dimensions", name: n }))}
+                />
+              </li>
+            )}
+          </ul>
+        </section>
         {SECTIONS.map(({ key, one, many }) => (
           <section key={key}>
             <h3>
@@ -138,9 +172,11 @@ export function SchemaForms(p: Props) {
           <p className="muted pad">Pick a definition on the left{p.canEdit ? ", or add one" : ""}.</p>
         ) : rule ? (
           <RuleForm schema={p.schema} rule={rule} canEdit={p.canEdit} change={(n) => p.change(n)} checkRule={p.checkRule} checkAsTyped={p.checkAsTyped} openEntity={p.openEntity} close={() => p.select(null)} />
+        ) : dimension ? (
+          <DimensionForm {...p} d={dimension} />
         ) : wizard ? (
           <WizardView w={wizard} canEdit={p.canEdit} openYaml={p.openYaml} />
-        ) : sel.section === "rules" || sel.section === "wizards" ? null : (
+        ) : sel.section === "rules" || sel.section === "wizards" || sel.section === "dimensions" ? null : (
           <DefForm {...p} sel={sel as { section: Section; id: string }} def={defOf(p.schema, sel.section as Section, sel.id)!} />
         )}
       </div>
@@ -214,6 +250,158 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
       )}
     </div>
   );
+}
+
+/**
+ * A dimension (DESIGN §15.1): its values, and what kind it is. `locale` has a base (the language
+ * fields' cells are written in) and fallbacks; another may be ordered, its values versions from
+ * oldest to newest, which overrides bound (`>=1.4`). The fields that declare it are listed: each
+ * gets a column per value on its type's sheets when applied.
+ */
+function DimensionForm(p: Props & { d: DimensionDef }) {
+  const { d, schema } = p;
+  const ro = !p.canEdit;
+  const locale = d.name === "locale";
+  const set = (patch: DimensionPatch) => p.change(setDimension(schema, d.id, patch));
+  const valid = d.ordered ? isOrderedValue : isDimensionValue;
+  const otherOrdered = schema.dimensions.find((x) => x.ordered && x.id !== d.id);
+  const [adding, setAdding] = useState("");
+  const add = () => {
+    const v = adding.trim();
+    if (!v || !valid(v) || d.values.includes(v)) return;
+    set({ values: [...d.values, v] });
+    setAdding("");
+  };
+  const move = (i: number, by: number) => {
+    const next = [...d.values];
+    const [x] = next.splice(i, 1);
+    next.splice(i + by, 0, x!);
+    set({ values: next });
+  };
+  const declaring = [...schema.types, ...schema.traits].flatMap((t) => t.fields.filter((f) => f.varies?.includes(d.name)).map((f) => `${t.name}.${f.name}`));
+  const what = locale ? "Locales" : d.ordered ? "Versions, oldest first" : "Values";
+  return (
+    <div className="vf schema-def-form">
+      <div className="vf-fields">
+        <label className="vf-row">
+          <span className="vf-name">Dimension</span>
+          <TextBox
+            value={d.name}
+            readOnly={ro}
+            check={(v) => (!NAME.test(v) ? "Letters, digits and _, not starting with a digit" : schema.dimensions.some((x) => x.name === v && x.id !== d.id) ? "There's one called that" : null)}
+            set={(v) => p.change(renameDimension(schema, d.id, v), { section: "dimensions", name: v })}
+          />
+        </label>
+        <label className="vf-row">
+          <span className="vf-name">Description</span>
+          <TextBox value={d.description ?? ""} readOnly={ro} set={(v) => set({ description: v || undefined })} />
+        </label>
+        {!locale && (
+          <label className="vf-row">
+            <span className="vf-name">Ordered</span>
+            <input type="checkbox" disabled={ro || (!d.ordered && !!otherOrdered)} checked={!!d.ordered} onChange={(e) => set({ ordered: e.target.checked || undefined })} />
+            <span className="muted small">
+              {otherOrdered && !d.ordered ? `only one can be, and ${otherOrdered.name} is` : "versions: overrides hold from one on (>=1.4) or before it (<2.0)"}
+            </span>
+          </label>
+        )}
+        <p className="muted small">
+          {locale
+            ? "The languages players see. Fields' cells hold the base locale's text; each other locale's is a column of its own (displayName@fr)."
+            : d.ordered
+              ? "Override columns name a range: price@>=1.4, price@<2.0, price@ios >=1.4."
+              : `Override columns name a value: price@${d.values[0] ?? "ios"}. A field declared to vary by ${d.name} gets one for each.`}
+        </p>
+      </div>
+      <h3 className="vf-h">{what}</h3>
+      {d.values.length === 0 && <p className="muted small">None yet.</p>}
+      <ul className="schema-rows">
+        {d.values.map((v, i) => (
+          <li key={v} className="vf-row">
+            <TextBox
+              value={v}
+              readOnly={ro}
+              check={(x) => (!valid(x) ? (d.ordered ? "Letters, digits, ., - and _" : "Letters, digits, - and _") : d.values.some((y, j) => j !== i && y === x) ? "There's one called that" : null)}
+              set={(x) => p.change(renameDimensionValue(schema, d.id, v, x))}
+            />
+            {locale && d.base === v && <span className="tag">base</span>}
+            {locale && d.base !== v && (
+              <label className="small muted">
+                falls back to{" "}
+                <select disabled={ro} value={d.fallback?.[v] ?? ""} onChange={(e) => set({ fallback: fallbackWith(d, v, e.target.value) })}>
+                  <option value="">{d.base ?? "the base"}</option>
+                  {d.values.filter((x) => x !== v && x !== d.base).map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {locale && d.base !== v && !ro && (
+              <button className="button quiet small" title={`Make ${v} the language fields' cells are written in`} onClick={() => set({ base: v, fallback: fallbackWith(d, v, "") })}>
+                Make base
+              </button>
+            )}
+            <span className="spacer" />
+            {d.ordered && !ro && (
+              <>
+                <button className="button quiet small" disabled={i === 0} title="Older" onClick={() => move(i, -1)}>
+                  ↑
+                </button>
+                <button className="button quiet small" disabled={i === d.values.length - 1} title="Newer" onClick={() => move(i, 1)}>
+                  ↓
+                </button>
+              </>
+            )}
+            {!ro && !(locale && d.base === v) && (
+              <button className="button quiet small" title={`Take out ${v}: columns for it stop being read until it's back`} onClick={() => p.change(removeDimensionValue(schema, d.id, v))}>
+                ×
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {!ro && (
+        <div className="vf-row">
+          <input
+            className={adding.trim() && !valid(adding.trim()) ? "vf-input bad" : "vf-input"}
+            value={adding}
+            spellCheck={false}
+            aria-label={`Add to ${what.toLowerCase()}`}
+            placeholder={locale ? "fr, pt-BR" : d.ordered ? `${d.values.at(-1) ? "newer than " + d.values.at(-1) : "1.0"}` : "ios, android"}
+            onChange={(e) => setAdding(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && add()}
+          />
+          <button className="button small" disabled={!adding.trim() || !valid(adding.trim()) || d.values.includes(adding.trim())} onClick={add}>
+            Add
+          </button>
+        </div>
+      )}
+      {!d.ordered && (
+        <>
+          <h3 className="vf-h">Declared by</h3>
+          <p className="muted small">
+            {declaring.length ? declaring.join(", ") : "No field yet."} A field declares it under More, in Varies; columns can also be added by hand from a sheet's column menu.
+          </p>
+        </>
+      )}
+      {p.canEdit && (
+        <div className="vf-buttons">
+          <button className="button quiet small danger" onClick={() => (p.change(removeDimension(schema, d.id)), p.select(null))}>
+            Remove this dimension
+          </button>
+          <span className="muted small">Its columns stay, unread, until it's back. Nothing is removed until it's applied.</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A locale's fallbacks with `v` falling back to `to` ("": the base). */
+function fallbackWith(d: DimensionDef, v: string, to: string): Record<string, string> | undefined {
+  const next = { ...(d.fallback ?? {}) };
+  if (to) next[v] = to;
+  else delete next[v];
+  return Object.keys(next).length ? next : undefined;
 }
 
 function Members(p: Props & { sel: Selected; def: EnumDef }) {
@@ -357,6 +545,17 @@ function FieldRow(p: Props & { f: FieldDef; isNew: boolean; open: boolean; toggl
             <span className="vf-name">Description</span>
             <TextBox value={f.description ?? ""} readOnly={ro} set={(v) => p.set({ description: v || undefined })} />
           </label>
+          {p.schema.dimensions.some((d) => !d.ordered) && (
+            <div className="small" title="Each value of a dimension it varies by gets a column on the type's sheets when applied">
+              <Names
+                label="Varies"
+                values={f.varies ?? []}
+                options={p.schema.dimensions.filter((d) => !d.ordered && (d.name !== "locale" || f.type.kind === "string")).map((d) => d.name)}
+                readOnly={ro}
+                set={(v) => p.set({ varies: v.length ? v : undefined })}
+              />
+            </div>
+          )}
           {constraintsFor(f.type).length === 0 && f.type.kind !== "json" && <p className="muted small">No constraints for {formatType(f.type)}.</p>}
           {f.type.kind === "json" && <p className="muted small">A JSON Schema for it is edited in the YAML tab (jsonSchema).</p>}
         </div>

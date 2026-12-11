@@ -326,8 +326,9 @@ describe("the sapwood command, on a server", () => {
     const ada = await loggedIn("ada");
     const yaml = (await ada.sw("schema", "get")).out;
     const dims = `dimensions:\n  platform: { values: [ios, switch] }\n  clientVersion: { ordered: true, values: ["1.0", "1.4"] }\n\n`;
-    const varying = dims + yaml.replace(/(speed: \{[^}]*?) ?\}/, "$1, varies: [platform, clientVersion] }");
-    expect(varying).toContain("varies: [platform, clientVersion] }");
+    // Declaring platform makes columns for speed@ios and speed@switch; a version range needs no declaring.
+    const varying = dims + yaml.replace(/(speed: \{[^}]*?) ?\}/, "$1, varies: [platform] }");
+    expect(varying).toContain("varies: [platform] }");
     writeFileSync(join(ada.dir, "edited.yaml"), varying);
     expect((await ada.sw("schema", "apply", "edited.yaml")).out).toBe("Schema updated (task 1).");
     const r = await ada.sw("set", "a1", "speed@ios=700", "speed@>=1.4=800");
@@ -336,6 +337,9 @@ describe("the sapwood command, on a server", () => {
     expect(await ada.json("get", "a1")).toMatchObject({ "speed@ios": 700, "speed@>=1.4": 800 });
     expect((await ada.sw("validate")).out).toContain("speed@ios and speed@>=1.4 both hold for ios >=1.4");
     expect((await ada.sw("set", "a1", "speed@ios >=1.4=750")).code).toBe(0);
+    // Damage declares nothing: its override is a number all the same.
+    expect((await ada.sw("set", "w1", "damage@switch=12.5")).out).toBe("Set damage@switch on w1 (task 1).");
+    expect((await ada.json("get", "w1"))["damage@switch"]).toBe(12.5);
     expect((await ada.sw("validate")).out).not.toContain("both hold");
   });
 

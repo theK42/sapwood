@@ -33,7 +33,7 @@ import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from
 import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
-import { basisOf, isStale, resolveText, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
+import { basisOf, isStale, localizedFields, resolveText, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
 import { rowOverrides } from "../project/overrides.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
@@ -432,7 +432,7 @@ export class Sapwood {
     };
     const out: EntityJson = { ...j };
     for (const f of t?.fields ?? []) {
-      if (!f.def.varies?.includes("locale")) continue;
+      if (!f.def.varies?.includes("locale") && !this.schema.locale!.others.some((l) => `${f.def.name}@${l}` in j)) continue;
       const texts = new Map<string, string>();
       for (const l of this.schema.locale!.others) {
         const x = text(j[`${f.def.name}@${l}`]);
@@ -770,6 +770,7 @@ export class Sapwood {
       if (report.skippedCount++ < LIST) report.skipped.push({ id: l.id, field: l.field, where: l.where, why });
     };
     const byEntity = new Map<string, { e: Entity; fields: Record<string, JsonValue> }>();
+    const localized = new Map<string, ReadonlySet<string>>();
     for (const l of lines) {
       if (l.target === "") {
         report.empty++;
@@ -783,7 +784,7 @@ export class Sapwood {
         continue;
       }
       const def = this.schema.types.get(e.type)!.fieldByName.get(l.field)?.def;
-      if (!def?.varies?.includes("locale")) {
+      if (!def || !(localized.get(e.type) ?? localized.set(e.type, localizedFields(this.project, e.type)).get(e.type)!).has(def.id)) {
         skip(l, def ? `${e.type}.${l.field} isn't localized` : `${e.type} has no field ${l.field}`);
         continue;
       }
@@ -832,12 +833,45 @@ export class Sapwood {
   }
 
   /**
+   * Add a translation or override column for a field of a type on a sheet (§15.2, §15.5):
+   * `displayName@fr`, `price@ios`, `price@>=1.4`, placed just after the field's columns. Its
+   * cells start blank, which is no translation and no override. Refused if the sheet has it.
+   */
+  addVariantColumn(sheet: string, type: string, spec: string, where: { pack?: string } = {}): Change {
+    return this.write(() => {
+      const id = this.anySheet(sheet, where.pack);
+      const t = this.schema.types.get(type);
+      if (!t || t.def.singleton) throw new ApiError("unknown-type", `No entity type called ${type}`);
+      const at = spec.indexOf("@");
+      if (at < 0 || !spec.slice(at + 1).trim()) throw new ApiError("bad-value", `${spec}: write field@locale or field@condition, as in price@ios`);
+      const def = t.fieldByName.get(spec.slice(0, at).trim())?.def;
+      if (!def) throw new ApiError("unknown-field", `${type} has no field ${spec.slice(0, at).trim()}`);
+      const x = spec.slice(at + 1).trim();
+      let key: { locale: string } | { condition: string };
+      if (isLocaleSpec(this.schema, def, x)) {
+        const why = translationProblem(this.schema, def, x);
+        if (why) throw new ApiError("bad-value", `${def.name}@${x}: ${why}`);
+        key = { locale: x };
+      } else {
+        const o = readOverride(this.schema, def, x);
+        if ("error" in o) throw new ApiError("bad-value", `${def.name}@${x}: ${o.error}`);
+        key = { condition: o.text };
+      }
+      const label = `${def.name}@${"locale" in key ? key.locale : key.condition}`;
+      if (this.overlayColumn(id, type, def, key, false) !== null) throw new ApiError("bad-value", `${label}: the sheet has that column already`);
+      this.overlayColumn(id, type, def, key, true);
+      return { ops: [] };
+    });
+  }
+
+  /**
    * One of the grid's edits, by 0-based position on a sheet as it is now (typing, pasting,
    * filling, formats, inserting, deleting and moving rows and columns, how a field sits in the
    * columns), as the web app makes it, here or on the server (DESIGN §12.4 step 5).
    */
   editSheet(sheet: string, edit: SheetEdit, where: { pack?: string } = {}): Change {
     if (edit.kind === "columns") return this.setColumns(sheet, edit.type, edit.field, edit.to, where);
+    if (edit.kind === "addColumn") return this.addVariantColumn(sheet, edit.type, edit.spec, where);
     return this.write(() => {
       const id = this.anySheet(sheet, where.pack);
       let edits: Edit[];
@@ -2153,7 +2187,7 @@ export class Sapwood {
 
   /**
    * The column holding a field's translation into a locale, or its override for a condition, on a
-   * sheet; with none, one made after the sheet's last column if `add`, else null. Making one pins
+   * sheet; with none, one made just after the field's columns (or the sheet's last) if `add`, else null. Making one pins
    * the layouts of the sheet's types that have none (as columnsOps does), so the new column
    * shifts no other type's fields.
    */
@@ -2169,7 +2203,11 @@ export class Sapwood {
       if (!doc().layouts.has(name)) this.stage({ kind: "setLayout", sheet, type: name, layout: this.project.layout(sheet, name) });
     if (!doc().layouts.has(type)) this.stage({ kind: "setLayout", sheet, type, layout: this.project.layout(sheet, type) });
     const [col] = this.project.wb.sheet(sheet).cols.freshIds(1);
-    this.stage({ kind: "insert", sheet, axis: "col", after: doc().cols.order.at(-1) ?? null, ids: [col!] });
+    // Just after the field's own columns and its other translations and overrides, if it has any here.
+    const mine = [...this.project.layout(sheet, type), ...keptOverlays(doc(), type)].filter((c) => c.field === def.id).map((c) => c.col);
+    const live = liveIds(doc().cols);
+    const after = mine.length ? live.filter((c) => mine.includes(c)).at(-1) : undefined;
+    this.stage({ kind: "insert", sheet, axis: "col", after: after ?? doc().cols.order.at(-1) ?? null, ids: [col!] });
     const layout = [...this.project.layout(sheet, type), ...keptOverlays(doc(), type).filter((c) => !same(c)), { col: col!, field: def.id, path: [], ...key }];
     this.stage({ kind: "setLayout", sheet, type, layout });
     return col!;

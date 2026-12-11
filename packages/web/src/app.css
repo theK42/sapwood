@@ -303,6 +303,8 @@ button.link.muted:hover { text-decoration: underline; }
 .menu-spread button { flex: 0 0 auto; font: inherit; color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; }
 .menu-spread button:hover { background: var(--bg); }
 .menu-spread button:disabled { color: var(--muted); opacity: 0.6; cursor: default; background: none; }
+.menu-spread input.menu-where { width: 9em; }
+.menu-spread select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
 .menu-spread input { width: 4em; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
 .vf-ref { flex: 1; display: flex; position: relative; min-width: 0; }
 .vf-ref .vf-input { padding-right: 24px; }

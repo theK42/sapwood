@@ -799,12 +799,12 @@ function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, bo
 export type SavedChecks = SavedCheckRow[];
 type SavedCheckRow = [row: RowId, type: string, id: string | null, flags: number, refs: SavedRef[] | 0, own: SavedIssue[] | 0, read: SavedIssue[] | 0];
 type SavedRef = [id: string, field: string, col: string | null, targets: string[] | "any", reach?: "descendants"];
-type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | null, col: string | null];
+type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | null, col: string | null, also?: string[]];
 /**
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 4; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2)
+export const CHECKS_VERSION = 5; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells
 
 /**
  * Where the entities with an ID are, ignoring case, in document order, from what validation
@@ -1028,7 +1028,11 @@ export function checksEpoch(project: Project, sheet: SheetId): number {
 export function savedChecks(project: Project, sheet: SheetId): SavedChecks {
   const h = current(project);
   const out: SavedChecks = [];
-  const issue = (i: Issue): SavedIssue => [i.level === "warning" ? 1 : 0, i.code, i.message, i.at?.row ?? null, i.at?.col ?? null];
+  const issue = (i: Issue): SavedIssue => {
+    const x: SavedIssue = [i.level === "warning" ? 1 : 0, i.code, i.message, i.at?.row ?? null, i.at?.col ?? null];
+    if (i.also?.length) x.push(i.also);
+    return x;
+  };
   const rows = new Set<RowId>([...(h.recs.get(sheet)?.keys() ?? []), ...(h.rowIssues.get(sheet)?.keys() ?? []), ...(h.singletonRows.get(sheet) ?? [])]);
   for (const row of rows) {
     const e = h.recs.get(sheet)?.get(row);
@@ -1062,7 +1066,13 @@ export function restoreChecks(project: Project, saved: (sheet: SheetId) => Saved
       continue;
     }
     const sheet = s.id;
-    const issue = ([w, code, message, row, col]: SavedIssue): Issue => ({ level: w ? "warning" : "error", code, message, ...(row === null ? {} : { at: col === null ? { sheet, row } : { sheet, row, col } }) });
+    const issue = ([w, code, message, row, col, also]: SavedIssue): Issue => ({
+      level: w ? "warning" : "error",
+      code,
+      message,
+      ...(row === null ? {} : { at: col === null ? { sheet, row } : { sheet, row, col } }),
+      ...(also ? { also } : {}),
+    });
     for (const [row, type, id, flags, refs, own, read] of rows) {
       let rec: Rec | null = null;
       if (flags & 1) {
@@ -1175,6 +1185,7 @@ function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefU
         code: "override.overlap",
         message: `${def.name}@${a.text} and ${def.name}@${b.text} both hold for ${formatCondition(project.schema, both)}: add ${def.name}@${formatCondition(project.schema, both)} to say which value it has there`,
         at: { sheet: e.at.sheet, row: e.at.row, col: b.col },
+        also: [a.col],
       });
 }
 

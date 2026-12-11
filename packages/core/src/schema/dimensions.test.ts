@@ -133,8 +133,11 @@ dimensions:
     expect(problems("dimensions: { v: { ordered: true, values: [1.0, 1.4] } }")).toContainEqual('dimensions.v.values: Quote versions, so 1.10 stays 1.10: ["1.0", "1.4"]');
   });
 
-  it("can be varied by, by a field of any type", () => {
-    expect(problems(VARIANTS.replace("x: int", "x: { type: int, varies: [platform, clientVersion] }"))).toEqual([]);
+  it("can be declared by a field of any type, but not the ordered one", () => {
+    expect(problems(VARIANTS.replace("x: int", "x: { type: int, varies: [platform] }"))).toEqual([]);
+    expect(problems(VARIANTS.replace("x: int", "x: { type: int, varies: [platform, clientVersion] }"))).toEqual([
+      "types.A.fields.x.varies: clientVersion is ordered: its overrides are ranges, added as columns such as x@>=2.0, not declared",
+    ]);
   });
 
   it("reads and writes conditions", () => {
@@ -156,7 +159,7 @@ dimensions:
     expect(read(">=1.0 >=1.4")).toBe(">=1.4: there's already a >= bound");
     expect(read(">=2.0 <1.4")).toBe(">=2.0 <1.4 is never: the range is empty");
     expect(read("fr")).toBe("fr is a locale: a translation is a column, as in displayName@fr");
-    expect(read("xbox")).toBe('"xbox" isn\'t a value of any dimension: try ios, android, switch, tutorialDone');
+    expect(read("xbox")).toBe('"xbox" isn\'t a value of any dimension: try ios, android, switch, tutorialDone, or a locale, such as fr');
     const noOrder = resolveSchema(parseSchema("dimensions: { platform: { values: [ios] } }").schema);
     expect(parseCondition(noOrder, ">=1.4")).toEqual({ error: ">=1.4: the schema has no ordered dimension, such as clientVersion, for it to bound" });
   });

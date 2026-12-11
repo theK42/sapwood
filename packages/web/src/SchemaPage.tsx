@@ -63,7 +63,7 @@ export function SchemaPage(p: Props) {
   // The forms read the draft: one working copy for both tabs.
   const parsed = useMemo(() => parseSchema(text, { existing: project.doc.schema }), [text, project, tick]);
   const [selected, setSelected] = useState<Selected | null>(null);
-  const [selectName, setSelectName] = useState<{ section: Section | "rules"; name: string } | null>(null);
+  const [selectName, setSelectName] = useState<{ section: Section | "rules" | "dimensions"; name: string } | null>(null);
   useEffect(() => {
     if (!selectName) return;
     // A rule has no name: the new one is the last.
@@ -71,7 +71,7 @@ export function SchemaPage(p: Props) {
     if (d) setSelected({ section: selectName.section, id: d.id });
     setSelectName(null);
   }, [parsed, selectName]);
-  const change = (next: Schema, select?: { section: Section | "rules"; name: string }) => {
+  const change = (next: Schema, select?: { section: Section | "rules" | "dimensions"; name: string }) => {
     const t = formatSchema(next);
     setDraft(t === current ? null : t);
     setResult(null);

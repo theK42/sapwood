@@ -63,11 +63,11 @@ describe("translation columns", () => {
     expect(s.validate().errors).toBe(0);
   });
 
-  it("are refused for the base locale, an unknown one, or a field that isn't localized", () => {
+  it("are refused for the base locale, an unknown one, or a field that isn't text", () => {
     expect(() => Sapwood.load(SCHEMA, { sheets: [{ name: "W", layouts: { Weapon: ["displayName", "displayName@en"] }, rows: [] }] })).toThrow(/base locale/);
     const s = load();
     expect(fails("bad-value", () => s.set("sword", { "displayName@es": "Espada" }))).toMatch(/"es" isn't one of the schema's locales/);
-    expect(fails("bad-value", () => s.set("sword", { "damage@fr": "10" }))).toMatch(/isn't localized/);
+    expect(fails("bad-value", () => s.set("sword", { "damage@fr": "10" }))).toMatch(/Only text is translated/);
     expect(fails("unknown-field", () => s.set("sword", { "nom@fr": "x" }))).toMatch(/no field nom/);
     expect(fails("bad-value", () => s.set("sword", { "displayName@fr": 3 }))).toMatch(/is text/);
   });
@@ -331,5 +331,16 @@ describe("files for translators", () => {
     const r = s.importTranslations("fr", csv).report;
     expect(r.skipped.map((x) => x.why)).toEqual(["no entity nope", "Weapon.damage isn't localized"]);
     expect(fails("bad-value", () => s.importTranslations("fr", "id,field\r\n"))).toMatch(/no "source_hash" column/);
+  });
+
+  it("cover text with a translation column, declared localized or not", () => {
+    const s = load();
+    s.set("arrow", { "label@fr": "Flèche" });
+    expect(s.translationLines("fr").some((l) => l.field === "speed")).toBe(false);
+    const plain = SCHEMA.replace("      damage: int\n", "      damage: int\n      note: string\n");
+    s.applySchema(plain);
+    s.set("sword", { note: "Sharp", "note@fr": "Tranchant" });
+    expect(s.get("sword", { locale: "fr" })).toMatchObject({ note: "Tranchant" });
+    expect(s.translationLines("fr").filter((l) => l.field === "note").map((l) => [l.id, l.target])).toEqual([["sword", "Tranchant"]]);
   });
 });

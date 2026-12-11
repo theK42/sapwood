@@ -58,7 +58,9 @@ export type SheetEdit =
   /** Set (or, with null, clear) format keys over a range; a key set to false or "" is cleared. */
   | { kind: "format"; range: Rect; change: Format | null }
   /** How a field sits in the columns (Sapwood.setColumns). */
-  | { kind: "columns"; type: string; field: string; to: FieldColumns };
+  | { kind: "columns"; type: string; field: string; to: FieldColumns }
+  /** Add a translation or override column for a type's field: `displayName@fr`, `price@ios` (Sapwood.addVariantColumn). */
+  | { kind: "addColumn"; type: string; spec: string };
 
 /** A sheet of a whole project, edited by position. Each edit is applied all or nothing; it gives the edits it applied. */
 export class SheetEditor {
@@ -86,7 +88,7 @@ export class SheetEditor {
   }
 
   /** Apply one edit (all but `columns`, which is Sapwood's). */
-  apply(e: Exclude<SheetEdit, { kind: "columns" }>): Edit[] {
+  apply(e: Exclude<SheetEdit, { kind: "columns" | "addColumn" }>): Edit[] {
     switch (e.kind) {
       case "cells":
         return this.edit(e.cells);

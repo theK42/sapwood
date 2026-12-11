@@ -50,8 +50,12 @@ export interface FieldDef {
   /** `json` only: a JSON Schema the value must satisfy. */
   jsonSchema?: unknown;
   /**
-   * The dimensions its value varies by (§15.2): `[locale]` makes a string field localized,
-   * its cell the base locale's text and each other locale's a column of its own (`name@fr`).
+   * Dimensions declared to vary it (§15.2): each of their values gets a column of its own on
+   * every sheet of the type, made when it's declared. `[locale]` makes a string field localized:
+   * its cell is the base locale's text, and each other locale's a column (`name@fr`), which the
+   * translator files cover. `[platform]` makes `price@ios`, `price@android`. Ordered dimensions
+   * (versions) can't be declared: their overrides are ranges, added as columns by hand. Any field
+   * may have translation or override columns without declaring anything.
    */
   varies?: string[];
 }

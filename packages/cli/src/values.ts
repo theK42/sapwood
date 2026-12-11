@@ -1,6 +1,6 @@
 // Values typed on the command line: `field=value` assignments and `--where` conditions.
 
-import { ApiError, whereFilter, type EntityJson, type FieldDef, type FieldType, type JsonValue, type ResolvedSchema } from "@thek42/sapwood-core";
+import { ApiError, isLocaleSpec, whereFilter, type EntityJson, type FieldDef, type FieldType, type JsonValue, type ResolvedSchema } from "@thek42/sapwood-core";
 
 /** A mistake in how the command was typed. */
 export class UsageError extends Error {
@@ -91,7 +91,7 @@ export function assignments(schema: ResolvedSchema, type: string, args: readonly
     if (path.length > 1 && path.at(-1)!.includes("@")) throw new UsageError(`A translation or override is of a whole field: ${path.at(-1)}=…`);
     if (top.includes("@")) {
       const f = t?.fieldByName.get(top.slice(0, top.indexOf("@")))?.def;
-      const locale = schema.locale?.values.includes(top.slice(top.indexOf("@") + 1)) || !f?.varies?.some((d) => d !== "locale");
+      const locale = !f || isLocaleSpec(schema, f, top.slice(top.indexOf("@") + 1));
       fields[top] = parseValue(locale || !f ? { kind: "string" } : f.type, text);
       continue;
     }

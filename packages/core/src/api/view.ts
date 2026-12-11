@@ -195,7 +195,9 @@ export function sheetRows(project: Project, sheet: SheetId, from: number, count:
     if (issues?.length)
       row.issues = issues.flatMap((x) => {
         const col = x.at?.col === undefined ? null : colPos.get(x.at.col);
-        return col === undefined ? [] : [{ col, level: x.level, code: x.code, message: x.message }];
+        const one = (c: number | null) => ({ col: c, level: x.level, code: x.code, message: x.message });
+        if (col === undefined) return [];
+        return [one(col), ...(x.also ?? []).flatMap((c) => (colPos.has(c) ? [one(colPos.get(c)!)] : []))];
       });
     if (doc.rowFlags.get(r)?.has("keepHere")) row.keepHere = true;
     rows.push(row);

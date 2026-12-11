@@ -1172,14 +1172,16 @@ dimensions:
 
 ### 15.2 Fields that vary
 
-A field opts in with `varies` and lists the dimensions it varies by:
+Any field may have overrides: adding a column for one (`damage@ios`, `damage@>=1.4`) is all it takes (decided 2026-12-10). A field may also declare dimensions with `varies`, and then gets a column for each of their values on every sheet of its type:
 
 ```yaml
 Weapon:
   fields:
-    displayName: { type: string, varies: [locale] }
-    damage:      { type: int, varies: [platform, clientVersion] }
+    displayName: { type: string, varies: [locale] }   # displayName@fr, displayName@de, …
+    damage:      { type: int, varies: [platform] }    # damage@ios, damage@android, …
 ```
+
+Declaring is mostly for locale. Ordered dimensions can't be declared: a version override names a range (`>=1.4`), so those columns are added by hand, as needed.
 
 - **Base and overrides.** The cell holds the base value. Overrides are kept beside it, each keyed by a **condition**: `fr`, `ios`, `≥1.4`, or `ios ≥1.4` for two dimensions at once.
 - **On a sheet**, an override is shown one of two ways, and each sheet uses whichever reads better. Either way it is the same override, and both read and write the same thing; one field overridden for one condition in both places is an error.
@@ -1187,12 +1189,15 @@ Weapon:
   - **As an override row** (decided 2026-12-09): a row of the same type whose ID is the entity's ID, `@`, and the condition, such as `s3@>=1.4`. It fills in only the fields that change; a blank cell there is no override. This suits a change that comes with new entities, such as a process whose last step points at a step added in 1.4 (§15.3). Override rows may sit anywhere on the sheet: under their entity's row, or gathered in a block of one version's changes.
 - **Conditions are written** as dimension values and version bounds, separated by spaces: `ios`, `>=1.4`, `<2.0`, `ios >=1.4`, `>=1.4 <2.0`. `>=` is what's typed; the grid may show `≥`.
 - **In the form**, a field that varies shows its base value, plus a list of its overrides that can be expanded.
-- **Locale, as built** (2026-12-08): `varies: [locale]` is allowed only on `string` fields of types and traits, not on a struct's fields, and not yet on a singleton's.
-- **Override columns, as built** (2026-12-09):
-  - `varies` may name any of the schema's dimensions, on a field of any type of a type or trait (not a struct's, not yet a singleton's). An override column covers the whole field, in one cell, as a whole-column field's value is written.
-  - A column's condition may name only dimensions the field varies by, and is stored and shown in one order (`damage@ios >=1.4`, however it was typed). `field@x` is a translation when x is a locale, or when the field varies by locale alone.
-  - Through the API, `field@condition` is read and set like the field. Setting one adds its column after the sheet's last, as for translations; null takes it out.
-  - Validation checks each override as its field, reports `=BLANK()` on a required field, and reports each place two overrides overlap unsettled (`override.overlap`) once.
+- **Locale, as built** (2026-12-08): `varies: [locale]` is allowed only on `string` fields of types and traits, not on a struct's fields, and not yet on a singleton's. Since 2026-12-10, any `string` field may have translation columns without it.
+- **Override columns, as built** (2026-12-09, revised 2026-12-10):
+  - Any field of a type or trait (not a struct's, not yet a singleton's) may have override columns, of any of the schema's dimensions, declared or not. An override column covers the whole field, in one cell, as a whole-column field's value is written.
+  - `varies` may name locale (on text) and unordered dimensions. When a schema edit declares one, or gives a declared dimension a new value, each sheet with rows of the type gets the new columns just after the field's, blank; the schema preview says so. A column already there stays; one deleted by hand comes back only when declared afresh. Taking a declaration out leaves its columns, which still work.
+  - A column's condition is stored and shown in one order (`damage@ios >=1.4`, however it was typed). `field@x` is a translation when x is a locale, or when x is a bare word, the field is text and the schema has no dimension but locale.
+  - Through the API, `field@condition` is read and set like the field. Setting one adds its column just after the field's, as for translations; null takes it out.
+  - On a sheet, a field's column menu adds an override (typed condition) or a translation (a locale the sheet has no column for) beside it, and on a translation or override column, removes it with its values.
+  - The Schema page's forms edit dimensions: values, ordered or not and the versions' order, and for locale the base and each locale's fallback. A field's Varies is under More.
+  - Validation checks each override as its field, reports `=BLANK()` on a required field, and reports each place two overrides overlap unsettled (`override.overlap`) once, marking both cells.
   - The form lists a field's overrides under it, and adds one from the field's value.
   - Not yet: override rows, existence and containment (§15.3), the stale note (§15.4), reading in a context (get and query), and export per variant (§15.7).
 - **Each override is validated as the field is.** A blank is no override, so an override that removes a value, such as the last step losing its `next` in 2.0, is written `=BLANK()`: visible and deliberate.
@@ -1241,7 +1246,7 @@ Clearing the mark is an op: you confirm that the override still stands, or you e
 ### 15.5 Localization
 
 Localization is the `locale` dimension, plus the following:
-- **What varies.** A localized field is a `string` field with `varies: [locale]`. The base locale's value is the source text.
+- **What varies.** A localized field is a `string` field with `varies: [locale]`, or with a translation column on some sheet (2026-12-10). The base locale's value is the source text. Translator files and the export cover every localized field, on every sheet.
 - **Fallback.** A missing translation falls back through the locale's fallback chain to the base. A missing translation in a locale the project ships is a warning, never an error, so new text can land before it is translated.
 - **The planned `lockey` field type (§5.3) is dropped.** A project that keeps its text in one table does so with a type that has a localized `text` field, and points at it with `ref<…>`. The ref validation comes free.
 - **Export and import for translators.**

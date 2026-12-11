@@ -315,7 +315,7 @@ function Overrides(p: { schema: ResolvedSchema; def: FieldDef; base: unknown; li
             value={adding}
             spellCheck={false}
             aria-label={`Add an override of ${def.name}: where it holds`}
-            placeholder={`where: ${p.schema.dimensions.filter((d) => def.varies?.includes(d.name)).map((d) => (d.ordered ? `>=${d.values[d.values.length - 1]}` : d.values[0])).join(", ")}`}
+            placeholder={`where: ${p.schema.dimensions.map((d) => (d.ordered ? `>=${d.values[d.values.length - 1]}` : d.values[0])).join(" or ")}`}
             onChange={(e) => setAdding(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && add()}
           />

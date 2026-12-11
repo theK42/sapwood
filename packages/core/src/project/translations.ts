@@ -71,6 +71,20 @@ export function withBasis(format: Format | null | undefined, basis: string | nul
   return Object.keys(out).length ? out : null;
 }
 
+/**
+ * A type's localized fields, by field ID (§15.5): those declared to vary by locale, and any
+ * other text with a translation column on some sheet. Translator files and exports cover them.
+ */
+export function localizedFields(project: Project, type: string): ReadonlySet<string> {
+  const schema = project.schema;
+  const t = schema.types.get(type);
+  const out = new Set<string>();
+  if (!t || !schema.locale) return out;
+  for (const f of t.fields) if (f.def.varies?.includes("locale") && f.def.type.kind === "string") out.add(f.def.id);
+  for (const doc of project.doc.sheets.values()) if (doc.layouts.has(type)) for (const c of translationColumns(schema, doc, type)) out.add(c.field);
+  return out;
+}
+
 /** An entity's translations on its row, in its sheet's column order. */
 export function rowTranslations(project: Project, sheet: SheetId, row: RowId, type: string): Translation[] {
   const doc = project.doc.sheets.get(sheet);

@@ -5,7 +5,7 @@
 // likewise in fields' defaults. A new item has no ID: reading the YAML gives it one.
 
 import { reordered, type Where } from "./reorder.tsx";
-import type { EnumDef, FieldDef, FieldType, Schema, StructDef, TraitDef, TypeDef, UnionDef } from "@thek42/sapwood-core";
+import type { DimensionDef, EnumDef, FieldDef, FieldType, Schema, StructDef, TraitDef, TypeDef, UnionDef } from "@thek42/sapwood-core";
 
 export type Section = "types" | "traits" | "structs" | "unions" | "enums";
 export type Def = TypeDef | TraitDef | StructDef | UnionDef | EnumDef;
@@ -196,7 +196,7 @@ export function setRule(s: Schema, id: string, patch: Partial<Record<"type" | "s
 export const keyOf = (d: { id: string; name?: string }): string => d.id || `new:${d.name ?? ""}`;
 
 /** Put a definition, rule or wizard (by keyOf) just before or after another of its section. */
-export function moveDef(s: Schema, section: Section | "rules" | "wizards", key: string, target: string, where: Where): Schema {
+export function moveDef(s: Schema, section: Section | "rules" | "wizards" | "dimensions", key: string, target: string, where: Where): Schema {
   const n = copy(s);
   (n[section] as unknown) = reordered(n[section] as { id: string; name?: string }[], keyOf, key, target, where);
   return n;
@@ -207,5 +207,78 @@ export function moveField(s: Schema, section: WithFields, id: string, key: strin
   const n = copy(s);
   const d = defOf(n, section, id) as TypeDef | TraitDef | StructDef | undefined;
   if (d) d.fields = reordered(d.fields, keyOf, key, target, where);
+  return n;
+}
+
+// ------------------------------------------------------------ dimensions (DESIGN §15.1)
+
+/** A change to a dimension's properties: undefined takes one out. */
+export type DimensionPatch = { [K in Exclude<keyof DimensionDef, "id" | "name">]?: DimensionDef[K] | undefined };
+
+const dimOf = (s: Schema, id: string): DimensionDef | undefined => s.dimensions.find((d) => d.id === id);
+
+export function addDimension(s: Schema, name: string): Schema {
+  const n = copy(s);
+  n.dimensions.push(name === "locale" ? { id: "", name, values: ["en"], base: "en" } : { id: "", name, values: [] });
+  return n;
+}
+
+/** Take a dimension out, and the fields' declarations of it. */
+export function removeDimension(s: Schema, id: string): Schema {
+  const n = copy(s);
+  const d = dimOf(n, id);
+  if (!d) return s;
+  n.dimensions = n.dimensions.filter((x) => x.id !== id);
+  for (const f of allFields(n)) if (f.varies) {
+    f.varies = f.varies.filter((x) => x !== d.name);
+    if (!f.varies.length) delete f.varies;
+  }
+  return n;
+}
+
+/** Rename a dimension, and the fields' declarations of it. */
+export function renameDimension(s: Schema, id: string, to: string): Schema {
+  const n = copy(s);
+  const d = dimOf(n, id);
+  if (!d || d.name === to) return s;
+  for (const f of allFields(n)) if (f.varies) f.varies = f.varies.map((x) => (x === d.name ? to : x));
+  d.name = to;
+  return n;
+}
+
+/** Set a dimension's properties (not its name); undefined takes one out. */
+export function setDimension(s: Schema, id: string, patch: DimensionPatch): Schema {
+  const n = copy(s);
+  const d = dimOf(n, id) as unknown as Record<string, unknown> | undefined;
+  if (!d) return s;
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) delete d[k];
+    else d[k] = v;
+  }
+  return n;
+}
+
+/** Rename one of a dimension's values, in its base and fallbacks too. */
+export function renameDimensionValue(s: Schema, id: string, from: string, to: string): Schema {
+  const n = copy(s);
+  const d = dimOf(n, id);
+  if (!d) return s;
+  const r = (x: string) => (x === from ? to : x);
+  d.values = d.values.map(r);
+  if (d.base !== undefined) d.base = r(d.base);
+  if (d.fallback) d.fallback = Object.fromEntries(Object.entries(d.fallback).map(([k, v]) => [r(k), r(v)]));
+  return n;
+}
+
+/** Take out one of a dimension's values, and the fallbacks that name it. */
+export function removeDimensionValue(s: Schema, id: string, value: string): Schema {
+  const n = copy(s);
+  const d = dimOf(n, id);
+  if (!d) return s;
+  d.values = d.values.filter((x) => x !== value);
+  if (d.fallback) {
+    d.fallback = Object.fromEntries(Object.entries(d.fallback).filter(([k, v]) => k !== value && v !== value));
+    if (!Object.keys(d.fallback).length) delete d.fallback;
+  }
   return n;
 }
