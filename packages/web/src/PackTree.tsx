@@ -357,10 +357,10 @@ function RowMenu(p: { label: string; items: MenuItem[] }) {
     if (!open) return;
     const away = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
     const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    addEventListener("mousedown", away);
+    addEventListener("pointerdown", away, true);
     addEventListener("keydown", esc);
     return () => {
-      removeEventListener("mousedown", away);
+      removeEventListener("pointerdown", away, true);
       removeEventListener("keydown", esc);
     };
   }, [open]);

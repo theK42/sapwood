@@ -728,10 +728,10 @@ function SheetMenu(p: {
   useEffect(() => {
     const away = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && p.close();
     const esc = (e: KeyboardEvent) => e.key === "Escape" && p.close();
-    addEventListener("mousedown", away);
+    addEventListener("pointerdown", away, true);
     addEventListener("keydown", esc);
     return () => {
-      removeEventListener("mousedown", away);
+      removeEventListener("pointerdown", away, true);
       removeEventListener("keydown", esc);
     };
   });

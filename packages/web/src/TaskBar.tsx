@@ -306,8 +306,8 @@ function TasksMenu(p: Props) {
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && (setOpen(false), setNaming(false));
-    addEventListener("mousedown", close);
-    return () => removeEventListener("mousedown", close);
+    addEventListener("pointerdown", close, true);
+    return () => removeEventListener("pointerdown", close, true);
   }, [open]);
   const others = p.mine.filter((t) => t.id !== p.current?.id);
   const act = async (f: () => Promise<TaskInfo | null>) => {
