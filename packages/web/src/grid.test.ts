@@ -270,3 +270,15 @@ types:
     expect(g2.cell(0, 3).text).toBe("a");
   });
 });
+
+describe("grid edits run as core's sheet patch", () => {
+  it("commenting out an entity's main row takes its override rows along (§15.3), and marks overrides it writes (§15.4)", () => {
+    const schema = "dimensions:\n  platform: { values: [ios, android] }\ntypes:\n  Weapon: { fields: { damage: int } }\n";
+    const { project: p } = loadProject(schema, { sheets: [{ name: "W", layouts: { Weapon: ["damage"] }, rows: [["Weapon", "w1", 10], ["Weapon", "w1@ios", 12]] as never }] });
+    const g = new SheetGrid(p, p.sheetId("W"));
+    const { ops } = g.edit([{ row: 0, col: 0, input: "#Weapon" }]);
+    expect(ops.filter((o) => o.kind === "setCell").map((o) => (o as { content: { v: unknown } }).content.v)).toEqual(["#Weapon", "#Weapon"]);
+    const marked = g.edit([{ row: 0, col: 0, input: "Weapon" }, { row: 1, col: 2, input: "13" }]).ops;
+    expect(marked.some((o) => o.kind === "setFormat")).toBe(true);
+  });
+});

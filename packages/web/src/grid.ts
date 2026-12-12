@@ -6,8 +6,8 @@
 // rows or columns up to it first, in the same change.
 
 import {
-  ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, fullLayout, listText, numberToCol, OpError, Sapwood, SheetEditor, sheetLayout, validate,
-  type CellEdit, type ColId, type Edit, type FieldColumns, type FieldDef, type Format, type Issue, type Op, type Project, type Rect, type RowClass, type RowId, type RowIssue, type SheetId,
+  ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, fullLayout, listText, numberToCol, OpError, Sapwood, sheetLayout, validate,
+  type CellEdit, type ColId, type FieldColumns, type FieldDef, type Format, type Issue, type Op, type Project, type Rect, type RowClass, type RowId, type RowIssue, type SheetEdit, type SheetId,
 } from "@thek42/sapwood-core";
 import { inPanel, summary, type CellField } from "./panel.ts";
 import { LocalRows, type SheetRows } from "./view.ts";
@@ -410,14 +410,25 @@ export class SheetGrid {
     return `${numberToCol(col + 1)}${row + 1}`;
   }
 
-  /** The grid's edits, on the whole project: core's, as the server runs them too (a `sheet` patch). */
-  private editor(): SheetEditor {
-    return new SheetEditor(this.editable(), this.sheet);
+  /**
+   * A grid edit, on the whole project, as the server runs a `sheet` patch: core's editor, then
+   * what a change brings along (a translation's basis, an override's, a type's columns, an
+   * entity's override rows commented out with it). The ops, for the task.
+   */
+  private run(edit: SheetEdit): { ops: Op[] } {
+    const p = this.editable();
+    const s = p.wb.sheet(this.sheet);
+    try {
+      return { ops: new Sapwood(p).editSheet(s.name, edit, { pack: p.wb.packName(s.pack) }).ops };
+    } catch (e) {
+      if (e instanceof ApiError) throw new OpError(e.message); // the session says why
+      throw e;
+    }
   }
 
   /** Type these inputs, applying them to the project: the rows and columns they need first, then the cells, all or nothing. The ops, for the task. */
   edit(cells: readonly CellEdit[]): { ops: Op[] } {
-    return opsOf(this.editor().edit(cells));
+    return this.run({ kind: "cells", cells: [...cells] });
   }
 
   /** On a data sheet, columns A and B are the type and ID: they stay first (§6.2). */
@@ -434,17 +445,17 @@ export class SheetGrid {
 
   /** Insert `count` rows or columns before `at` (0-based; at the end is fine). Not before A or B on a data sheet. */
   insert(axis: Axis, at: number, count: number): { ops: Op[] } {
-    return opsOf(this.editor().insert(axis, at, count));
+    return this.run({ kind: "insert", axis, at, count });
   }
 
   /** Delete rows or columns. Formulas that pointed into them show #REF!. */
   remove(axis: Axis, from: number, count: number): { ops: Op[] } {
-    return opsOf(this.editor().remove(axis, from, count));
+    return this.run({ kind: "remove", axis, from, count });
   }
 
   /** Move `count` rows or columns at `from` so the first ends up at `to` (0-based), as Glide reports a drag. */
   move(axis: Axis, from: number, count: number, to: number): { ops: Op[] } {
-    return opsOf(this.editor().move(axis, from, count, to));
+    return this.run({ kind: "move", axis, from, count, to });
   }
 
   /**
@@ -483,22 +494,20 @@ export class SheetGrid {
     const list = [...indices];
     const at = this.movedTo(axis, list, before);
     if (at === null) return { ops: [], at: null };
-    const res = opsOf(this.editor().moveTo(axis, list, before));
+    const res = this.run({ kind: "moveTo", axis, indices: list, before });
     return { ...res, at: res.ops.length ? at : null };
   }
 
   /** Fill `to` from `from` (the fill handle, Ctrl+D, Ctrl+R): series carry on, the rest repeats (SheetEditor.fill). */
   fill(from: Rect, to: Rect): { ops: Op[] } {
-    return opsOf(this.editor().fill(from, to));
+    return this.run({ kind: "fill", from, to });
   }
 
   /** Set (or, with null, clear) format keys over a range; only cells the sheet has. */
   format(range: Rect, change: Format | null): { ops: Op[] } {
-    return opsOf(this.editor().format(range, change));
+    return this.run({ kind: "format", range, change });
   }
 }
-
-const opsOf = (edits: readonly Edit[]): { ops: Op[] } => ({ ops: edits.flatMap((x) => x.ops) });
 
 /** A steady color per type, for the type gutter and the header tint. */
 export function typeColor(type: string): string {

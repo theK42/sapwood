@@ -946,6 +946,35 @@ export class Sapwood {
    * project is now: the value of its field's next wider override, or the field's own. One
    * cleared loses its mark. Moves and other copies keep the marks they copy.
    */
+  /**
+   * Commenting out an entity's main row comments out its override rows too, and bringing it
+   * back brings them back when they were all commented out with it (§15.3). Rows the change
+   * itself comments out or in are left as it has them, and so is a lone override row.
+   */
+  private alongOps(toggled: readonly { sheet: SheetId; row: RowId }[]): Op[] {
+    this.project.readsAllPending();
+    const key = (at: { sheet: SheetId; row: RowId }) => `${at.sheet}|${at.row}`;
+    const written = new Set(toggled.map(key));
+    const out: Op[] = [];
+    const seen = new Set<string>();
+    for (const t of toggled) {
+      const e = this.project.rowView(t.sheet, t.row)?.entity;
+      if (!e || e.id === null || seen.has(`${e.type}|${e.id}`)) continue;
+      seen.add(`${e.type}|${e.id}`);
+      const rows = entitiesWithId(this.project, e.id).filter((r) => r.type === e.type);
+      const others = rows.filter((r) => !written.has(key(r.at)));
+      if (!others.length) continue;
+      // Whether this row stands for the entity: its main row, were the rows it's weighed against live.
+      const weighed = e.active ? rows : [e, ...others.filter((r) => r.active)];
+      const main = mainRow(this.schema, weighed.map((r) => ({ ...r, active: true })));
+      if (!main || key(main.at) !== key(e.at)) continue;
+      if (e.active && others.some((r) => r.active)) continue; // it wasn't commented out whole
+      for (const r of others)
+        if (r.active !== e.active) out.push(this.cellOp(r.at.sheet, r.at.row, this.colAt(r.at.sheet, 1), { v: e.active ? r.type : `#${r.type}` }));
+    }
+    return out;
+  }
+
   private stampOps(ops: readonly Op[]): Op[] {
     const cells = new Map<string, { sheet: SheetId; row: RowId; col: ColId }>();
     for (const op of ops) if (op.kind === "setCell" && !op.hidden) cells.set(`${op.sheet}|${op.row}|${op.col}`, op);
@@ -2080,6 +2109,16 @@ export class Sapwood {
       planned = plan();
       inverse = this.project.apply(planned.ops);
       if (!raw) {
+        // Entity rows it commented out or back in (§15.3): column A losing or gaining its `#`, and
+        // nothing else. What a cell held before is in the ops that undo the change.
+        const toggled: { sheet: SheetId; row: RowId }[] = [];
+        if (this.schema.dimensions.length)
+          for (const op of [...grown.inverses.flat(), ...inverse]) {
+            if (op.kind !== "setCell" || !this.project.wb.sheets.has(op.sheet) || op.col !== this.project.wb.sheet(op.sheet).cols.idAt(1)) continue;
+            const was = op.content && "v" in op.content ? op.content.v : undefined;
+            const now = this.project.doc.sheets.get(op.sheet)?.cells.literalAt(op.row, op.col);
+            if (typeof was === "string" && typeof now === "string" && was !== now && was.replace(/^#/, "") === now.replace(/^#/, "")) toggled.push({ sheet: op.sheet, row: op.row });
+          }
         // The rows whose column A it wrote: a cell written there, a sheet made, rows restored.
         const wb = this.project.wb;
         const written = new Map<SheetId, Set<RowId> | "all">();
@@ -2104,6 +2143,17 @@ export class Sapwood {
           throw e;
         }
         if (more.length) planned = { ...planned, ops: [...planned.ops, ...more] };
+        if (toggled.length) {
+          let along: Op[] = [];
+          try {
+            along = this.alongOps(toggled);
+            if (along.length) inverse = [...this.project.apply(along), ...inverse];
+          } catch (e) {
+            this.project.apply(inverse);
+            throw e;
+          }
+          if (along.length) planned = { ...planned, ops: [...planned.ops, ...along] };
+        }
         if (stamp && this.schema.dimensions.length) {
           // Overrides written remember what they replace, to go stale when it changes (§15.4).
           let marks: Op[] = [];
