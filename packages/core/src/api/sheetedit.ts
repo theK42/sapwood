@@ -79,8 +79,9 @@ export class SheetEditor {
   private get colIds(): readonly ColId[] {
     return this.project.wb.sheet(this.sheet).cols.liveIds();
   }
+  /** An arm's sheet (§15.6) has bound rows, as a data sheet does. */
   private get kind(): "data" | "scratch" {
-    return this.project.doc.sheets.get(this.sheet)!.kind;
+    return this.project.doc.sheets.get(this.sheet)!.kind === "scratch" ? "scratch" : "data";
   }
   private len(axis: Axis): number {
     const s = this.project.wb.sheet(this.sheet);

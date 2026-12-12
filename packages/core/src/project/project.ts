@@ -209,7 +209,7 @@ export interface ReadChanges {
  */
 /** Ops that change no sheet's or pack's name, place or existence, nor the schema: the rest move `Workbook.names` on. */
 const CELLS_AND_AXES: ReadonlySet<Op["kind"]> = new Set(["setCell", "setFormat", "insert", "purge", "delete", "restore", "move", "setRowFlag", "setLayout"]);
-const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent"]);
+const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent", "createExperiment", "removeExperiment", "setExperiment"]);
 /**
  * Past this many rows, ReadChanges says "all". Reading again only the rows changed costs about
  * what reading them all does, row for row (at 2M rows, about 0.3 s for 20k changed against 18 s
@@ -386,6 +386,7 @@ export class Project {
           ops.push({ kind: "createPack", pack: x.id, name: x.name, parent: x.parent });
           placed.add(x.id);
         }
+    for (const x of doc.experiments.values()) ops.push({ kind: "createExperiment", experiment: x.id, name: x.name, state: x.state, arms: x.arms.map((a) => ({ ...a })) });
     for (const s of doc.sheets.values()) {
       ops.push({ kind: "createSheet", sheet: s.id, name: s.name, pack: s.pack, sheetKind: s.kind });
       for (const axis of ["row", "col"] as const) {
@@ -561,6 +562,10 @@ export class Project {
         return e.sheetsChanged(); // SHEET("Pack/Sheet")
       case "setPackParent":
         return e.setPackParent(op.pack, op.parent);
+      case "createExperiment":
+      case "removeExperiment":
+      case "setExperiment":
+        return this.syncArms();
       case "addSchema":
       case "removeSchema":
       case "setSchema":
@@ -580,6 +585,15 @@ export class Project {
   }
 
   /** The workbook's sheets and packs in the document's order (which orderSheet and orderPack set). */
+  /** The workbook's arm packs (§15.6), one for each arm of the document's experiments, under root. */
+  private syncArms(): void {
+    const want = new Set<string>();
+    for (const x of this.doc.experiments.values()) for (const a of x.arms) want.add(a.id);
+    for (const [id, p] of this.wb.packs) if (p.arm && !want.has(id)) this.wb.packs.delete(id);
+    for (const id of want) if (!this.wb.packs.has(id)) this.wb.packs.set(id, { id, name: id, parent: this.wb.root, arm: true });
+    this.engine.sheetsChanged();
+  }
+
   private syncOrder(): void {
     for (const [map, order] of [
       [this.wb.sheets, [...this.doc.sheets.keys()]],

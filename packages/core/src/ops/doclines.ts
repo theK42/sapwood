@@ -4,7 +4,7 @@
 //
 // Each line is one JSON value:
 //
-//   {"format":"sapwood-doc","version":2,"lines":true,"schema":…,"packs":[…]}   the header
+//   {"format":"sapwood-doc","version":3,"lines":true,"schema":…,"packs":[…],"experiments":[…]}   the header
 //   {"sheet":{"id","name","pack","kind","cols":{order,dead},"layouts":[…]}}     each sheet, then
 //   {"piece":<sheet id>,"rows":[…],"dead":[…],"cells":[[row,[[col,content],…]],…],
 //    "formats":[[row,[[col,format],…]],…],"rowFlags":[[row,[flag,…]],…]}        its rows, in pieces
@@ -20,7 +20,7 @@ import type { RowId, SheetId, SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
 import { emptySchema, type Schema } from "../schema/model.ts";
 import { CellStore } from "./cellstore.ts";
-import { type AxisDoc, type Doc, DOC_VERSION, docFromJson, type Format, formatInterner, type PackDoc, type RowFlag, type SheetDoc, splitCellKey, upgradeDocJson } from "./doc.ts";
+import { type AxisDoc, copyExperiment, type Doc, DOC_VERSION, docFromJson, type ExperimentDoc, type Format, formatInterner, type PackDoc, type RowFlag, type SheetDoc, splitCellKey, upgradeDocJson } from "./doc.ts";
 
 /** About how many rows a piece holds. */
 export const PIECE_ROWS = 2048;
@@ -33,6 +33,7 @@ export interface DocHeaderLine {
   lines: true;
   schema: Schema;
   packs: PackDoc[];
+  experiments?: ExperimentDoc[];
 }
 
 export interface SheetLine {
@@ -91,7 +92,7 @@ function byRow<V>(m: Map<string, V>, colIndex: Map<string, number>): Map<string,
 
 /** The header line's value. */
 export function docHeader(doc: Doc): DocHeaderLine {
-  return { format: "sapwood-doc", version: DOC_VERSION, lines: true, schema: doc.schema, packs: [...doc.packs.values()].map((p) => ({ ...p })) };
+  return { format: "sapwood-doc", version: DOC_VERSION, lines: true, schema: doc.schema, packs: [...doc.packs.values()].map((p) => ({ ...p })), experiments: [...doc.experiments.values()].map(copyExperiment) };
 }
 
 /** The document's lines, each a JSON string without its newline, made one at a time. */
@@ -164,7 +165,7 @@ export function docFromLines(lines: Iterable<string>): Doc {
     if (!doc) {
       if (j.lines !== true) throw new Error("Not a Sapwood document in lines");
       const h = upgradeDocJson({ ...j, sheets: [] }) as unknown as DocHeaderLine;
-      doc = { schema: { ...emptySchema(), ...h.schema }, packs: new Map(h.packs.map((p) => [p.id, { ...p }])), sheets: new Map() };
+      doc = { schema: { ...emptySchema(), ...h.schema }, packs: new Map(h.packs.map((p) => [p.id, { ...p }])), sheets: new Map(), experiments: new Map((h.experiments ?? []).map((x) => [x.id, copyExperiment(x)])) };
       continue;
     }
     if ("sheet" in j) {

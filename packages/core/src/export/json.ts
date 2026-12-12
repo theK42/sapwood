@@ -631,7 +631,7 @@ function sorted<V>(m: Map<string, V>, f: (v: V, k: string) => JsonOut): { [k: st
 
 function treeOrder(project: Project): PackId[] {
   const kids = new Map<PackId | null, PackId[]>();
-  for (const p of project.wb.packs.values()) kids.set(p.parent, [...(kids.get(p.parent) ?? []), p.id]);
+  for (const p of project.wb.projectPacks()) kids.set(p.parent, [...(kids.get(p.parent) ?? []), p.id]);
   const out: PackId[] = [];
   const walk = (id: PackId) => {
     out.push(id);

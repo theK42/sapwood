@@ -129,7 +129,7 @@ export function SchemaPage(p: Props) {
             <SchemaForms
               schema={parsed.schema}
               applied={project.doc.schema}
-              packs={[...project.wb.packs.values()].map((x) => x.name)}
+              packs={project.wb.projectPacks().map((x) => x.name)}
               canEdit={p.canEdit}
               change={change}
               selected={selected}

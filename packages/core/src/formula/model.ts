@@ -293,10 +293,16 @@ export interface Pack {
   id: PackId;
   name: string;
   parent: PackId | null;
+  /**
+   * An experiment's arm (§15.6), here so its sheets' formulas find sheets as a pack under root
+   * does: their own arm's, then the base's root. Not a pack of the project: the pack tree, export
+   * and moves leave it out.
+   */
+  arm?: true;
 }
 
 /** DESIGN §6.1: data sheets have bound rows (column A type, column B ID); scratch sheets don't. */
-export type SheetKind = "data" | "scratch";
+export type SheetKind = "data" | "scratch" | "arm";
 
 export interface Sheet {
   id: SheetId;
@@ -335,6 +341,11 @@ export class Workbook {
     if (!this.packs.has(parent)) throw new Error(`no pack ${parent}`);
     this.packs.set(id, { id, name, parent });
     return id;
+  }
+
+  /** The project's packs, without experiments' arms (§15.6). */
+  projectPacks(): Pack[] {
+    return [...this.packs.values()].filter((p) => !p.arm);
   }
 
   packByName(name: string): Pack | undefined {

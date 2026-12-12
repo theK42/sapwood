@@ -1376,7 +1376,7 @@ export class Sapwood {
       if (id === wb.root) throw new ApiError("bad-value", "The root pack can't be deleted");
       // The pack and those inside it, deepest last, so they're removed deepest first.
       const packs: PackId[] = [id];
-      for (let i = 0; i < packs.length; i++) for (const p of wb.packs.values()) if (p.parent === packs[i]) packs.push(p.id);
+      for (let i = 0; i < packs.length; i++) for (const p of wb.projectPacks()) if (p.parent === packs[i]) packs.push(p.id);
       const inside = new Set(packs);
       const sheets = [...wb.sheets.values()].filter((s) => inside.has(s.pack)).map((s) => s.id);
       this.refuseReaders(new Set(sheets), `Sheets in ${name} are read by formulas outside it`);
@@ -1694,7 +1694,7 @@ export class Sapwood {
     const sheets: string[] = [];
     // The steps: packs, then sheets, each only if it isn't there.
     for (const p of plan.packs) {
-      if ([...wb.packs.values()].some((x) => x.name === p.name)) continue;
+      if (wb.projectPacks().some((x) => x.name === p.name)) continue;
       if (p.name === "" || p.name.includes("/")) throw new ApiError("bad-value", `A pack's name is non-empty text without a / (got "${p.name}")`);
       let id = p.name;
       for (let i = 1; this.project.doc.packs.has(id); i++) id = `p${wb.idSalt}${i}`;
@@ -1814,7 +1814,7 @@ export class Sapwood {
       }
     if (pack === null) {
       const here = new Set([...all.values()].map((n) => formById(this.project, n.id, n.type)?.pack));
-      pack = ([...wb.packs.values()].find((x) => !here.has(x.id)) ?? [...wb.packs.values()][0]!).name;
+      pack = (wb.projectPacks().find((x) => !here.has(x.id)) ?? wb.projectPacks()[0]!).name;
     }
     const to = pack;
     const offers = new Map<string, MoveOffer>();

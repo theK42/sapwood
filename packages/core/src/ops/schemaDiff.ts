@@ -153,7 +153,7 @@ export function schemaChanges(cur: Schema, next: Schema): { ops: Op[]; notes: st
   }
   // Then the order: in each section and each owner's fields, the nodes not in the longest run
   // already in order go, one by one in the new order, after the one before them there.
-  const doc = { schema: cur, packs: new Map(), sheets: new Map() };
+  const doc = { schema: cur, packs: new Map(), sheets: new Map(), experiments: new Map() };
   applyOps(doc, ops);
   const parents: SchemaParent[] = [...SECTIONS, ...SECTIONS.filter((s) => WITH_FIELDS.has(s)).flatMap((s) => (next[s] as unknown as SchemaDef[]).map((d) => d.id))];
   for (const parent of parents) {

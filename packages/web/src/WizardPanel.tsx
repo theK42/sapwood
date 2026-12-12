@@ -116,7 +116,7 @@ export function WizardPanel(p: Props) {
                 <label key={n} className="vf-row">
                   <span className="vf-name">{n}</span>
                   <select value={String(params[n] ?? w.params[n]!.default ?? "root")} onChange={(e) => setParams({ ...params, [n]: e.target.value })}>
-                    {[...project.wb.packs.values()].map((x) => (
+                    {project.wb.projectPacks().map((x) => (
                       <option key={x.id}>{x.name}</option>
                     ))}
                   </select>
