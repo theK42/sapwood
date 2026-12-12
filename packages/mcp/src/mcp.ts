@@ -98,6 +98,7 @@ const PATCH = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("set"),
     id: z.string(),
+    type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
     fields: fields.describe('Fields to change; the rest stay. "$id" renames the entity (mentions are rewritten), "$active": false comments it out. "name@fr" is a translation; "$confirmed": ["name@fr"] says a stale one still stands. "damage@ios" or "damage@ios >=1.4" is an override; null takes it out. "$where": ">=1.4" makes it exist only there (null: everywhere).'),
     force: z.boolean().optional().describe("Overwrite a field backed by a formula"),
   }),
@@ -109,7 +110,7 @@ const PATCH = z.discriminatedUnion("op", [
     pack: z.string().optional(),
     after: z.string().optional().describe("Put it right after this entity"),
   }),
-  z.object({ op: z.enum(["commentOut", "uncomment", "delete"]), id: z.string() }),
+  z.object({ op: z.enum(["commentOut", "uncomment", "delete"]), id: z.string(), type: z.string().optional().describe("The entity's type, when entities of several types share the ID") }),
   z.object({
     op: z.literal("setSingleton"),
     type: z.string().describe("The singleton's type: singletons have no ID"),
@@ -203,6 +204,7 @@ const INSTRUCTIONS = `Sapwood holds a game's data: entities of types the schema 
 - Change things with patch: a list of patches applied all or nothing, as one change. Prefer one patch call with several patches to many calls.
 - Localized fields (the schema's locale dimension; a text field with varies: [locale], or with a translation column): the field holds the base locale's text, and each other locale's translation is "field@locale" ("displayName@fr"), read and set like a field. A list<string> field can be localized too: each locale's translation is a whole list ("words@ja": ["…"]). "$stale" lists translations made from text that has since changed: fix them, or confirm they still stand with "$confirmed": ["displayName@fr"] in a set. get and query take a locale to see the text as players of it do, fallbacks applied.
 - Overrides (any field, by the schema's platform, clientVersion or other dimensions; no declaration needed): the field holds the base value, and "field@condition" its value where the condition holds, read and set like the field: "damage@ios", "damage@>=1.4" (from 1.4 on), "damage@<2.0", "damage@ios >=1.4". The most specific that holds wins. Two that overlap with neither inside the other ("damage@ios" and "damage@>=1.4") are an error until one for the overlap ("damage@ios >=1.4") is added. {"$formula": "=BLANK()"} takes the value away where it holds; null removes the override. An entity can also exist only in some places: "$where" says where (">=1.4", "ios"), absent for everywhere; set it, or give it on create, to change that.
+- IDs are unique within a type (and more widely where the schema's idScope says): two types may share one. When they do, get and patches naming the entity by ID need its "type", and ENTITY("fire", "Item") says which in a formula.
 - Types with ids: auto (array tables) have no IDs to give: create them without $id; each has a hidden $id ("~…") to get or set it by, which can't be renamed, and nothing may refer to it.
 - Packs: entities in a pack may refer to entities in it and in the packs above it, not below. To add content in a new pack (a DLC), make the pack and a sheet in it (createPack, createSheet), then create entities with that sheet and pack. Making a pack needs a Developer's token.
 - Wizards (the schema's wizards section) make several entities, sheets or packs at once from a few parameters. Run one with patch's runWizard, after wizard_preview shows what it makes. To write or change one, read wizard_guide, then apply_schema.
@@ -270,10 +272,11 @@ export function createServer(conn: Connection): McpServer {
       inputSchema: {
         id: z.string().describe("The entity's ID, or a singleton's type"),
         locale: z.string().optional().describe("See its localized fields as this locale's players do, fallbacks applied"),
+        type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
       },
       annotations: READ,
     },
-    guard(async ({ id, locale }) => json(await conn.backend().get(id, locale))),
+    guard(async ({ id, locale, type }) => json(await conn.backend().get(id, locale, type))),
   );
 
   server.registerTool(

@@ -114,10 +114,10 @@ function entityRows(project: Project, e: Entity): Entity[] {
  * order, or the first commented-out one. Null if there's none; undefined while a full
  * validation is due (the rows come from it).
  */
-export function formById(project: Project, id: string): FormJson | null | undefined {
+export function formById(project: Project, id: string, type?: string): FormJson | null | undefined {
   const c = idCandidates(project, id);
   if (!c) return undefined;
-  const found = c.defining.map((at) => project.rowView(at.sheet, at.row)?.entity).filter((e): e is Entity => !!e);
+  const found = c.defining.map((at) => project.rowView(at.sheet, at.row)?.entity).filter((e): e is Entity => !!e && (type === undefined || e.type === type));
   const first = found.find((x) => x.active) ?? found[0];
   return first ? formAt(project, first.at.sheet, first.at.row) : null;
 }

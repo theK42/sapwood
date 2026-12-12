@@ -223,6 +223,14 @@ function SettingsForm(p: Props) {
           <TextBox value={s.idPattern ?? ""} readOnly={ro} check={patternProblem} set={(v) => p.change(setSettings(p.schema, { idPattern: v.trim() || undefined }))} />
           <span className="muted small">what every type's IDs must match: identifier, or a regex; blank for any ID without @. A type's own ID pattern replaces it (any for none).</span>
         </label>
+        <label className="vf-row">
+          <span className="vf-name">IDs unique</span>
+          <select disabled={ro} value={s.idScope ?? "type"} onChange={(e) => p.change(setSettings(p.schema, { idScope: e.target.value === "type" ? undefined : e.target.value }))}>
+            <option value="type">within each type</option>
+            <option value="universal">among every entity</option>
+          </select>
+          <span className="muted small">within each type, entities of two types may share an ID, and a ref finds the one of a type it may point at. A type or trait can say otherwise.</span>
+        </label>
       </div>
     </div>
   );
@@ -248,13 +256,13 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
           <>
             <label className="vf-row">
               <span className="vf-name">Singleton</span>
-              <input type="checkbox" disabled={ro} checked={!!(def as TypeDef).singleton} onChange={(e) => set({ singleton: e.target.checked || undefined, pack: e.target.checked ? (def as TypeDef).pack : undefined })} />
+              <input type="checkbox" disabled={ro} checked={!!(def as TypeDef).singleton} onChange={(e) => set({ singleton: e.target.checked || undefined, pack: e.target.checked ? (def as TypeDef).pack : undefined, ...(e.target.checked ? { idScope: undefined, idPattern: undefined, ids: undefined, split: undefined } : {}) })} />
               <span className="muted small">one per branch, with no ID (fields as rows)</span>
             </label>
             {!(def as TypeDef).singleton && (
               <label className="vf-row">
                 <span className="vf-name">Automatic IDs</span>
-                <input type="checkbox" disabled={ro} checked={(def as TypeDef).ids === "auto"} onChange={(e) => set(e.target.checked ? { ids: "auto", idPattern: undefined } : { ids: undefined, split: undefined })} />
+                <input type="checkbox" disabled={ro} checked={(def as TypeDef).ids === "auto"} onChange={(e) => set(e.target.checked ? { ids: "auto", idPattern: undefined, idScope: undefined } : { ids: undefined, split: undefined })} />
                 <span className="muted small">an array: rows have no IDs to type, nothing refers to them, and they export as an array in sheet order</span>
               </label>
             )}
@@ -276,6 +284,17 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
                 <span className="muted small">identifier, a regex, or any; blank for the project's{settingsOf(schema).idPattern ? ` (${settingsOf(schema).idPattern})` : ""}</span>
               </label>
             )}
+            {!(def as TypeDef).singleton && (def as TypeDef).ids !== "auto" && (
+              <label className="vf-row">
+                <span className="vf-name">IDs unique</span>
+                <select disabled={ro} value={(def as TypeDef).idScope ?? ""} onChange={(e) => set({ idScope: e.target.value || undefined })}>
+                  <option value="">as the project says ({settingsOf(schema).idScope === "universal" ? "among every entity" : "within each type"})</option>
+                  <option value="type">within this type</option>
+                  <option value="universal">among every entity</option>
+                </select>
+                <span className="muted small">among every entity: no entity of any type may share one of its IDs</span>
+              </label>
+            )}
             {(def as TypeDef).singleton && (
               <label className="vf-row">
                 <span className="vf-name">Pack</span>
@@ -287,6 +306,13 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
               </label>
             )}
           </>
+        )}
+        {sel.section === "traits" && (
+          <label className="vf-row">
+            <span className="vf-name">Unique IDs</span>
+            <input type="checkbox" disabled={ro} checked={(def as TraitDef).idScope === "trait"} onChange={(e) => set({ idScope: e.target.checked ? "trait" : undefined })} />
+            <span className="muted small">no two of its entities share an ID, whatever their types, so a ref to it needs only the ID</span>
+          </label>
         )}
         {(sel.section === "types" || sel.section === "traits") && (
           <Names

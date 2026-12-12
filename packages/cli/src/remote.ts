@@ -208,10 +208,11 @@ export class RemoteBackend implements Backend {
     this.resolved = undefined;
   }
 
-  async get(id: string, locale?: string): Promise<Readable> {
+  async get(id: string, locale?: string, type?: string): Promise<Readable> {
     const p = await this.readPlace();
+    const q = [...(locale === undefined ? [] : [`locale=${enc(locale)}`]), ...(type === undefined ? [] : [`type=${enc(type)}`])];
     try {
-      return await this.client.json<EntityJson>("GET", `${p}/entities/${enc(id)}${locale === undefined ? "" : `?locale=${enc(locale)}`}`);
+      return await this.client.json<EntityJson>("GET", `${p}/entities/${enc(id)}${q.length ? `?${q.join("&")}` : ""}`);
     } catch (e) {
       if (e instanceof ServerError && e.code === "singleton") return this.client.json("GET", `${p}/singletons/${enc(id)}`);
       throw e;

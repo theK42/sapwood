@@ -8,6 +8,8 @@ import type { FieldDef, FormJson, JsonValue, Patch, ResolvedSchema } from "@thek
 /** What a write needs of each: its ID, and whether it's active. */
 export interface Marked {
   id: string | null;
+  /** Its type: types may share an ID (§5.2). */
+  type?: string;
   active: boolean;
 }
 
@@ -82,14 +84,14 @@ export function setAll(entities: readonly Marked[], field: string, value: unknow
   const skip = new Set(computed);
   return entities
     .filter((e) => e.id !== null && !skip.has(e.id))
-    .map((e) => ({ op: "set", id: e.id!, fields: { [field]: value === undefined ? null : (value as JsonValue) } }) as Patch);
+    .map((e) => ({ op: "set", id: e.id!, ...(e.type ? { type: e.type } : {}), fields: { [field]: value === undefined ? null : (value as JsonValue) } }) as Patch);
 }
 
 /** The patches that comment out (or uncomment) each of them, or set their "don't suggest moving" mark. */
 export function markAll(entities: readonly Marked[], what: "active" | "keepHere", on: boolean): Patch[] {
   return entities
     .filter((e) => e.id !== null && (what === "keepHere" || e.active !== on))
-    .map((e) => ({ op: "set", id: e.id!, fields: { [what === "active" ? "$active" : "$keepHere"]: on } }) as Patch);
+    .map((e) => ({ op: "set", id: e.id!, ...(e.type ? { type: e.type } : {}), fields: { [what === "active" ? "$active" : "$keepHere"]: on } }) as Patch);
 }
 
 /** A short list of the different values: "10, 20, 35 and 2 more"; blank as "blank". */

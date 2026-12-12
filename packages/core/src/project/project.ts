@@ -349,6 +349,15 @@ export class Project {
     // How a field's literals read in formulas (DESIGN §5.3): dates and durations as numbers,
     // text-like fields as typed. Read from the schema as it is, so schema edits need only a recalc.
     this.engine.setFieldKinds((type, field) => fieldKindOf(this.schema.types.get(type)?.fieldByName.get(field)?.def.type.kind));
+    // ENTITY(id, "Trait") and REFS find entities by these: types may share an ID (§5.2).
+    this.engine.setTypeInfo({
+      traits: (type) => this.schema.types.get(type)?.traits,
+      refTargets: (type, field) => {
+        let t = this.schema.types.get(type)?.fieldByName.get(field)?.def.type;
+        if (t?.kind === "list") t = t.of;
+        return t?.kind === "ref" ? t.targets : undefined;
+      },
+    });
   }
 
   /** A project showing a document. The engine is built from it, and everything recalculates. */

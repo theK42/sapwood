@@ -335,8 +335,14 @@ interface EvalScope {
   hostSheet: SheetId | null;
   /** Pack whose reach applies; null for rules, which may read anything. */
   reachFrom: PackId | null;
-  ruleEntity: string | null;
+  ruleEntity: RuleEntity | null;
   collect: Collect | null;
+}
+
+/** The entity a rule is checked for: IDs are unique within a type, not across types (§5.2). */
+export interface RuleEntity {
+  id: string;
+  type: string;
 }
 
 const NUMBER_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
@@ -451,6 +457,22 @@ export class Engine {
   }
 
   private fieldKind: (type: string, field: string) => FieldKind = () => "other";
+  /** The traits a type includes (ENTITY(id, "Trait")), and the types a ref field refers to (REFS). */
+  private typeInfo: { traits: (type: string) => ReadonlySet<string> | undefined; refTargets: (type: string, field: string) => readonly string[] | "any" | undefined } = {
+    traits: () => undefined,
+    refTargets: () => undefined,
+  };
+
+  /** Set what typeInfo knows; read as formulas evaluate, so it may follow a schema that changes. */
+  setTypeInfo(info: Engine["typeInfo"]): void {
+    this.typeInfo = info;
+  }
+
+  /** Whether an entity of `type` is one of `names` (types or traits). */
+  private isOf(type: string, names: string | readonly string[]): boolean {
+    const want = typeof names === "string" ? [names] : names;
+    return want.some((n) => n === type || this.typeInfo.traits(type)?.has(n) === true);
+  }
 
   /** Set how each field's literal cells read in formulas (FieldKind); everything recalculates. */
   setFieldKinds(kind: (type: string, field: string) => FieldKind): void {
@@ -1136,7 +1158,12 @@ export class Engine {
   }
 
   /** Evaluate a validation rule (§5.7) for one entity, or globally when `entity` is null. */
-  evalRule(text: string, entity: string | null = null): Value {
+  evalRule(text: string, entity: RuleEntity | string | null = null): Value {
+    if (typeof entity === "string") {
+      const rec = this.findEntity(entity);
+      if (isErr(rec)) return rec;
+      entity = { id: rec.id, type: rec.type };
+    }
     return this.ruleEvaluator(text)(entity);
   }
 
@@ -1144,7 +1171,7 @@ export class Engine {
    * A validation rule (§5.7), parsed once, to evaluate for entity after entity (or globally,
    * for null) while nothing is edited: parsing it for each is most of the time on a large project.
    */
-  ruleEvaluator(text: string): (entity: string | null) => Value {
+  ruleEvaluator(text: string): (entity: RuleEntity | null) => Value {
     this.flush();
     const raw = parseFormula(text, { mode: "rule" });
     // Rules contain no cell references, so binding needs no real host.
@@ -1152,7 +1179,7 @@ export class Engine {
     return (entity) => this.evalBound(expr, entity);
   }
 
-  private evalBound(expr: Expr, entity: string | null): Value {
+  private evalBound(expr: Expr, entity: RuleEntity | null): Value {
     this.flush();
     const saved = this.scope;
     this.scope = { owner: null, hostSheet: null, reachFrom: null, ruleEntity: entity, collect: null };
@@ -1337,7 +1364,7 @@ export class Engine {
       const same = this.entities.get(lower)!;
       if (same.length > 1) {
         pushAll(this.pending, this.entWatch.get(lower) ?? []);
-        this.dupWinner.set(lower, `>${this.firstInDocument(same).row}`);
+        this.dupWinner.set(lower, this.winners(same));
       }
     }
   }
@@ -2223,8 +2250,9 @@ export class Engine {
       }
     },
     apply: (fn, args) => this.invoke(fn, args.map((value) => ({ value }))),
-    entity: (id) => this.entity(id),
-    entityField: (id, field) => this.entityField(id, field),
+    entity: (id, types) => this.entity(id, types),
+    entityField: (id, field, types) => this.entityField(id, field, types),
+    refTargets: (field) => (this.scope.ruleEntity ? this.typeInfo.refTargets(this.scope.ruleEntity.type, field) : undefined),
     area: (e, rows, cols) => {
       if (e.k !== "ref" && e.k !== "range") return null;
       if (!this.wb.sheets.has(e.sheet)) return err("#REF!");
@@ -2353,7 +2381,7 @@ export class Engine {
         const b = this.env ? this.lookup(e.name) : undefined;
         if (b) return this.read(b);
         return this.scope.ruleEntity !== null
-          ? this.entityField(this.scope.ruleEntity, e.name)
+          ? this.entityField(this.scope.ruleEntity.id, e.name, [this.scope.ruleEntity.type])
           : new FError("#NAME?", `Unknown name '${e.name}'`);
       }
       case "call":
@@ -2361,7 +2389,7 @@ export class Engine {
       case "field": {
         const base = this.eval(e.e);
         if (isErr(base)) return base;
-        return isEntity(base) ? this.entityField(base.id, e.field) : err("#VALUE!");
+        return isEntity(base) ? this.entityField(base.id, e.field, [base.type]) : err("#VALUE!");
       }
       case "neg":
       case "pct": {
@@ -2648,8 +2676,8 @@ export class Engine {
    * first in document order, as ENTITY(id) would, and depends on that ID.
    */
   private columnValue(rec: EntityRec, field: string, col: Exclude<ColumnOf, null>): Value {
-    if (this.dupIds.size > 0 && this.dupIds.has(rec.lower) && this.entities.get(rec.lower)!.filter((r) => r.id === rec.id).length > 1)
-      return this.entityField(rec.id, field);
+    if (this.dupIds.size > 0 && this.dupIds.has(rec.lower) && this.entities.get(rec.lower)!.filter((r) => r.id === rec.id && r.type === rec.type).length > 1)
+      return this.entityField(rec.id, field, [rec.type]);
     if (field === "id") return rec.id;
     if (col.k === "value") return col.v;
     const x = this.entryAt(col.sheet, rec.row, col.col);
@@ -2758,7 +2786,7 @@ export class Engine {
       this.rebuilding = false;
     }
     this.dupWinner = new Map();
-    for (const [k, l] of this.entities) if (l.length > 1) this.dupWinner.set(k, `>${this.firstInDocument(l).row}`);
+    for (const [k, l] of this.entities) if (l.length > 1) this.dupWinner.set(k, this.winners(l));
     const affected: Key[] = [];
     for (const id of new Set([...before.keys(), ...this.entities.keys()])) {
       if (before.get(id) === this.entitySig(this.entities.get(id)) + (this.dupWinner.get(id) ?? "")) continue;
@@ -2784,19 +2812,36 @@ export class Engine {
     return (l ?? []).map((r) => `${r.id}|${r.type}|${r.sheet}|${r.row}|${this.wb.sheets.get(r.sheet)?.pack}`).join(";");
   }
 
-  private findEntity(id: string): EntityRec | FError {
+  /**
+   * The entity with an ID, of one of `types` (types or traits) if given. Types may share an ID
+   * (§5.2): found in more than one, the ID alone doesn't say which, and that's an error.
+   */
+  private findEntity(id: string, types?: string | readonly string[] | "any"): EntityRec | FError {
     this.scope.collect?.ents.add(id.toLowerCase());
     if (this.scope.collect) this.scope.collect.usesIndex = true;
     const list = this.entities.get(id.toLowerCase()) ?? [];
     const exact = list.filter((r) => r.id === id);
-    if (exact.length === 0) {
+    const of = types === undefined || types === "any" || exact.length === 0 ? exact : exact.filter((r) => this.isOf(r.type, types));
+    if (of.length === 0) {
+      if (exact.length) return new FError("#REF!", `"${id}" is a ${exact[0]!.type}, not ${typeof types === "string" ? types : (types as string[]).join(" or ")}`);
       const hint = list[0] ? ` (did you mean "${list[0].id}"?)` : "";
       return new FError("#REF!", `No entity "${id}"${hint}`);
     }
-    // A duplicate ID is a validation error; until it's fixed, the first in document order
-    // (sheet tabs, then rows) wins, however the index was built.
-    const rec = exact.length === 1 ? exact[0]! : this.firstInDocument(exact);
+    let rec = of[0]!;
+    if (of.length > 1) {
+      const kinds = [...new Set(of.map((r) => r.type))].sort();
+      if (kinds.length > 1) return new FError("#REF!", `"${id}" is the ID of a ${kinds.join(" and a ")}: say which, as ENTITY("${id}", "${kinds[0]}")`);
+      // A duplicate ID is a validation error; until it's fixed, the first in document order
+      // (sheet tabs, then rows) wins, however the index was built.
+      rec = this.firstInDocument(of);
+    }
     return this.checkReach(rec.sheet) ?? rec;
+  }
+
+  /** Which of an ID's records each type reads (the first of its type in document order), for noticing when that changes. */
+  private winners(recs: EntityRec[]): string {
+    const types = [...new Set(recs.map((r) => r.type))].sort();
+    return types.map((t) => `>${t}:${this.firstInDocument(recs.filter((r) => r.type === t)).row}`).join("");
   }
 
   private firstInDocument(recs: EntityRec[]): EntityRec {
@@ -2808,13 +2853,13 @@ export class Engine {
     });
   }
 
-  private entity(id: string): EntityValue | FError {
-    const rec = this.findEntity(id);
-    return isErr(rec) ? rec : { kind: "entity", id: rec.id };
+  private entity(id: string, types?: string): EntityValue | FError {
+    const rec = this.findEntity(id, types);
+    return isErr(rec) ? rec : { kind: "entity", id: rec.id, type: rec.type };
   }
 
-  private entityField(id: string, field: string): Value {
-    const rec = this.findEntity(id);
+  private entityField(id: string, field: string, types?: readonly string[] | "any"): Value {
+    const rec = this.findEntity(id, types);
     if (isErr(rec)) return rec;
     if (field === "id") return rec.id;
     const col = this.layouts.get(rec.sheet)?.get(rec.type)?.get(field);

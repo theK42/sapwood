@@ -1,5 +1,5 @@
 // The validation pipeline (DESIGN §8.4 step 3, §5.7):
-//   parse → presence and constraints → global ID uniqueness → refs → pack reach → custom rules.
+//   parse → presence and constraints → ID uniqueness (within each ID's scope) → refs → pack reach → custom rules.
 //
 // Inactive (commented-out) rows are skipped by every step except one: a ref that points
 // at an inactive entity is an error (§6.2).
@@ -8,8 +8,9 @@ import { idPatternFor, isValidId } from "../schema/model.ts";
 import type { PackId, RowId, SheetId } from "../formula/model.ts";
 import { numberToCol } from "../formula/parse.ts";
 import { display, isErr, scalar, toBool, type Value } from "../formula/values.ts";
+import type { RuleEntity } from "../formula/engine.ts";
 import { readPattern, type FieldDef, type FieldType, type RuleDef } from "../schema/model.ts";
-import { refAccepts } from "../schema/resolve.ts";
+import { idClash, refAccepts } from "../schema/resolve.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
 import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChanges, RowView, SingletonEntry } from "./project.ts";
 import { checkJsonSchema } from "./jsonSchema.ts";
@@ -409,7 +410,7 @@ export function validate(project: Project): Validation {
   const singletonRefs: RefUse[] = [];
   checkSingletons(project, singletons, issues, singletonRefs);
 
-  // ---- IDs: present, globally unique (case-insensitive, Q3)
+  // ---- IDs: present, unique within their scope (§5.2: a type, a trait, or every entity), case-insensitive (Q3)
   for (const e of byPos(h.idIssues.keys(), (e) => e.at)) for (const i of h.idIssues.get(e)!) issues.push(i);
 
   // ---- refs and pack reach (§5.3, §7.2)
@@ -843,13 +844,21 @@ function idIssues(project: Project, h: Held, e: Rec): Issue[] {
   }
   const list = idList(h, e.id.toLowerCase());
   const same = list.length === 1 ? list : list.filter((x) => x.active);
-  // An entity's rows (§15.3) are one each for where they hold, and of one type.
-  const clash = same.filter((x) => x !== e && (x.type !== e.type || x.id !== e.id || sameRowCondition(project.schema, x.cond, e.cond)));
+  // An entity's rows (§15.3) are one each for where they hold, and of one type. Other types may
+  // share its ID, unless one of them, or a trait of both, says IDs are unique more widely (§5.2).
+  const why = new Set<string>();
+  const clash = same.filter((x) => {
+    if (x === e) return false;
+    if (x.type === e.type) return x.id !== e.id || sameRowCondition(project.schema, x.cond, e.cond);
+    const w = idClash(project.schema, e.type, x.type);
+    if (w) why.add(w);
+    return w !== null;
+  });
   if (clash.length) {
     const others = clash.map((x) => `${x.type} on ${project.wb.sheet(x.at.sheet).name}`);
-    const exact = clash.every((x) => x.id === e.id);
+    if (!clash.every((x) => x.id === e.id)) why.add("IDs are unique regardless of case");
     const named = e.cond === undefined ? e.id : `${e.id}@${e.cond}`;
-    out.push({ level: "error", code: "id.duplicate", message: `ID "${named}" is also used by ${others.join(", ")}${exact ? "" : " (IDs are unique regardless of case)"}`, at: at() });
+    out.push({ level: "error", code: "id.duplicate", message: `ID "${named}" is also used by ${others.join(", ")}${why.size ? ` (${[...why].join("; ")})` : ""}`, at: at() });
   }
   if (e.active && e.layers && same.length > 1) out.push(...rowClashes(project, e, same, at));
   if (e.positional) out.push({ level: "warning", code: "id.positional", message: "This ID uses ROW() or COLUMN(): moving the row renames the entity", at: at() });
@@ -908,7 +917,15 @@ function rowClashes(project: Project, e: Rec, rows: readonly Rec[], at: () => Lo
 function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, boolean>, owner?: Rec): Issue | null {
   if (u.id.includes("@")) return { level: "error", code: "ref.condition", message: `${u.field}: refer to an entity by its plain ID, ${u.id.slice(0, u.id.indexOf("@"))}, not one of its override rows`, at: u.at };
   const list = idList(h, u.lower);
-  const exact = list.length === 1 ? (list[0]!.id === u.id ? list : []) : list.filter((x) => x.id === u.id);
+  let exact = list.length === 1 ? (list[0]!.id === u.id ? list : []) : list.filter((x) => x.id === u.id);
+  // Types may share an ID (§5.2): the ref means the one of a type it may point at, if any is.
+  if (exact.length > 1 && new Set(exact.map((x) => x.type)).size > 1) {
+    const ok = exact.filter((x) => refAccepts(project.schema, u.targets, x.type));
+    const kinds = [...new Set(ok.map((x) => x.type))].sort();
+    if (kinds.length > 1)
+      return { level: "error", code: "ref.ambiguous", message: `${u.field}: "${u.id}" is the ID of a ${kinds.join(" and a ")}, and the field may refer to either: narrow the ref's type, or give one of them another ID`, at: u.at };
+    if (ok.length) exact = ok;
+  }
   const target = exact.length > 1 ? mainRow(project.schema, exact) : exact[0];
   if (!target) {
     const near = list[0];
@@ -999,7 +1016,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 10; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated; 10: ids: auto
+export const CHECKS_VERSION = 11; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated; 10: ids: auto; 11: IDs unique within a type (idScope)
 
 /**
  * For the grid's "new in ≥1.4" mark (§15.3): a sheet's rows that are the main row of an entity
@@ -1592,7 +1609,7 @@ function heldActive(project: Project, h: Held): Rec[] {
 }
 
 /** Whether an entity's ID is the only active one: a rule checks only those. */
-const uniqueIn = (h: Held) => (e: RuleTarget) => e.id !== null && idList(h, e.id.toLowerCase()).filter((x) => x.active && x.cond === undefined).length === 1;
+const uniqueIn = (h: Held) => (e: RuleTarget) => e.id !== null && idList(h, e.id.toLowerCase()).filter((x) => x.active && x.cond === undefined && x.type === e.type).length === 1;
 
 function runRule(project: Project, r: RuleDef, active: readonly RuleTarget[], unique: (e: RuleTarget) => boolean): { issues: Issue[]; checked: number; entities: (RuleTarget | null)[] } {
   return drain(ruleSteps(project, r, active, unique));
@@ -1616,13 +1633,13 @@ function* ruleSteps(project: Project, r: RuleDef, active: readonly RuleTarget[],
   const entities: (RuleTarget | null)[] = [];
   const say = (i: Issue, entity: RuleTarget | null) => (issues.push(i), entities.push(entity));
   let checked = 0;
-  let evaluate: ((entity: string | null) => Value) | null = null;
+  let evaluate: ((entity: RuleEntity | null) => Value) | null = null;
   const run = (entity: RuleTarget | null) => {
     checked++;
     let v: Value;
     try {
       evaluate ??= project.engine.ruleEvaluator(r.expr);
-      v = evaluate(entity?.id ?? null);
+      v = evaluate(entity?.id == null ? null : { id: entity.id, type: entity.type });
     } catch (err) {
       say({ level: "error", code: "rule.invalid", message: `Rule ${r.id}: ${(err as Error).message}`, ...(entity ? { at: entity.at } : {}) }, entity);
       return;
@@ -1666,8 +1683,9 @@ export function* checkRuleSteps(project: Project, r: RuleDef): Generator<void, {
   } else {
     active = project.project().entities.filter((e) => e.active && e.cond === undefined);
     const count = new Map<string, number>();
-    for (const e of active) if (e.id !== null) count.set(e.id.toLowerCase(), (count.get(e.id.toLowerCase()) ?? 0) + 1);
-    unique = (e) => e.id !== null && count.get(e.id.toLowerCase()) === 1;
+    const key = (e: RuleTarget) => `${e.type}|${e.id!.toLowerCase()}`;
+    for (const e of active) if (e.id !== null) count.set(key(e), (count.get(key(e)) ?? 0) + 1);
+    unique = (e) => e.id !== null && count.get(key(e)) === 1;
   }
   return yield* ruleSteps(project, r, active, unique);
 }

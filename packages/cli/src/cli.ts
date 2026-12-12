@@ -60,8 +60,10 @@ A local project file
   init --sample [--force]         Start one from the KRBSG sample: a small space shooter's
                                   data, with traits, unions, rules and a wizard, to explore
 Data (on a server: reads show your current task, writes go into it)
-  get <id> [--locale <l>]         An entity, or a singleton by type name, as JSON; with
-                                  --locale, its text as that locale sees it
+  get <id> [--locale <l>] [--type <t>]
+                                  An entity, or a singleton by type name, as JSON; with
+                                  --locale, its text as that locale sees it; --type says
+                                  which when entities of several types share the ID
   query <type|trait> [--where <field><op><value>]… [--pack <p>] [--inactive] [--ids] [--locale <l>]
                                   Entities as JSON lines; ops = != < <= > >= ~
   set <id> <field>=<value>… [--force]
@@ -277,9 +279,9 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "get": {
-      const p = parse(args, { ...READ, locale: { type: "string" } });
+      const p = parse(args, { ...READ, locale: { type: "string" }, type: { type: "string" } });
       const [id] = positionals(p, ["id"]);
-      io.out(JSON.stringify(await backend(p, io).b.get(id!, p.values.locale as string | undefined), null, 2));
+      io.out(JSON.stringify(await backend(p, io).b.get(id!, p.values.locale as string | undefined, p.values.type as string | undefined), null, 2));
       return 0;
     }
 

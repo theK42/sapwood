@@ -203,13 +203,22 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     return out;
   };
 
+  /** A type's (or the settings') `idScope`: type or universal. */
+  const scope = (v: unknown, path: string): "type" | "universal" | undefined => {
+    if (v === undefined) return undefined;
+    if (v === "type" || v === "universal") return v;
+    issue(path, '"idScope" is type (IDs unique among its own entities) or universal (among every entity)');
+    return undefined;
+  };
   const settings = doc.settings;
   if (settings !== undefined && settings !== null) {
     if (!isObj(settings)) issue("settings", '"settings" must be a map');
     else {
-      unknownKeys(settings, ["idPattern"], "settings");
+      unknownKeys(settings, ["idPattern", "idScope"], "settings");
       const idPattern = optString(settings, "idPattern", "settings");
       if (idPattern !== undefined) schema.settings[0]!.idPattern = idPattern;
+      const idScope = scope(settings.idScope, "settings.idScope");
+      if (idScope !== undefined) schema.settings[0]!.idScope = idScope;
     }
   }
   for (const [name, v, path] of section("dimensions")) {
@@ -249,11 +258,15 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     schema.enums.push(e);
   }
   for (const [name, v, path] of section("traits")) {
-    unknownKeys(v, ["id", "description", "traits", "fields"], path);
+    unknownKeys(v, ["id", "description", "traits", "fields", "idScope"], path);
     const id = idOf(v, PREFIX.traits, path, priorDef("traits", name));
     const t: TraitDef = { id, name, traits: names(v.traits, `${path}.traits`), fields: fields(v.fields, `${path}.fields`, id) };
     const d = optString(v, "description", path);
     if (d !== undefined) t.description = d;
+    if (v.idScope !== undefined) {
+      if (v.idScope !== "trait") issue(`${path}.idScope`, '"idScope" is trait (IDs unique among all its entities), or left out');
+      else t.idScope = "trait";
+    }
     schema.traits.push(t);
   }
   for (const [name, v, path] of section("structs")) {
@@ -277,7 +290,7 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     schema.unions.push(u);
   }
   for (const [name, v, path] of section("types")) {
-    unknownKeys(v, ["id", "description", "traits", "fields", "singleton", "pack", "idPattern", "ids", "split"], path);
+    unknownKeys(v, ["id", "description", "traits", "fields", "singleton", "pack", "idPattern", "ids", "split", "idScope"], path);
     const id = idOf(v, PREFIX.types, path, priorDef("types", name));
     const t: TypeDef = { id, name, traits: names(v.traits, `${path}.traits`), fields: fields(v.fields, `${path}.fields`, id) };
     const d = optString(v, "description", path);
@@ -298,6 +311,8 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
       if (v.split !== "sheets" && v.split !== "packs") issue(`${path}.split`, '"split" is sheets (several sheets of one pack) or packs (any sheets)');
       else t.split = v.split;
     }
+    const idScope = scope(v.idScope, `${path}.idScope`);
+    if (idScope !== undefined) t.idScope = idScope;
     schema.types.push(t);
   }
   const rules = doc.rules;
@@ -411,7 +426,11 @@ export function formatSchema(s: Schema): string {
     for (const item of items) out.push(...body(item as never));
   };
   const settings = settingsOf(s);
-  if (settings.idPattern !== undefined) out.push("settings:", `  idPattern: ${q(settings.idPattern)}`);
+  if (settings.idPattern !== undefined || settings.idScope !== undefined) {
+    out.push("settings:");
+    if (settings.idPattern !== undefined) out.push(`  idPattern: ${q(settings.idPattern)}`);
+    if (settings.idScope !== undefined) out.push(`  idScope: ${settings.idScope}`);
+  }
   block("dimensions", s.dimensions, (d: DimensionDef) => {
     const parts = d.id ? [`id: ${q(d.id)}`] : [];
     if (d.ordered) parts.push("ordered: true");
@@ -443,7 +462,7 @@ export function formatSchema(s: Schema): string {
     // Nothing under it (new, so no ID yet, and no fields): still a map.
     return lines.length === 1 ? [`  ${x.name}: {}`] : lines;
   };
-  block("traits", s.traits, withFields("trait", (t: TraitDef) => (t.traits.length ? [`    traits: [${t.traits.map(q).join(", ")}]`] : [])));
+  block("traits", s.traits, withFields("trait", (t: TraitDef) => [...(t.idScope ? [`    idScope: ${t.idScope}`] : []), ...(t.traits.length ? [`    traits: [${t.traits.map(q).join(", ")}]`] : [])]));
   block("structs", s.structs, withFields("struct", () => []));
   block("unions", s.unions, (u: UnionDef) => {
     const parts = u.id ? [`id: ${q(u.id)}`] : [];
@@ -462,6 +481,7 @@ export function formatSchema(s: Schema): string {
       if (t.idPattern !== undefined) lines.push(`    idPattern: ${q(t.idPattern)}`);
       if (t.ids !== undefined) lines.push(`    ids: ${t.ids}`);
       if (t.split !== undefined) lines.push(`    split: ${t.split}`);
+      if (t.idScope !== undefined) lines.push(`    idScope: ${t.idScope}`);
       if (t.traits.length) lines.push(`    traits: [${t.traits.map(q).join(", ")}]`);
       return lines;
     }),

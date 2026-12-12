@@ -4,7 +4,7 @@
 // whatever it could resolve, so a schema editor can show every problem at once.
 
 import type { EnumDef, FieldDef, FieldType, Id, Schema, StructDef, TraitDef, TypeDef, UnionDef } from "./model.ts";
-import { formatType, isDimensionValue, isTranslatable, isOrderedValue, isValidName, parseType, PATTERNS, readPattern, settingsOf } from "./model.ts";
+import { formatType, isDimensionValue, isTranslatable, isOrderedValue, isValidName, parseType, PATTERNS, idScopeFor, readPattern, settingsOf } from "./model.ts";
 import type { SchemaIssue } from "./yaml.ts";
 
 export interface ResolvedField {
@@ -374,6 +374,7 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     if (t.ids !== undefined && t.singleton) issue(`${path}.ids`, "A singleton has no ID");
     if (t.split !== undefined && t.ids !== "auto") issue(`${path}.split`, "Only a type with ids: auto is an array that could be split");
     if (t.ids === "auto" && t.idPattern !== undefined) issue(`${path}.idPattern`, "Its IDs are automatic: they have no pattern to match");
+    if (t.idScope !== undefined && (t.singleton || t.ids === "auto")) issue(`${path}.idScope`, t.singleton ? "A singleton has no ID" : "Its IDs are automatic, and no other entity's are like them");
     if (t.idPattern !== undefined) {
       if (t.singleton) issue(`${path}.idPattern`, "A singleton has no ID");
       else
@@ -475,4 +476,36 @@ export function refAccepts(schema: ResolvedSchema, targets: string[] | "any", ty
   if (!t || t.def.singleton) return false;
   if (targets === "any") return true;
   return targets.some((name) => name === typeName || t.traits.has(name));
+}
+
+/**
+ * Why entities of types `a` and `b` can't share an ID (§5.2), or null if they may: they're of
+ * one type, either type's IDs are universal (its own idScope, else the settings'), or a trait
+ * of both has `idScope: trait`. IDs are compared regardless of case.
+ */
+export function idClash(schema: ResolvedSchema, a: string, b: string): string | null {
+  if (a === b) return "";
+  const ta = schema.types.get(a), tb = schema.types.get(b);
+  if (!ta || !tb) return null;
+  // Universal by the settings, the old rule for every ID: nothing more to say.
+  let quiet = false;
+  for (const t of [ta, tb]) {
+    if (idScopeFor(schema.schema, t.def) !== "universal") continue;
+    if (t.def.idScope === "universal") return `${t.def.name} IDs are unique among every entity`;
+    quiet = true;
+  }
+  if (quiet) return "";
+  for (const name of ta.traits) if (tb.traits.has(name) && schema.traits.get(name)?.idScope === "trait") return `${name} IDs are unique among all of its entities`;
+  return null;
+}
+
+/**
+ * The entities a lookup by ID alone finds, of those with the ID: those of the types (or
+ * traits) asked for, all of them when none are. When they're of more than one type, the ID
+ * alone doesn't say which is meant (§5.2).
+ */
+export function ofTypes<T extends { type: string }>(schema: ResolvedSchema, found: readonly T[], types: string | readonly string[] | "any" | undefined): readonly T[] {
+  if (types === undefined || types === "any") return found;
+  const want = typeof types === "string" ? [types] : types;
+  return found.filter((e) => want.some((n) => n === e.type || schema.types.get(e.type)?.traits.has(n)));
 }

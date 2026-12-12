@@ -10,7 +10,7 @@
 
 import type { PackId } from "../formula/model.ts";
 import { exportsOf, type FieldDef, type FieldType } from "../schema/model.ts";
-import type { ResolvedSchema } from "../schema/resolve.ts";
+import { refAccepts, type ResolvedSchema } from "../schema/resolve.ts";
 import { parseCell, Json, Ref, type FieldValue } from "../project/values.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
@@ -123,7 +123,7 @@ export type JsonOut = null | boolean | number | string | JsonOut[] | { [k: strin
  * union's discriminator first, json as is. `ref` shapes a reference; with `defaults`,
  * blank struct fields that have a default get it.
  */
-export function valueJson(schema: ResolvedSchema, type: FieldType, x: FieldValue, opts: { ref: (id: string) => JsonOut; defaults: boolean }): JsonOut {
+export function valueJson(schema: ResolvedSchema, type: FieldType, x: FieldValue, opts: { ref: (id: string, targets: string[] | "any") => JsonOut; defaults: boolean }): JsonOut {
   const out = (t: FieldType, y: FieldValue): JsonOut => valueJson(schema, t, y, opts);
   const struct = (fields: FieldDef[], o: Record<string, FieldValue>, tag: { key: string; value: string } | null): JsonOut => {
     const res: { [k: string]: JsonOut } = {};
@@ -134,7 +134,7 @@ export function valueJson(schema: ResolvedSchema, type: FieldType, x: FieldValue
     }
     return res;
   };
-  if (x instanceof Ref) return opts.ref(x.id);
+  if (x instanceof Ref) return opts.ref(x.id, type.kind === "ref" ? type.targets : "any");
   if (x instanceof Json) return x.value as JsonOut;
   switch (type.kind) {
     case "list":
@@ -204,10 +204,17 @@ function buildExport(project: Project, opts: ExportOptions): Built {
   const schema = project.schema;
   const refsAs = opts.refs ?? "object";
 
-  // Ref targets' types, for `{ type, id }`. IDs are unique once validation passes.
-  const typeOf = new Map<string, string>();
-  for (const e of v.projection.entities) if (e.active && e.id !== null && !typeOf.has(e.id)) typeOf.set(e.id, e.type);
-  const ref = (id: string): JsonOut => (refsAs === "id" ? id : { type: typeOf.get(id) ?? null, id });
+  // Ref targets' types, for `{ type, id }`. Types may share an ID (§5.2), but once validation
+  // passes, only one of those a ref may point at has it.
+  const typeOf = new Map<string, string[]>();
+  for (const e of v.projection.entities)
+    if (e.active && e.id !== null) {
+      const ts = typeOf.get(e.id);
+      if (!ts) typeOf.set(e.id, [e.type]);
+      else if (!ts.includes(e.type)) ts.push(e.type);
+    }
+  const ref = (id: string, targets: string[] | "any"): JsonOut =>
+    refsAs === "id" ? id : { type: typeOf.get(id)?.find((t) => refAccepts(schema, targets, t)) ?? typeOf.get(id)?.[0] ?? null, id };
   const out = (type: FieldType, x: FieldValue): JsonOut => valueJson(schema, type, x, { ref, defaults: true });
   const defaultOf = (f: FieldDef): FieldValue | undefined => fieldDefault(schema, f);
 

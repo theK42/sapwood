@@ -101,7 +101,7 @@ export function FormPanel(p: Props) {
   /** A write by the entity's ID. */
   const write = (fields: Record<string, JsonValue>, force = false) => {
     if (e.id === null) return setError("This row has no ID yet: give it one first");
-    run([{ op: "set", id: e.id, fields, ...(force ? { force } : {}) }]);
+    run([{ op: "set", id: e.id, type: e.type, fields, ...(force ? { force } : {}) }]); // its type: types may share an ID
   };
   // With no ID there's no entity to write by: the ID goes in its cell, as typed there.
   const setId = (v: unknown) => {

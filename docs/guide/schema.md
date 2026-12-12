@@ -28,7 +28,9 @@ shown in the web app's forms and headers.
 ## Types and IDs
 
 A **type** is a kind of entity: `Weapon`, `Enemy`, `Level`. Every entity has an **ID**,
-unique across the whole project (all types, all packs), and matched exactly, case and all.
+unique among its type's entities in every pack (regardless of case), and matched exactly, case
+and all. Two types may share an ID: an `Item` and a `Spell` can both be `fire` (see
+[Where IDs must be unique](#where-ids-must-be-unique)).
 A game reads entities as `id → fields` maps, so there's no rebuilding of lookups at load.
 
 An ID can be any text without `@` (which starts where an entity exists, as in `sword@ios`) and
@@ -54,6 +56,37 @@ types:
     idPattern: any        # keys the game looks up as they are
     fields: { text: string }
 ```
+
+### Where IDs must be unique
+
+By default, within each type. Where a game looks entities up by ID alone, ask for more:
+
+```yaml
+settings:
+  idScope: universal      # every ID unique among every entity, of every type
+types:
+  Sound:
+    idScope: type         # but sounds keep to their own
+    fields: { file: string }
+traits:
+  Named:
+    idScope: trait        # no two Named entities share an ID, whatever their types
+    fields: { title: string }
+```
+
+A type's own `idScope` (`type` or `universal`) replaces the settings'. A universal type's IDs
+can't be shared with any entity at all.
+
+When types share an ID, Sapwood works out which entity is meant where it can, and asks where it
+can't:
+
+- A ref finds the entity of a type it may point at: `ref<Item>` to `fire` is the Item. A
+  `ref<any>`, or a ref to a trait both types have, is an error (`ref.ambiguous`) until one of
+  them is renamed, or the trait says `idScope: trait`.
+- In formulas, `ENTITY("fire", "Item")` says which; `ENTITY("fire")` alone is `#REF!` when two
+  types have it.
+- The API, CLI and MCP take a type where an ID alone is ambiguous: `get fire --type Item`, or
+  `"type": "Item"` in a patch.
 
 ### Array tables: automatic IDs
 

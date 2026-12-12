@@ -64,7 +64,7 @@ export function MultiForm(p: Props) {
   };
   const remove = () => {
     if (!confirm(`Delete ${plural(ids.length, "entity", "entities")}? Their rows go from their sheets (undo brings them back).`)) return;
-    write(ids.map((id) => ({ op: "delete", id }) as Patch));
+    write(entities.filter((e) => e.id !== null).map((e) => ({ op: "delete", id: e.id!, type: e.type }) as Patch));
     p.clear();
   };
   const packs = new Set(entities.map((e) => e.pack));

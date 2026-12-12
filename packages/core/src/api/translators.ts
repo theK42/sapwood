@@ -112,6 +112,8 @@ export function parseCsv(text: string): string[][] {
 /** What a translator's file brings back: per line, the entity, field, source hash and translation. */
 export interface ReturnedLine {
   id: string;
+  /** The entity's type, if the file says: types may share an ID (§5.2). */
+  type?: string;
   field: string;
   hash: string;
   target: string;
@@ -131,7 +133,12 @@ function csvLines(text: string): ReturnedLine[] {
   };
   const id = col("id"), field = col("field"), hash = col("source_hash", "source hash"), target = col("translation", "target");
   const state = head.findIndex((h) => h.trim().toLowerCase() === "state");
-  return rows.map((r, n) => ({ id: r[id] ?? "", field: r[field] ?? "", hash: r[hash] ?? "", target: r[target] ?? "", done: state >= 0 && r[state]?.trim().toLowerCase() === "done", where: `row ${n + 2}` }));
+  const type = head.findIndex((h) => h.trim().toLowerCase() === "type");
+  return rows.map((r, n) => ({
+    id: r[id] ?? "",
+    ...(type >= 0 && r[type]?.trim() ? { type: r[type]!.trim() } : {}),
+    field: r[field] ?? "", hash: r[hash] ?? "", target: r[target] ?? "", done: state >= 0 && r[state]?.trim().toLowerCase() === "done", where: `row ${n + 2}`,
+  }));
 }
 
 // ------------------------------------------------------------ XLIFF 2.0
@@ -144,8 +151,13 @@ export function linesToXliff(lines: readonly TranslationLine[], source: string, 
     `<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="${xml(source)}" trgLang="${xml(target)}">`,
     '  <file id="sapwood">',
   ];
+  // A unit's ID is unique in the file: where types share an entity ID (§5.2), it says the type too.
+  const shared = new Set<string>();
+  const seen = new Map<string, string>();
+  for (const l of lines) if ((seen.get(l.id) ?? l.type) !== l.type) shared.add(l.id);
+  else seen.set(l.id, l.type);
   for (const l of lines) {
-    out.push(`    <unit id="${xml(`${l.id}/${l.field}`)}">`, "      <notes>");
+    out.push(`    <unit id="${xml(`${shared.has(l.id) ? `${l.type}:` : ""}${l.id}/${l.field}`)}">`, "      <notes>");
     out.push(`        <note category="sapwood-id">${xml(l.id)}</note>`, `        <note category="sapwood-field">${xml(l.field)}</note>`, `        <note category="sapwood-type">${xml(l.type)}</note>`);
     out.push(`        <note category="sapwood-source-hash">${xml(l.hash)}</note>`);
     if (l.state === "stale") out.push('        <note category="sapwood-state">The source text changed since this was translated</note>');
@@ -184,11 +196,12 @@ function xliffLines(text: string): ReturnedLine[] {
     const target = /<target\b[^>]*>([\s\S]*?)<\/target>/.exec(body);
     const state = /<segment\b[^>]*\bstate="([^"]*)"/.exec(body)?.[1];
     let id = note("sapwood-id"), field = note("sapwood-field");
+    const type = note("sapwood-type");
     if (id === null || field === null) {
       const at = unit.lastIndexOf("/");
       (id = unit.slice(0, at)), (field = unit.slice(at + 1));
     }
-    out.push({ id, field, hash: note("sapwood-source-hash") ?? "", target: target ? unxml(target[1]!) : "", done: state === "translated" || state === "reviewed" || state === "final", where: `unit ${unit}` });
+    out.push({ id, ...(type ? { type } : {}), field, hash: note("sapwood-source-hash") ?? "", target: target ? unxml(target[1]!) : "", done: state === "translated" || state === "reviewed" || state === "final", where: `unit ${unit}` });
   }
   return out;
 }

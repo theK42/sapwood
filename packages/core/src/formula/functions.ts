@@ -34,8 +34,12 @@ export interface Ctx {
    * sum range shaped unlike its criteria range; null if `e` isn't a reference.
    */
   area(e: Expr, rows: number, cols: number): Value | null;
-  entity(id: string): EntityValue | FError;
-  entityField(id: string, field: string): Value;
+  /** The entity with this ID, of one of these types (or traits) if given (§5.2). */
+  entity(id: string, types?: string): EntityValue | FError;
+  /** A field of the entity with this ID; for REFS, of the types the ref field refers to. */
+  entityField(id: string, field: string, types?: readonly string[] | "any"): Value;
+  /** The types a ref field of the rule's entity refers to (REFS). */
+  refTargets(field: string): readonly string[] | "any" | undefined;
   /** Every entity of a type the formula can reach, in document order: their IDs, or one field of each. */
   entitiesOfType(type: string, field: string | null): Scalar[] | FError;
   /**
@@ -978,11 +982,15 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
 
   // ---------------------------------------------------------- Sapwood
+  /** ENTITY(id, [type]): the entity with that ID; the type (or trait) says which when types share it (§5.2). */
   ENTITY: (args, ctx) => {
-    const bad = arity(args, 1);
+    const bad = arity(args, 1, 2);
     if (bad) return bad;
     const id = toText(ctx.eval(args[0]!));
-    return isErr(id) ? id : ctx.entity(id);
+    const type = given(args[1]) ? toText(ctx.eval(args[1]!)) : undefined;
+    if (isErr(id)) return id;
+    if (isErr(type)) return type;
+    return ctx.entity(id, type || undefined);
   },
   /** ENTITIES("Type") -> column of IDs; ENTITIES("Type", "field") -> column of that field. */
   ENTITIES: (args, ctx) => {
@@ -1019,7 +1027,8 @@ export const FUNCTIONS: Record<string, Fn> = {
         return err("#VALUE!");
       }
     } else ids = [String(raw)];
-    return column(ids.map((id) => scalar(ctx.entityField(id, field))));
+    const targets = ctx.refTargets(a0.name);
+    return column(ids.map((id) => scalar(ctx.entityField(id, field, targets))));
   },
 };
 

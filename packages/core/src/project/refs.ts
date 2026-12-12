@@ -10,6 +10,8 @@ import { idFormulasAmong, type Mention } from "../ops/rename.ts";
 import type { Entity, FieldEntry, Location, Project, SingletonEntry } from "./project.ts";
 import { idCandidates } from "./validate.ts";
 import { Ref, type FieldValue } from "./values.ts";
+import type { FieldType } from "../schema/model.ts";
+import { refAccepts, type ResolvedSchema } from "../schema/resolve.ts";
 
 export interface IdUse {
   at: Location;
@@ -33,7 +35,7 @@ export interface IdUses {
  * hold the ID are read (DESIGN §12.4 step 5: a large project isn't read whole for this);
  * otherwise every row is. Either way the same uses, in document order.
  */
-export function findReferences(project: Project, id: string): IdUses {
+export function findReferences(project: Project, id: string, type?: string): IdUses {
   const lower = id.toLowerCase();
   const c = idCandidates(project, id);
   let defining: Entity[];
@@ -65,7 +67,11 @@ export function findReferences(project: Project, id: string): IdUses {
     singletons = p.singletons;
     ownerAt = (sheet, row) => p.entities.find((e) => e.at.sheet === sheet && e.at.row === row) ?? null;
   }
-  const definitions = defining.filter((e) => e.id !== null && e.id.toLowerCase() === lower);
+  // With a type, of its entity: other types may share the ID (§5.2), and only refs that may point at the type count.
+  const definitions = defining.filter((e) => e.id !== null && e.id.toLowerCase() === lower && (type === undefined || e.type === type));
+  const schema = project.schema;
+  const refPaths = (v: FieldValue | undefined, t: FieldType, label: string, l: string): string[] =>
+    type === undefined ? anyRefPaths(v, label, l) : typedRefPaths(schema, v, t, label, l, type);
   const references: IdUse[] = [];
   const seen = new Set<string>();
   const add = (u: IdUse) => {
@@ -75,12 +81,12 @@ export function findReferences(project: Project, id: string): IdUses {
 
   for (const e of using)
     for (const f of e.fields.values()) {
-      const paths = refPaths(f.value, f.field.name, lower);
+      const paths = refPaths(f.value, f.field.type, f.field.name, lower);
       if (paths.length === 0) continue;
       add({ at: cellFor(project, f, id), kind: "field", owner: { type: e.type, id: e.id }, field: paths[0]!, active: e.active });
     }
   for (const s of singletons) {
-    const paths = refPaths(s.value, s.path.join("."), lower);
+    const paths = refPaths(s.value, s.field.type, s.path.join("."), lower);
     const b = project.wb.sheet(s.at.sheet).cols.liveIds()[1]; // a singleton's value is in column B
     if (paths.length) add({ at: b === undefined || s.at.col !== undefined ? s.at : { ...s.at, col: b }, kind: "field", owner: { type: s.type, id: null }, field: paths[0]!, active: s.active });
   }
@@ -116,10 +122,28 @@ export function refsIn(value: FieldValue | undefined): string[] {
 }
 
 /** Where in a value its refs to `lower` sit, as `name[1].sub`. */
-function refPaths(v: FieldValue | undefined, label: string, lower: string): string[] {
+function anyRefPaths(v: FieldValue | undefined, label: string, lower: string): string[] {
   if (v instanceof Ref) return v.id.toLowerCase() === lower ? [label] : [];
-  if (Array.isArray(v)) return v.flatMap((x, i) => refPaths(x, `${label}[${i}]`, lower));
-  if (v !== null && typeof v === "object") return Object.entries(v as Record<string, FieldValue>).flatMap(([k, x]) => refPaths(x, `${label}.${k}`, lower));
+  if (Array.isArray(v)) return v.flatMap((x, i) => anyRefPaths(x, `${label}[${i}]`, lower));
+  if (v !== null && typeof v === "object") return Object.entries(v as Record<string, FieldValue>).flatMap(([k, x]) => anyRefPaths(x, `${label}.${k}`, lower));
+  return [];
+}
+
+/** anyRefPaths, of the refs (of type `t`, as declared) that may point at an entity of type `of`. */
+function typedRefPaths(schema: ResolvedSchema, v: FieldValue | undefined, t: FieldType | undefined, label: string, lower: string, of: string): string[] {
+  if (v instanceof Ref) return v.id.toLowerCase() === lower && (t?.kind !== "ref" || refAccepts(schema, t.targets, of)) ? [label] : [];
+  if (Array.isArray(v)) return v.flatMap((x, i) => typedRefPaths(schema, x, t?.kind === "list" ? t.of : undefined, `${label}[${i}]`, lower, of));
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, FieldValue>;
+    let struct: string | undefined;
+    if (t?.kind === "struct") struct = t.name;
+    else if (t?.kind === "union") {
+      const tag = o[schema.unions.get(t.name)?.discriminator ?? ""];
+      if (typeof tag === "string") struct = tag;
+    }
+    const fields = struct === undefined ? undefined : schema.structs.get(struct)?.fields;
+    return Object.entries(o).flatMap(([k, x]) => typedRefPaths(schema, x, fields?.find((f) => f.name === k)?.type, `${label}.${k}`, lower, of));
+  }
   return [];
 }
 

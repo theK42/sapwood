@@ -272,7 +272,7 @@ function op(x: unknown, at: At): Op {
     case "setPackParent":
       return { kind, pack: str(o, "pack", at), parent: str(o, "parent", at) };
     case "renameId":
-      return { kind, from: str(o, "from", at), to: str(o, "to", at) };
+      return o.type === undefined ? { kind, from: str(o, "from", at), to: str(o, "to", at) } : { kind, from: str(o, "from", at), to: str(o, "to", at), type: str(o, "type", at) };
     default:
       if (SCHEMA_OP_KINDS.has(kind as Op["kind"])) return fail(at.in("kind"), `${String(kind)} changes the schema: send the schema as YAML instead`);
       return fail(at.in("kind"), "not an op");

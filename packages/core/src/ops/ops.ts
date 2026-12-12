@@ -63,7 +63,8 @@ export type Op =
   /** Put a definition or field right after one of its siblings (null: first). */
   | { kind: "moveSchema"; id: Id; after: Id | null }
   // refactors with intent (§8.2): see rename.ts
-  | { kind: "renameId"; from: string; to: string }
+  /** `type`: the entity's, when other types may share its ID (§5.2); left out by older ops. */
+  | { kind: "renameId"; from: string; to: string; type?: string }
   /** Rename a type, trait, struct, union or enum, and rewrite what names it. */
   | { kind: "renameType"; id: Id; name: string }
   | { kind: "renameField"; id: Id; name: string }
@@ -83,7 +84,7 @@ export { OpError };
 export function expand(doc: Doc, op: Op): Op[] {
   if (op.kind === "renameId") {
     if (op.from === op.to) throw new OpError("renameId: the new ID is the same as the old one");
-    return renameIdWrites(doc, op.from, op.to).map((w) => ({ kind: "setCell", sheet: w.sheet, row: w.row, col: w.col, content: w.content }));
+    return renameIdWrites(doc, op.from, op.to, op.type).map((w) => ({ kind: "setCell", sheet: w.sheet, row: w.row, col: w.col, content: w.content }));
   }
   if (op.kind === "renameType") return renameTypeOps(doc, op.id, op.name);
   if (op.kind === "renameField") return renameFieldOps(doc, op.id, op.name);

@@ -53,7 +53,7 @@ Designers work in a real spreadsheet: formulas, cross-sheet references, scratch 
 | **Struct / union** | A named value shape with no ID of its own, used as a field type. A union is a tagged choice between structs. |
 | **Entity** | One instance of a type. Derived from a *bound row* on a sheet. |
 | **Singleton** | A type with at most one instance per branch and no ID, such as `GameConfig`. Entered one field per row (§6.8). |
-| **ID** | A string that identifies a keyed entity. **Globally unique** across all types and packs. |
+| **ID** | A string that identifies a keyed entity. **Unique within its type** across all packs by default; a project, type or trait can ask for more (§5.2). |
 | **Sheet** | A grid of cells. Belongs to exactly one pack. May be a *data sheet* or a *scratch sheet*. |
 | **Bound row** | A row whose column A names a type (or `#Type`). Its mapped cells are the entity's fields. |
 | **Scratch** | Any cell that is not a bound field: unbound rows, unmapped columns, and whole scratch sheets. Versioned, never exported. |
@@ -117,7 +117,7 @@ Every type, field and enum has a **stable internal ID**. Names are display and e
 
 ### 5.2 Types
 
-**Decided.** Every entity type is keyed: every entity has a globally unique string ID in column B, and exports as part of an `id → fields` map. There are no keyless or array-shaped types. Clients get dictionaries directly, rather than rebuilding them from arrays at load time. Singletons are the one exception.
+**Decided.** Every entity type is keyed: every entity has a string ID in column B, unique within its type (see ID scope below), and exports as part of an `id → fields` map. There are no keyless or array-shaped types. Clients get dictionaries directly, rather than rebuilding them from arrays at load time. Singletons are the one exception.
 
 **Singletons.** **Decided.** A singleton type (`singleton: true`) has exactly zero or one instance per branch, for things like `GameConfig`.
 
@@ -133,6 +133,8 @@ Type, trait and field names are identifiers: a letter or `_`, then letters, digi
 **IDs have one rule** (decided 2026-12-09, relaxed 2026-12-11): no `@`, so `@` in column B can only separate an ID from a condition (an override row, §15.3), and no whitespace at either end. Anything else goes: `glow-2`, `1h_reward`, `token+female`, `Table:id`, `fade_0.5s`, since a game often looks IDs up by exact string (asset names, localization keys with variant suffixes) and can't rename them. (IDs were identifiers for two days; a real import had 275k IDs that weren't.) An ID that breaks the rule is a validation error (`id.invalid`), not a reason to refuse a project: an imported project with other IDs loads, and renaming fixes it, refs and all. A number typed as an ID is a number, not text (`id.not-text`): `'1001` keeps it as text.
 
 **A project or a type can ask for more** with `idPattern`: a regular expression or a preset, as a string field's `pattern` (`idPattern: identifier` for C-style IDs). The schema's `settings: { idPattern: … }` applies to every type; a type's own `idPattern` replaces it, and `idPattern: any` asks for nothing more. An ID that doesn't match is `id.invalid` too. So a project can be strict everywhere and leave imported types as they came, or the other way round. The settings are one schema node (ID `$settings`, always there), so they're set, undone, merged and shown in history like any definition's properties.
+
+**ID scope (2026-12-12).** Where an ID must be unique, always regardless of case (Q3). By default, **within its type**: an `Item` and a `Spell` may both be `fire`. `idScope: universal`, in the settings or on a type, makes a type's IDs unique among every entity of every type (the rule before this date); a type's own `idScope` (`type` or `universal`) replaces the settings'. A trait with `idScope: trait` makes its entities' IDs unique among all of them, whatever their types, so a ref to the trait needs only the ID. Two entities clash (`id.duplicate`, saying which scope) when they're of one type, either type is universal, or a trait of both is `idScope: trait`. A lookup by ID alone looks among the types it can mean, and asks which when that's more than one: a ref finds the entity of a type it may point at, and two of them are `ref.ambiguous` (a `ref<any>`, or a trait without `idScope: trait`); `ENTITY(id, [type])` takes a type or trait, entity values keep their type (so `ENTITY("fire", "Item").cost` reads the Item), and `ENTITY("fire")` with two is `#REF!`; `REFS` looks among the field's targets; rules run for each entity whose ID is unique in its type. The API's `get`, `set`, `delete`, `commentOut`, `uncomment`, `refs` and `form`, and patches naming an entity by ID, take an optional `type` (HTTP `?type=`, CLI `get --type`, MCP `type`); without it, an ID of several types is `ambiguous`. A new or renamed ID is taken only by an entity it can't share it with, and a rename (`renameId` carries the type) rewrites only the refs that may point at that type. Export gives each ref the type it points at.
 
 **Array tables: `ids: auto` (2026-12-11).** A type whose rows are entries of a list (playlist entries, steps) needn't be named row by row. With `ids: auto`, column B stays blank (a value typed there is `id.auto`), and each row's entity has a hidden ID from its sheet and row (`~<sheet>.<row>`), which stays the same as rows are inserted and moved; the API reads and sets it by that ID, creates it without `$id`, and refuses to rename it or give it a `$where`. Nothing may refer to it: a schema `ref<T>` naming it is a schema error, and a `ref<any>` or trait ref reaching one is `ref.auto`. It exports as an array (§10.1). **An array split up is an error by default** (`array.split`): its active rows must be on one sheet. Splitting is allowed only where the type says so, as a known compromise for imported data: `split: sheets` (several sheets of one pack) or `split: packs` (any sheets).
 
@@ -1108,7 +1110,7 @@ The KRBSG Data sheet (a small prior project) informed this design:
 | KRBSG | Sapwood |
 |---|---|
 | One type per tab, types in row 1, names in row 2 | Schema lives outside the grid. The sticky header shows names and types. Interleaving is allowed |
-| `Ref(Sheet,column)` | `ref<Type>` / `ref<Trait>` with globally unique IDs |
+| `Ref(Sheet,column)` | `ref<Type>` / `ref<Trait>`, by ID (unique within a type, or wider where the schema says, §5.2) |
 | `Hash` fields that were really refs (`Fonts.texture`, `Starfield.stars`) | Real `ref`s, validated. `Hash` was specific to KRBSG's export format and is not a Sapwood concept |
 | Multi-line raw JSON in cells | Panel editors for `json`, `struct` and `union`; raw JSON as a validated fallback |
 | Enemies, PlayerShips and Projectiles repeating the same fields | Traits (§5.5) |

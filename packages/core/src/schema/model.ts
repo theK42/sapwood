@@ -87,6 +87,11 @@ export interface TypeDef {
    * over sheets is an error. `sheets`: several sheets of one pack. `packs`: any sheets.
    */
   split?: "sheets" | "packs";
+  /**
+   * Where its IDs must be unique (§5.2): `type`, among its own entities (the default, unless the
+   * settings say otherwise), or `universal`, among every entity of every type.
+   */
+  idScope?: "type" | "universal";
 }
 
 export interface TraitDef {
@@ -95,6 +100,8 @@ export interface TraitDef {
   description?: string;
   traits: string[];
   fields: FieldDef[];
+  /** `trait`: its entities' IDs are unique among all of them, whatever their types (§5.2), so a ref to it needs only the ID. */
+  idScope?: "trait";
 }
 
 export interface StructDef {
@@ -247,6 +254,8 @@ export interface SettingsDef {
   id: Id;
   /** What every type's IDs must match, unless the type says otherwise (§5.2). */
   idPattern?: string;
+  /** Where every type's IDs must be unique, unless the type says otherwise (§5.2): `type` (the default) or `universal`. */
+  idScope?: "type" | "universal";
 }
 
 /** The ID of the settings node. */
@@ -268,6 +277,11 @@ export function idPatternFor(s: Schema, type: TypeDef): string | undefined {
   if (type.ids === "auto") return undefined;
   const p = type.idPattern ?? settingsOf(s).idPattern;
   return p === undefined || p === "any" ? undefined : p;
+}
+
+/** Where a type's IDs must be unique (§5.2): its own `idScope`, else the project's, else among its own entities. */
+export function idScopeFor(s: Schema, type: TypeDef): "type" | "universal" {
+  return type.idScope ?? settingsOf(s).idScope ?? "type";
 }
 
 // ------------------------------------------------------------ patterns

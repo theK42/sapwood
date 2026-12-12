@@ -24,7 +24,7 @@ import type { Expr } from "../formula/bind.ts";
 import type { Content } from "../formula/content.ts";
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import { isValidName, type EnumMember, type FieldDef, type FieldType, type Id } from "../schema/model.ts";
-import type { ResolvedSchema } from "../schema/resolve.ts";
+import { refAccepts, type ResolvedSchema } from "../schema/resolve.ts";
 import { sheetLayout } from "../project/layout.ts";
 import { classify, type RowClass } from "../project/rows.ts";
 import { cellKey, liveIds, OpError, resolvedSchema, splitCellKey, type Doc, type SheetDoc } from "./doc.ts";
@@ -44,8 +44,8 @@ export interface CellWrite {
 type Slot = { sheet: SheetDoc; row: RowId; col: ColId; text: string } & (
   /** Column A. `block` is the singleton type of the header block the row is in. */
   | { at: "a"; rc: RowClass; block: string | null }
-  /** Column B of an entity row. */
-  | { at: "id" }
+  /** Column B of an entity row of a type. */
+  | { at: "id"; type: string }
   /** A field's value (or one element or sub-field of it). */
   | { at: "value"; type: FieldType }
 );
@@ -102,7 +102,7 @@ function rewriteCells(doc: Doc, fn: (slot: Slot) => string | null, reads: { a?: 
       if (aText !== null && reads.a) visit({ sheet: s, row, col: colA, text: aText, at: "a", rc, block });
       if (rc.kind === "entity") {
         const b = reads.id ? text(row, colB) : null;
-        if (b !== null) visit({ sheet: s, row, col: colB, text: b, at: "id" });
+        if (b !== null) visit({ sheet: s, row, col: colB, text: b, at: "id", type: rc.type });
         if (reads.value)
           for (const lc of layoutOf(rc.type)) {
             const v = text(row, lc.col);
@@ -181,8 +181,9 @@ export function rewriteText(schema: ResolvedSchema, type: FieldType, text: strin
 }
 
 /** A cell's text with refs to `from` (where `type` puts refs) changed to `to`. */
-export function rewriteRefs(schema: ResolvedSchema, type: FieldType, text: string, from: string, to: string): string {
-  return rewriteText(schema, type, text, (s, hit) => (hit.at === "value" && hit.type.kind === "ref" && s === from ? to : null), from);
+/** With `of`, only refs that may point at an entity of that type: types may share an ID (§5.2). */
+export function rewriteRefs(schema: ResolvedSchema, type: FieldType, text: string, from: string, to: string, of?: string): string {
+  return rewriteText(schema, type, text, (s, hit) => (hit.at === "value" && hit.type.kind === "ref" && s === from && (of === undefined || refAccepts(schema, hit.type.targets, of)) ? to : null), from);
 }
 
 /** The struct a value of `t` is, given its JSON (a union's tag picks the variant). */
@@ -222,13 +223,16 @@ function hitAt(schema: ResolvedSchema, type: FieldType, value: unknown, sp: Span
 
 // ------------------------------------------------------------ renameId
 
-/** The cell writes renaming the ID `from` to `to` makes on this document. */
-export function renameIdWrites(doc: Doc, from: string, to: string): CellWrite[] {
+/**
+ * The cell writes renaming the ID `from` to `to` makes on this document: of the entity of
+ * `type` if given (other types may share the ID, §5.2), and the refs that may point at it.
+ */
+export function renameIdWrites(doc: Doc, from: string, to: string, type?: string): CellWrite[] {
   const schema = resolvedSchema(doc);
   return rewriteCells(doc, (slot) => {
     // Its override rows (`s3@>=1.4`, §15.3) go with it.
-    if (slot.at === "id") return slot.text === from ? to : slot.text.startsWith(`${from}@`) ? to + slot.text.slice(from.length) : null;
-    if (slot.at === "value") return rewriteRefs(schema, slot.type, slot.text, from, to);
+    if (slot.at === "id") return type !== undefined && slot.type !== type ? null : slot.text === from ? to : slot.text.startsWith(`${from}@`) ? to + slot.text.slice(from.length) : null;
+    if (slot.at === "value") return rewriteRefs(schema, slot.type, slot.text, from, to, type);
     return null;
   });
 }

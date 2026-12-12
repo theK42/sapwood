@@ -27,7 +27,7 @@ import { schemaChanges, schemaRemovals, schemaRenames } from "../ops/schemaDiff.
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
 import { autoId, type FieldDef, type FieldType, type RuleDef, type Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
-import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
+import { idClash, ofTypes, resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
 import { canSplit, canSpread, fieldColumns, isLocaleSpec, keptOverlays, overrideColumns, readOverride, sheetLayout, translationColumns, translationProblem, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from "../project/project.ts";
@@ -101,9 +101,10 @@ export class ApiError extends Error {
 
 /** One line of a patch file (`sapwood apply patch.jsonl`). */
 export type Patch =
-  | { op: "set"; id: string; fields: Record<string, JsonValue>; force?: boolean }
+  /** `type`, on those naming an entity by ID: which type's, when types share the ID (§5.2). */
+  | { op: "set"; id: string; type?: string; fields: Record<string, JsonValue>; force?: boolean }
   | { op: "create"; type: string; fields: Record<string, JsonValue>; sheet?: string; pack?: string; after?: string }
-  | { op: "commentOut" | "uncomment" | "delete"; id: string }
+  | { op: "commentOut" | "uncomment" | "delete"; id: string; type?: string }
   | { op: "setSingleton"; type: string; fields: Record<string, JsonValue>; force?: boolean }
   | { op: "createPack"; name: string; parent?: string }
   | { op: "createSheet"; name: string; pack?: string; kind?: SheetKind }
@@ -415,9 +416,9 @@ export class Sapwood {
    * `locale` (§15.5), as that locale sees it: each localized field's text resolved through the
    * locale's fallbacks, and no `field@locale` translations or `$stale`.
    */
-  get(id: string, opts: { locale?: string } = {}): EntityJson {
+  get(id: string, opts: { locale?: string; type?: string } = {}): EntityJson {
     if (opts.locale !== undefined) this.checkLocale(opts.locale);
-    const j = this.entityJson(this.find(id));
+    const j = this.entityJson(this.find(id, opts.type));
     return opts.locale === undefined ? j : this.inLocale(j, opts.locale);
   }
 
@@ -629,9 +630,9 @@ export class Sapwood {
    * Where an ID is defined and used, as the references panel lists them (`refItems`). While a
    * long validation is due, how far it has got instead: the rows to read come from it.
    */
-  refs(id: string): RefItemJson[] | { validating: ValidationProgress } {
+  refs(id: string, type?: string): RefItemJson[] | { validating: ValidationProgress } {
     if (longValidationDue(this.project)) return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
-    return refItems(this.project, id);
+    return refItems(this.project, id, type);
   }
 
   /** What a cell, by position (0-based), defines and names (`idsAt`). */
@@ -676,8 +677,8 @@ export class Sapwood {
    * The form of the entity with an ID (`formById`). While a long validation is due, how far it
    * has got instead: where the ID is comes from it.
    */
-  form(id: string): FormJson | { validating: ValidationProgress } {
-    const f = formById(this.project, id);
+  form(id: string, type?: string): FormJson | { validating: ValidationProgress } {
+    const f = formById(this.project, id, type);
     if (f === undefined) return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
     if (f === null) throw new ApiError("not-found", `No entity ${id}`);
     return f;
@@ -803,9 +804,9 @@ export class Sapwood {
       }
       let e: Entity;
       try {
-        e = this.find(l.id);
-      } catch {
-        skip(l, `no entity ${l.id}`);
+        e = this.find(l.id, l.type !== undefined && this.schema.types.has(l.type) ? l.type : undefined);
+      } catch (x) {
+        skip(l, x instanceof ApiError && x.code === "ambiguous" ? `${l.id} is the ID of entities of several types, and the line doesn't say which` : `no entity ${l.id}`);
         continue;
       }
       const def = this.schema.types.get(e.type)!.fieldByName.get(l.field)?.def;
@@ -824,7 +825,7 @@ export class Sapwood {
         report.unchanged++;
         continue;
       }
-      const entry = byEntity.get(e.id!) ?? byEntity.set(e.id!, { e, fields: {} }).get(e.id!)!;
+      const entry = byEntity.get(`${e.type}|${e.id!}`) ?? byEntity.set(`${e.type}|${e.id!}`, { e, fields: {} }).get(`${e.type}|${e.id!}`)!;
       entry.fields[`${def.name}@${locale}`] = l.target;
       report.applied++;
     }
@@ -841,8 +842,8 @@ export class Sapwood {
    * refs to it (formulas that mention it are listed, not rewritten); `$active` comments it
    * out or back in. Replacing a formula needs `force`.
    */
-  set(id: string, fields: Record<string, JsonValue>, opts: { force?: boolean } = {}): Change {
-    return this.write(() => this.setOps(id, fields, opts.force ?? false));
+  set(id: string, fields: Record<string, JsonValue>, opts: { force?: boolean; type?: string } = {}): Change {
+    return this.write(() => this.setOps(id, fields, opts.force ?? false, opts.type));
   }
 
   /**
@@ -980,18 +981,18 @@ export class Sapwood {
     return { ...change, ...extra };
   }
 
-  commentOut(id: string): Change {
-    return this.set(id, { $active: false });
+  commentOut(id: string, opts: { type?: string } = {}): Change {
+    return this.set(id, { $active: false }, opts);
   }
 
-  uncomment(id: string): Change {
-    return this.set(id, { $active: true });
+  uncomment(id: string, opts: { type?: string } = {}): Change {
+    return this.set(id, { $active: true }, opts);
   }
 
   /** Delete an entity's row. Refs to it break, and validation says where. */
-  delete(id: string): Change {
+  delete(id: string, opts: { type?: string } = {}): Change {
     return this.write(() => {
-      const e = this.find(id);
+      const e = this.find(id, opts.type);
       // Its override rows (§15.3) are part of it.
       const bySheet = new Map<SheetId, RowId[]>();
       for (const r of [e, ...this.overrideRows(e)]) (bySheet.get(r.at.sheet) ?? bySheet.set(r.at.sheet, []).get(r.at.sheet)!).push(r.at.row);
@@ -1473,7 +1474,7 @@ export class Sapwood {
         const row = ids[spacing + i]!;
         const t = this.schema.types.get(pr.type);
         if (!t || t.def.singleton) throw new ApiError("unknown-type", `No entity type called ${pr.type}`);
-        const id = this.newId(pr.id);
+        const id = this.newId(pr.id, pr.type);
         ops.push(
           this.cellOp(sheet, row, this.colAt(sheet, 1), { v: pr.type }),
           this.cellOp(sheet, row, this.colAt(sheet, 2), { v: id }),
@@ -1728,7 +1729,7 @@ export class Sapwood {
   private applyOne(p: Patch): Change {
     switch (p.op) {
       case "set":
-        return this.set(p.id, p.fields, { force: p.force ?? false });
+        return this.set(p.id, p.fields, { force: p.force ?? false, ...(p.type === undefined ? {} : { type: p.type }) });
       case "create": {
         const where: Placement = {};
         if (p.sheet !== undefined) where.sheet = p.sheet;
@@ -1737,11 +1738,11 @@ export class Sapwood {
         return this.create(p.type, p.fields, where);
       }
       case "commentOut":
-        return this.commentOut(p.id);
+        return this.commentOut(p.id, p.type === undefined ? {} : { type: p.type });
       case "uncomment":
-        return this.uncomment(p.id);
+        return this.uncomment(p.id, p.type === undefined ? {} : { type: p.type });
       case "delete":
-        return this.delete(p.id);
+        return this.delete(p.id, p.type === undefined ? {} : { type: p.type });
       case "setSingleton":
         return this.setSingleton(p.type, p.fields, { force: p.force ?? false });
       case "createPack":
@@ -1921,8 +1922,8 @@ export class Sapwood {
     return out;
   }
 
-  private setOps(id: string, fields: Record<string, JsonValue>, force: boolean): { ops: Op[]; renamed?: string } {
-    const e = this.find(id);
+  private setOps(id: string, fields: Record<string, JsonValue>, force: boolean, type?: string): { ops: Op[]; renamed?: string } {
+    const e = this.find(id, type);
     const ops: Op[] = [];
     for (const [name, value] of Object.entries(fields)) {
       if (META.has(name)) continue;
@@ -1945,8 +1946,8 @@ export class Sapwood {
       throw new ApiError("bad-value", `${e.type} IDs are automatic: they can't be ${"$where" in fields ? "given a $where" : "renamed"}`);
     if ("$where" in fields) ops.push(...this.whereOps(e, fields.$where!));
     if ("$id" in fields && fields.$id !== e.id) {
-      const to = this.newId(fields.$id);
-      ops.push({ kind: "renameId", from: e.id!, to });
+      const to = this.newId(fields.$id, e.type, e);
+      ops.push({ kind: "renameId", from: e.id!, to, type: e.type });
       return { ops, renamed: e.id! };
     }
     return { ops };
@@ -1959,7 +1960,7 @@ export class Sapwood {
     const auto = t.def.ids === "auto";
     if (auto && ("$id" in fields || "$where" in fields))
       throw new ApiError("bad-value", `${type} IDs are automatic: create it without ${"$id" in fields ? "$id" : "$where"}`);
-    const given = auto ? "" : this.newId(fields.$id);
+    const given = auto ? "" : this.newId(fields.$id, type);
     const active = fields.$active ?? true;
     if (typeof active !== "boolean") throw new ApiError("bad-value", "$active is true or false");
     for (const k of ["$type", "$pack", "$sheet"]) if (k in fields) throw new ApiError("bad-value", `${k} is set by where the entity goes: use the type, and sheet or pack`);
@@ -2558,16 +2559,26 @@ export class Sapwood {
     return ops;
   }
 
-  private newId(v: JsonValue | undefined): string {
+  /**
+   * A new ID for an entity of `type` (`self`, when it's renamed): taken if an entity it can't
+   * share an ID with has it (§5.2), regardless of case.
+   */
+  private newId(v: JsonValue | undefined, type: string, self?: Entity): string {
     if (typeof v !== "string" || v.trim() === "") throw new ApiError("bad-value", "$id is non-empty text");
     if (v.includes("@")) throw new ApiError("bad-value", `$id "${v}": an ID has no @; say where the entity exists with $where`);
     const lower = v.toLowerCase();
     // From what validation holds, so a large project's rows aren't all read for each new entity.
     const held = heldWithId(this.project, v);
-    const taken = held
-      ? held.map((at) => this.project.rowView(at.sheet, at.row)?.entity).find((e) => e?.id?.toLowerCase() === lower)
-      : this.project.project().entities.find((e) => e.id?.toLowerCase() === lower);
-    if (taken) throw new ApiError("exists", `ID "${v}" is taken by a ${taken.type} on ${this.project.wb.sheet(taken.at.sheet).name}${taken.id !== v ? ` ("${taken.id}": IDs are unique regardless of case)` : ""}`);
+    const found = held
+      ? held.map((at) => this.project.rowView(at.sheet, at.row)?.entity).filter((e): e is Entity => e?.id?.toLowerCase() === lower)
+      : this.project.project().entities.filter((e) => e.id?.toLowerCase() === lower);
+    for (const taken of found) {
+      if (self && taken.type === self.type && taken.id === self.id) continue; // its own rows
+      const why = idClash(this.schema, type, taken.type);
+      if (why === null) continue;
+      const notes = [...(why ? [why] : []), ...(taken.id !== v ? [`"${taken.id}": IDs are unique regardless of case`] : [])];
+      throw new ApiError("exists", `ID "${v}" is taken by a ${taken.type} on ${this.project.wb.sheet(taken.at.sheet).name}${notes.length ? ` (${notes.join("; ")})` : ""}`);
+    }
     return v;
   }
 
@@ -2581,8 +2592,14 @@ export class Sapwood {
    * The entity with this ID. With duplicates (a validation error), the active one; more than
    * one active, or several commented out, is ambiguous.
    */
-  private find(id: string): Entity {
-    const all = entitiesWithId(this.project, id);
+  private find(id: string, type?: string): Entity {
+    const found = entitiesWithId(this.project, id);
+    if (type !== undefined && !this.schema.types.has(type) && !this.schema.traits.has(type)) throw new ApiError("unknown-type", `No type or trait called ${type}`);
+    const all = ofTypes(this.schema, found, type);
+    if (found.length && !all.length) throw new ApiError("not-found", `No ${type} "${id}": it's the ID of a ${[...new Set(found.map((e) => e.type))].sort().join(" and a ")}`);
+    // Types may share an ID (§5.2): the ID alone doesn't say which.
+    const kinds = [...new Set(all.map((e) => e.type))].sort();
+    if (kinds.length > 1) throw new ApiError("ambiguous", `"${id}" is the ID of a ${kinds.join(" and a ")}: say which type`);
     const active = all.filter((e) => e.active);
     if (active.length === 1) return active[0]!;
     if (active.length === 0 && all.length === 1) return all[0]!;

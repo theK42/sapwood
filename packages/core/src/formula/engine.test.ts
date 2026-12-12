@@ -394,16 +394,20 @@ describe("entities", () => {
     expect(e.get(calc, "A1")).toBe(10);
   });
 
-  it("a duplicate ID of another type changes what ENTITIES(type, field) reads", () => {
+  it("an ID shared with another type leaves what ENTITIES(type, field) reads alone", () => {
     const { e, weapons, calc } = world();
     e.set(calc, "A1", '=SUM(ENTITIES("Weapon", "damage"))');
     expect(e.get(calc, "A1")).toBe(40);
     e.insertRows(weapons, 1);
     e.batch(() => {
       e.setAt(weapons, 1, 1, "Ammo");
-      e.setAt(weapons, 1, 2, "Blaster"); // first in document order: ENTITY("Blaster") is this Ammo
+      e.setAt(weapons, 1, 2, "Blaster"); // types may share an ID (§5.2): the Weapon's damage is still read
     });
-    expect(code(e.get(calc, "A1"))).toBe("#NAME?"); // an Ammo has no damage
+    expect(code(e.get(calc, "A1"))).toBe("#REF!"); // Cannon's ENTITY("Blaster"): which Blaster?
+    e.set(weapons, "C4", '=ENTITY("Blaster", "Weapon").damage*3');
+    expect(e.get(calc, "A1")).toBe(40);
+    e.set(calc, "A2", '=ENTITY("Blaster", "Weapon").damage');
+    expect(e.get(calc, "A2")).toBe(10);
     e.deleteRows(weapons, 1);
     expect(e.get(calc, "A1")).toBe(40);
   });

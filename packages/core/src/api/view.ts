@@ -417,8 +417,8 @@ export interface RefItemJson extends PlaceJson {
 }
 
 /** Where an ID is defined, then where it's used, in document order (findReferences), by position. */
-export function refItems(project: Project, id: string): RefItemJson[] {
-  const u = findReferences(project, id);
+export function refItems(project: Project, id: string, type?: string): RefItemJson[] {
+  const u = findReferences(project, id, type);
   const out: RefItemJson[] = [];
   for (const d of u.definitions) {
     const s = project.wb.sheet(d.at.sheet);

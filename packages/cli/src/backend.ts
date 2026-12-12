@@ -34,7 +34,7 @@ export interface SchemaWritten extends Written {
 
 export interface Backend {
   /** An entity, or a singleton named by its type; with a locale, as it sees the entity (§15.5). */
-  get(id: string, locale?: string): Promise<Readable>;
+  get(id: string, locale?: string, type?: string): Promise<Readable>;
   query(type: string, q: QueryArgs): Promise<EntityJson[]>;
   schema(): Promise<ResolvedSchema>;
   schemaYaml(): Promise<string>;
@@ -66,8 +66,8 @@ export class LocalBackend implements Backend {
     this.s = s;
   }
 
-  async get(id: string, locale?: string): Promise<Readable> {
-    return locale === undefined ? readOne(this.s, id) : this.s.get(id, { locale });
+  async get(id: string, locale?: string, type?: string): Promise<Readable> {
+    return locale === undefined && type === undefined ? readOne(this.s, id) : this.s.get(id, { ...(locale === undefined ? {} : { locale }), ...(type === undefined ? {} : { type }) });
   }
 
   async query(type: string, q: QueryArgs): Promise<EntityJson[]> {

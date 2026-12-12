@@ -777,7 +777,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   /** Where an ID is defined and used, for the references panel. */
   app.get(`${prefix}/refs/:id`, (c) => {
     const p = place(c), s = p.s;
-    const r = s.refs(c.req.param("id")!);
+    const r = s.refs(c.req.param("id")!, c.req.query("type") || undefined);
     if ("validating" in r) want(p);
     return c.json(r);
   });
@@ -829,7 +829,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   /** The form of the entity with an ID. */
   app.get(`${prefix}/forms/:id`, (c) => {
     const p = place(c), s = p.s;
-    const r = s.form(c.req.param("id")!);
+    const r = s.form(c.req.param("id")!, c.req.query("type") || undefined);
     if ("validating" in r) want(p);
     return c.json(r);
   });
@@ -890,10 +890,11 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if ("validating" in r) want(p);
     return c.json(r);
   });
-  /** An entity; `?locale=fr` as that locale sees it (DESIGN §15.5). */
+  /** An entity; `?locale=fr` as that locale sees it (DESIGN §15.5); `?type=Item` when types share its ID (§5.2). */
   app.get(`${prefix}/entities/:id`, (c) => {
     const locale = c.req.query("locale");
-    return c.json(place(c).s.get(c.req.param("id")!, locale === undefined ? {} : { locale }));
+    const type = c.req.query("type");
+    return c.json(place(c).s.get(c.req.param("id")!, { ...(locale === undefined ? {} : { locale }), ...(type ? { type } : {}) }));
   });
   /** A locale's text for translators (DESIGN §15.5): `?format=csv|xliff` (CSV by default), `&todo=1` for only what needs translating. */
   app.get(`${prefix}/translations/:locale`, (c) => {
