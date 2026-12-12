@@ -16,7 +16,7 @@ import {
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Project, SheetEdit, WizardCursor } from "@thek42/sapwood-core";
-import { numberToCol } from "@thek42/sapwood-core";
+import { isTranslatable, numberToCol } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste } from "./clipboard.ts";
 import { SheetGrid, typeColor, type Axis, type CellEdit, type CellView, type Rect } from "./grid.ts";
 import type { Source } from "./head.ts";
@@ -840,7 +840,7 @@ function SheetMenu(p: {
   const addColumn = (spec: string) => p.change({ kind: "addColumn", type: p.columnType!, spec });
   const variantItems = !vdef ? [] : (() => {
     const have = new Set(Array.from({ length: Math.max(0, g.liveCols - 2) }, (_, i) => g.columnName(p.columnType, i + 2)));
-    const missing = schema.locale && vdef.type.kind === "string" ? schema.locale.others.filter((l) => !have.has(`${vdef.name}@${l}`)) : [];
+    const missing = schema.locale && isTranslatable(vdef.type) ? schema.locale.others.filter((l) => !have.has(`${vdef.name}@${l}`)) : [];
     const example = schema.dimensions.map((d) => (d.ordered ? `>=${d.values.at(-1)}` : d.values[0])).join(" or ");
     return [
       ...(schema.dimensions.length ? [<AddOverride key="override" field={vdef.name} placeholder={example} run={(w) => addColumn(`${vdef.name}@${w}`)} />] : []),
@@ -853,7 +853,7 @@ function SheetMenu(p: {
       {variantItems.length > 0 && (
         <>
           <span className="muted small hint">
-            {vdef!.name}'s {[schema.locale && vdef!.type.kind === "string" ? "translations" : "", schema.dimensions.length ? "overrides" : ""].filter(Boolean).join(" and ") || "columns"}
+            {vdef!.name}'s {[schema.locale && isTranslatable(vdef!.type) ? "translations" : "", schema.dimensions.length ? "overrides" : ""].filter(Boolean).join(" and ") || "columns"}
           </span>
           {variantItems.map((x, i) => (
             <span key={i} style={{ display: "contents" }}>

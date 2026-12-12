@@ -4,7 +4,7 @@
 // whatever it could resolve, so a schema editor can show every problem at once.
 
 import type { EnumDef, FieldDef, FieldType, Id, Schema, StructDef, TraitDef, TypeDef, UnionDef } from "./model.ts";
-import { formatType, isDimensionValue, isOrderedValue, isValidName, parseType, PATTERNS, readPattern, settingsOf } from "./model.ts";
+import { formatType, isDimensionValue, isTranslatable, isOrderedValue, isValidName, parseType, PATTERNS, readPattern, settingsOf } from "./model.ts";
 import type { SchemaIssue } from "./yaml.ts";
 
 export interface ResolvedField {
@@ -205,7 +205,7 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       if (!dimNames.has(d)) issue(`${p}.varies`, `The schema declares no ${d} dimension: add it under dimensions`);
       else if (schema.dimensions.find((x) => x.name === d)?.ordered)
         issue(`${p}.varies`, `${d} is ordered: its overrides are ranges, added as columns such as ${f.name}@>=${schema.dimensions.find((x) => x.name === d)!.values.at(-1) ?? "1.4"}, not declared`);
-      if (d === "locale" && f.type.kind !== "string") issue(`${p}.varies`, `Only string fields can be localized, not ${formatType(f.type)}`);
+      if (d === "locale" && !isTranslatable(f.type)) issue(`${p}.varies`, `Only string and list<string> fields can be localized, not ${formatType(f.type)}`);
     }
   };
   const checkType = (t: FieldType, p: string): void => {

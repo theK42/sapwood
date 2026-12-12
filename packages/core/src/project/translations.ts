@@ -6,12 +6,15 @@
 // text changes, the hashes differ and the translation is stale until it's edited or
 // confirmed. Kept with the format, the basis is copied, undone, rebased and kept in history
 // along with the cell. A translation with no basis (pasted in from elsewhere) is never stale.
+//
+// A list of text (`list<string>`) is translated whole: each locale's list is JSON in its cell,
+// as the field's own cell holds it, and is its text here (`["alpha","beta"]`).
 
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import { isErr } from "../formula/values.ts";
 import { errorText } from "./values.ts";
 import { cellKey, type Format } from "../ops/doc.ts";
-import type { FieldDef } from "../schema/model.ts";
+import { isTranslatable, type FieldDef } from "../schema/model.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
 import { translationColumns } from "./layout.ts";
 import type { Project } from "./project.ts";
@@ -45,9 +48,24 @@ export function basisOf(text: string): string {
 let lastText: string | undefined;
 let lastBasis = "";
 
-/** A field's base value as the text a translator works from. */
+/** A field's base value as the text a translator works from: a list as JSON. */
 export function sourceText(value: unknown): string {
-  return value === undefined || value === null ? "" : typeof value === "string" ? value : String(value);
+  return value === undefined || value === null ? "" : typeof value === "string" ? value : Array.isArray(value) ? JSON.stringify(value) : String(value);
+}
+
+/**
+ * A translation's text as the field's value: the text itself, or for a list of text its
+ * list. Undefined where a list's text isn't a JSON list of text (validation says so).
+ */
+export function translationValue(def: FieldDef, text: string): string | string[] | undefined {
+  if (def.type.kind === "string") return text;
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  return Array.isArray(j) && j.every((x) => typeof x === "string") ? j : undefined;
 }
 
 export interface Translation {
@@ -80,7 +98,7 @@ export function localizedFields(project: Project, type: string): ReadonlySet<str
   const t = schema.types.get(type);
   const out = new Set<string>();
   if (!t || !schema.locale) return out;
-  for (const f of t.fields) if (f.def.varies?.includes("locale") && f.def.type.kind === "string") out.add(f.def.id);
+  for (const f of t.fields) if (f.def.varies?.includes("locale") && isTranslatable(f.def.type)) out.add(f.def.id);
   for (const doc of project.doc.sheets.values()) if (doc.layouts.has(type)) for (const c of translationColumns(schema, doc, type)) out.add(c.field);
   return out;
 }
@@ -116,7 +134,7 @@ export const isStale = (tr: Translation, base: unknown): boolean => tr.text !== 
  * A field's text in a locale, through its fallbacks (§15.5): the first of the locale's chain
  * with a translation, else the base. `texts` holds the entity's translations by locale.
  */
-export function resolveText(schema: ResolvedSchema, locale: string, base: string | null, texts: ReadonlyMap<string, string>): string | null {
+export function resolveText<T>(schema: ResolvedSchema, locale: string, base: T | null, texts: ReadonlyMap<string, T>): T | null {
   for (const l of schema.locale?.chain.get(locale) ?? [locale]) {
     if (l === schema.locale?.base) return base;
     const t = texts.get(l);

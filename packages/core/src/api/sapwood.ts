@@ -33,7 +33,7 @@ import { Project, type Edit, type Entity, type Issue, type SingletonEntry } from
 import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
-import { basisOf, isStale, localizedFields, resolveText, rowTranslations, sourceText, withBasis } from "../project/translations.ts";
+import { basisOf, isStale, localizedFields, resolveText, rowTranslations, sourceText, translationValue, withBasis } from "../project/translations.ts";
 import { mainRow, overrideRowLayers, rowCondition, rowOverrides, rowsWhere } from "../project/overrides.ts";
 import { contains, formatCondition, intersect, isEverywhere, parseCondition, sameCondition, type Condition } from "../schema/condition.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
@@ -429,14 +429,15 @@ export class Sapwood {
   /** An entity's JSON as a locale sees it. */
   private inLocale(j: EntityJson, locale: string): EntityJson {
     const t = this.schema.types.get(j.$type as string);
-    const text = (v: JsonValue | undefined): string | null => {
+    // Text, or a list of text (§15.5).
+    const text = (v: JsonValue | undefined): JsonValue | null => {
       const x = isObject(v) && "$value" in v ? v.$value : v;
-      return typeof x === "string" ? x : null;
+      return typeof x === "string" || Array.isArray(x) ? (x as JsonValue) : null;
     };
     const out: EntityJson = { ...j };
     for (const f of t?.fields ?? []) {
       if (!f.def.varies?.includes("locale") && !this.schema.locale!.others.some((l) => `${f.def.name}@${l}` in j)) continue;
-      const texts = new Map<string, string>();
+      const texts = new Map<string, JsonValue>();
       for (const l of this.schema.locale!.others) {
         const x = text(j[`${f.def.name}@${l}`]);
         if (x !== null) texts.set(l, x);
@@ -2208,7 +2209,12 @@ export class Sapwood {
   /** A translation (§15.5): `field@locale` written, its column added if the sheet has none. */
   private translationOps(e: Entity, spec: string, value: JsonValue, fields: Record<string, JsonValue>, force: boolean): Op[] {
     const { def, locale } = this.translationField(e.type, spec);
-    if (value !== null && typeof value !== "string" && !isFormula(value)) throw new ApiError("bad-value", `${spec} is text`);
+    if (def.type.kind === "list") {
+      // A list of text, or its JSON as a cell holds it (as a translator's file gives it back).
+      const list = typeof value === "string" ? translationValue(def, value) : value;
+      if (list !== null && !Array.isArray(list) && !isFormula(list)) throw new ApiError("bad-value", `${spec} is a list of text, such as ["a", "b"]`);
+      value = list as JsonValue;
+    } else if (value !== null && typeof value !== "string" && !isFormula(value)) throw new ApiError("bad-value", `${spec} is text`);
     const { sheet, row } = e.at;
     const col = this.overlayColumn(sheet, e.type, def, { locale }, value !== null);
     if (col === null) return [];
@@ -2663,7 +2669,11 @@ export class Sapwood {
       const key = `${tr.field.name}@${tr.locale}`;
       if (tr.error !== undefined) out[key] = { $invalid: null };
       else if (tr.text === null) continue;
-      else out[key] = tr.formula ? { $value: tr.text, $formula: this.formulaAt(e.at.sheet, e.at.row, tr.col) } : tr.text;
+      else {
+        const v = translationValue(tr.field, tr.text);
+        if (v === undefined) out[key] = { $invalid: tr.text };
+        else out[key] = tr.formula ? { $value: v, $formula: this.formulaAt(e.at.sheet, e.at.row, tr.col) } : v;
+      }
       if (isStale(tr, e.fields.get(tr.field.name)?.value)) stale.push(key);
     }
     if (stale.length) out.$stale = stale;

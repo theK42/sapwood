@@ -1261,7 +1261,7 @@ Clearing the mark is an op: you confirm that the override still stands, or you e
 ### 15.5 Localization
 
 Localization is the `locale` dimension, plus the following:
-- **What varies.** A localized field is a `string` field with `varies: [locale]`, or with a translation column on some sheet (2026-12-10). The base locale's value is the source text. Translator files and the export cover every localized field, on every sheet.
+- **What varies.** A localized field is a `string` field with `varies: [locale]`, or with a translation column on some sheet (2026-12-10). A `list<string>` field can be localized too (2026-12-11), such as a word list: each locale's list is translated whole, as JSON in its cell like the field's own (`words@ja` holds `["…"]`), and reads, writes, falls back and goes stale as a whole. Translator files show it as JSON. The base locale's value is the source text. Translator files and the export cover every localized field, on every sheet.
 - **Fallback.** A missing translation falls back through the locale's fallback chain to the base. A missing translation in a locale the project ships is a warning, never an error, so new text can land before it is translated.
 - **The planned `lockey` field type (§5.3) is dropped.** A project that keeps its text in one table does so with a type that has a localized `text` field, and points at it with `ref<…>`. The ref validation comes free.
 - **Export and import for translators.**

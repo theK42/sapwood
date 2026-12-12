@@ -14,7 +14,7 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChanges, RowView, SingletonEntry } from "./project.ts";
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
-import { isStale, rowTranslations } from "./translations.ts";
+import { isStale, rowTranslations, translationValue } from "./translations.ts";
 import { mainRow, overrideRowLayers, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
 import { contains, EVERYWHERE, formatCondition, intersect, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
 
@@ -960,7 +960,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 8; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern
+export const CHECKS_VERSION = 9; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated
 
 /**
  * For the grid's "new in ≥1.4" mark (§15.3): a sheet's rows that are the main row of an entity
@@ -1334,7 +1334,12 @@ function checkTranslations(project: Project, e: Entity, issues: Issue[], refs: R
       continue;
     }
     if (tr.text === null) continue;
-    checkValue(project, tr.field, tr.field.type, tr.text, label, at, e.pack, issues, refs);
+    const value = translationValue(tr.field, tr.text);
+    if (value === undefined) {
+      issues.push({ level: "error", code: "field.parse", message: `${label}: ${tr.field.name} is a list of text, so its translation is too, such as ["a", "b"]`, at });
+      continue;
+    }
+    checkValue(project, tr.field, tr.field.type, value, label, at, e.pack, issues, refs);
     if (isStale(tr, e.fields.get(tr.field.name)?.value))
       issues.push({ level: "warning", code: "translation.stale", message: `${label} was translated from other text than ${tr.field.name} has now: check it, then edit or confirm it`, at });
   }

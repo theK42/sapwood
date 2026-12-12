@@ -22,6 +22,9 @@ export type FieldType =
   | { kind: "struct"; name: string }
   | { kind: "union"; name: string };
 
+/** Whether a field of this type can be translated (§15.5): text, or a list of text, each locale's list whole. */
+export const isTranslatable = (t: FieldType): boolean => t.kind === "string" || (t.kind === "list" && t.of.kind === "string");
+
 export type Scalar = string | number | boolean;
 
 export interface FieldDef {

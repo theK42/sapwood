@@ -19,7 +19,7 @@ import {
   renameFieldMentions, renameIdFormulas, renameMemberMentions, renameTypeMentions, type RenameReport,
 } from "../ops/rename.ts";
 import { defByName, schemaNodes, siblings, type SchemaDef, type Section } from "../ops/schema.ts";
-import { idPatternFor, parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
+import { idPatternFor, isTranslatable, parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
 import type { ResolvedField, ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
 import { buildLayout, declaredColumns, isDeclared, isOverlay, keptOverlays, sheetLayout, type DeclaredColumn, type Layout, type LayoutColumn } from "./layout.ts";
 import { classify, type RowClass } from "./rows.ts";
@@ -285,7 +285,7 @@ function readView(schema: ResolvedSchema): Map<string, string> {
     };
     for (const f of t.fields) walk(f.def.type);
     // Its translation columns read by the locales (§15.5): which there are, and which is the base.
-    const locale = schema.locale && t.fields.some((f) => f.def.type.kind === "string") ? [schema.locale.base, ...schema.locale.others] : null;
+    const locale = schema.locale && t.fields.some((f) => isTranslatable(f.def.type)) ? [schema.locale.base, ...schema.locale.others] : null;
     // The pattern its IDs must match, its own or the project's (§5.2): validation checks it per row.
     const view = { def: { ...t.def, fields: undefined }, idPattern: idPatternFor(schema.schema, t.def), fields: t.fields.map((f) => [f.from, f.def]), traits: [...t.traits].sort(), deps: [...deps].sort((a, b) => (a[0] < b[0] ? -1 : 1)), locale };
     v.set(name, JSON.stringify(view, (k, x) => (k === "description" ? undefined : x)));

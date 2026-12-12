@@ -6,7 +6,7 @@
 // Alt+↑↓ (reorder.tsx); like any change, it's applied with the rest.
 
 import { useEffect, useState } from "react";
-import { formatType, isDimensionValue, isOrderedValue, readPattern, settingsOf, SETTINGS_ID, type DimensionDef, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
+import { formatType, isDimensionValue, isOrderedValue, isTranslatable, readPattern, settingsOf, SETTINGS_ID, type DimensionDef, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
 import { RuleForm } from "./RuleForm.tsx";
 import { useReorder } from "./reorder.tsx";
 import type { WizardDef } from "@thek42/sapwood-core";
@@ -601,7 +601,7 @@ function FieldRow(p: Props & { f: FieldDef; isNew: boolean; open: boolean; toggl
               <Names
                 label="Varies"
                 values={f.varies ?? []}
-                options={p.schema.dimensions.filter((d) => !d.ordered && (d.name !== "locale" || f.type.kind === "string")).map((d) => d.name)}
+                options={p.schema.dimensions.filter((d) => !d.ordered && (d.name !== "locale" || isTranslatable(f.type))).map((d) => d.name)}
                 readOnly={ro}
                 set={(v) => p.set({ varies: v.length ? v : undefined })}
               />

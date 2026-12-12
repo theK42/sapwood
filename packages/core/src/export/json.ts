@@ -14,7 +14,7 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 import { parseCell, Json, Ref, type FieldValue } from "../project/values.ts";
 import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
-import { localizedFields, resolveText, rowTranslations, sourceText } from "../project/translations.ts";
+import { localizedFields, resolveText, rowTranslations, sourceText, translationValue } from "../project/translations.ts";
 import { Sha256 } from "./sha256.ts";
 import { layerRows } from "../project/overrides.ts";
 
@@ -200,15 +200,18 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
   /** An entity's localized fields into each locale's file, through the fallbacks. */
   function localize(e: Entity): void {
     const t = schema.types.get(e.type)!;
-    const byField = new Map<string, Map<string, string>>();
-    for (const tr of rowTranslations(project, e.at.sheet, e.at.row, e.type))
-      if (tr.text !== null) (byField.get(tr.field.name) ?? byField.set(tr.field.name, new Map()).get(tr.field.name)!).set(tr.locale, tr.text);
+    const byField = new Map<string, Map<string, string | string[]>>();
+    for (const tr of rowTranslations(project, e.at.sheet, e.at.row, e.type)) {
+      const v = tr.text === null ? undefined : translationValue(tr.field, tr.text);
+      if (v !== undefined) (byField.get(tr.field.name) ?? byField.set(tr.field.name, new Map()).get(tr.field.name)!).set(tr.locale, v);
+    }
     for (const l of locale!.values) {
       const res: { [k: string]: JsonOut } = {};
       for (const f of t.fields) {
         if (!localized(e.type, f.def)) continue;
         const val = e.fields.get(f.def.name)?.value ?? defaultOf(f.def);
-        const text = resolveText(schema, l, val === undefined ? null : sourceText(val), byField.get(f.def.name) ?? new Map());
+        const base = val === undefined ? null : Array.isArray(val) ? (val as string[]) : sourceText(val);
+        const text = resolveText<string | string[]>(schema, l, base, byField.get(f.def.name) ?? new Map());
         if (text !== null) res[f.def.name] = text;
       }
       if (!Object.keys(res).length) continue;

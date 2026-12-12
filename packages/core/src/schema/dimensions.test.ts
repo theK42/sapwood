@@ -78,7 +78,7 @@ types:
       s: { type: string, varies: [platform] }
       t: { type: string, varies: locale }
 `);
-    expect(p).toContainEqual("types.A.fields.n.varies: Only string fields can be localized, not int");
+    expect(p).toContainEqual("types.A.fields.n.varies: Only string and list<string> fields can be localized, not int");
     expect(p).toContainEqual("types.A.fields.s.varies: The schema declares no platform dimension: add it under dimensions");
     expect(p).toContainEqual('types.A.fields.t.varies: "varies" is a list of dimensions, such as [locale]');
     expect(p).toContainEqual("structs.Cost.fields.label.varies: A struct's fields can't vary: make the field that holds the struct vary instead");

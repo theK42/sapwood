@@ -81,7 +81,7 @@ describe("override columns", () => {
     expect(err(["damage", "weight@ios", "speed@>=1.4", "displayName@ios"])).toBe("");
     expect(err(["damage", "damage@xbox"])).toMatch(/"xbox" isn't a value of any dimension/);
     expect(err(["damage", "damage@"])).toMatch(/name where it holds, as in damage@ios/);
-    expect(err(["damage", "damage@fr"])).toMatch(/Only text is translated: damage is an int/);
+    expect(err(["damage", "damage@fr"])).toMatch(/Only text and lists of text are translated: damage is an int/);
   });
 
   it("are added by a set, as the field's values are, and taken out with null", () => {

@@ -17,7 +17,7 @@
 import type { ColId } from "../formula/model.ts";
 import { liveIds, type SheetDoc } from "../ops/doc.ts";
 import { parseCondition, formatCondition, isEverywhere, type Condition } from "../schema/condition.ts";
-import type { FieldDef } from "../schema/model.ts";
+import { isTranslatable, type FieldDef } from "../schema/model.ts";
 import type { ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
 
 export interface LayoutColumn {
@@ -139,7 +139,7 @@ export function columnSpecs(schema: ResolvedSchema, type: ResolvedType, layout: 
 export function translationProblem(schema: ResolvedSchema, def: FieldDef, locale: string): string | null {
   const loc = schema.locale;
   if (!loc) return "The schema declares no locales";
-  if (def.type.kind !== "string") return `Only text is translated: ${def.name} is ${/^[aeiou]/.test(def.type.kind) ? "an" : "a"} ${def.type.kind}`;
+  if (!isTranslatable(def.type)) return `Only text and lists of text are translated: ${def.name} is ${/^[aeiou]/.test(def.type.kind) ? "an" : "a"} ${def.type.kind}`;
   if (locale === loc.base) return `${locale} is the base locale: its text is in ${def.name}'s own column`;
   if (!loc.others.includes(locale)) return `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`;
   return null;
@@ -152,7 +152,7 @@ export function translationProblem(schema: ResolvedSchema, def: FieldDef, locale
 export function isLocaleSpec(schema: ResolvedSchema, def: FieldDef, x: string): boolean {
   if (schema.locale?.values.includes(x)) return true;
   if (schema.dimensionOf.has(x.trim()) || /[\s<>=≥]/.test(x)) return false;
-  return def.type.kind === "string" && schema.locale !== null && schema.dimensions.length === 0 && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x);
+  return isTranslatable(def.type) && schema.locale !== null && schema.dimensions.length === 0 && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x);
 }
 
 /** An override's condition for a field, as it's written (`ios >=1.4`), or why it's no condition. */
@@ -179,7 +179,7 @@ export function declaredColumns(schema: ResolvedSchema, type: ResolvedType): Dec
   for (const f of type.fields)
     for (const d of f.def.varies ?? []) {
       if (d === "locale") {
-        if (schema.locale && f.def.type.kind === "string") for (const l of schema.locale.others) out.push({ field: f.def.id, locale: l });
+        if (schema.locale && isTranslatable(f.def.type)) for (const l of schema.locale.others) out.push({ field: f.def.id, locale: l });
         continue;
       }
       const dim = schema.dimensions.find((x) => x.name === d);

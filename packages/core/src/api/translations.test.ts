@@ -67,7 +67,7 @@ describe("translation columns", () => {
     expect(() => Sapwood.load(SCHEMA, { sheets: [{ name: "W", layouts: { Weapon: ["displayName", "displayName@en"] }, rows: [] }] })).toThrow(/base locale/);
     const s = load();
     expect(fails("bad-value", () => s.set("sword", { "displayName@es": "Espada" }))).toMatch(/"es" isn't one of the schema's locales/);
-    expect(fails("bad-value", () => s.set("sword", { "damage@fr": "10" }))).toMatch(/Only text is translated/);
+    expect(fails("bad-value", () => s.set("sword", { "damage@fr": "10" }))).toMatch(/Only text and lists of text are translated/);
     expect(fails("unknown-field", () => s.set("sword", { "nom@fr": "x" }))).toMatch(/no field nom/);
     expect(fails("bad-value", () => s.set("sword", { "displayName@fr": 3 }))).toMatch(/is text/);
   });
@@ -342,5 +342,83 @@ describe("files for translators", () => {
     s.set("sword", { note: "Sharp", "note@fr": "Tranchant" });
     expect(s.get("sword", { locale: "fr" })).toMatchObject({ note: "Tranchant" });
     expect(s.translationLines("fr").filter((l) => l.field === "note").map((l) => [l.id, l.target])).toEqual([["sword", "Tranchant"]]);
+  });
+});
+
+describe("lists of text", () => {
+  // A word list per locale: each locale's list whole, as JSON in its column.
+  const LISTS = `
+dimensions:
+  locale: { values: [en, fr, ja, pt, pt-BR], base: en, fallback: { pt-BR: pt } }
+types:
+  WordList:
+    fields:
+      words: { type: list<string>, varies: [locale], maxItems: 3 }
+`;
+  const load = () =>
+    Sapwood.load(LISTS, {
+      sheets: [
+        {
+          name: "Words",
+          layouts: { WordList: ["words", "words@ja"] },
+          rows: [["WordList", "banned", '["alpha", "beta"]', '["アルファ"]']],
+        },
+      ],
+    });
+
+  it("can vary by locale; other lists can't", () => {
+    expect(issues(Sapwood.load(LISTS, { sheets: [] }), "schema")).toEqual([]);
+    const bad = Sapwood.load("dimensions: { locale: { values: [en, fr], base: en } }\ntypes: { A: { fields: { n: { type: list<int>, varies: [locale] } } } }", { sheets: [] });
+    expect(issues(bad, "schema").map((i) => i.message)).toEqual([expect.stringMatching(/Only string and list<string> fields can be localized, not list<int>/)]);
+  });
+
+  it("read and write as lists, checked as the field's own list is", () => {
+    const s = load();
+    expect(s.get("banned")).toMatchObject({ words: ["alpha", "beta"], "words@ja": ["アルファ"] });
+    expect(s.validate().errors).toBe(0);
+    s.set("banned", { "words@fr": ["alpha", "bêta"] });
+    expect(s.get("banned")["words@fr"]).toEqual(["alpha", "bêta"]);
+    // Its JSON, as a cell or a translator's file holds it, is a list too.
+    s.set("banned", { "words@pt": '["alfa"]' });
+    expect(s.get("banned")["words@pt"]).toEqual(["alfa"]);
+    expect(fails("bad-value", () => s.set("banned", { "words@fr": "alpha" }))).toMatch(/is a list of text, such as/);
+    expect(fails("bad-value", () => s.set("banned", { "words@fr": [1] }))).toMatch(/Expected text/);
+    s.set("banned", { "words@fr": ["a", "b", "c", "d"] });
+    expect(issues(s, "field.constraint").map((i) => i.message)).toEqual([expect.stringMatching(/^words@fr/)]);
+  });
+
+  it("tell a cell that isn't a list of text", () => {
+    const s = Sapwood.load(LISTS, { sheets: [{ name: "Words", layouts: { WordList: ["words", "words@ja"] }, rows: [["WordList", "banned", '["a"]', "アルファ"]] }] });
+    expect(s.get("banned")["words@ja"]).toEqual({ $invalid: "アルファ" });
+    expect(issues(s, "field.parse").map((i) => i.message)).toEqual([expect.stringMatching(/^words@ja: words is a list of text, so its translation is too/)]);
+  });
+
+  it("go stale when the base list changes", () => {
+    const s = load();
+    s.set("banned", { "words@fr": ["alpha"] });
+    s.set("banned", { words: ["alpha", "beta", "gamma"] });
+    expect(s.get("banned").$stale).toEqual(["words@fr"]);
+    s.set("banned", { $confirmed: ["words@fr"] });
+    expect(s.get("banned").$stale).toBeUndefined();
+  });
+
+  it("resolve through the fallbacks, as a locale reads them and in its export file", () => {
+    const s = load();
+    s.set("banned", { "words@pt": ["alfa"] });
+    expect(s.get("banned", { locale: "ja" }).words).toEqual(["アルファ"]);
+    expect(s.get("banned", { locale: "pt-BR" }).words).toEqual(["alfa"]);
+    expect(s.get("banned", { locale: "fr" }).words).toEqual(["alpha", "beta"]);
+    const files = new Map(s.export().map((f) => [f.path, JSON.parse(f.parts.join(""))]));
+    const words = (l: string) => files.get(`root.${l}.json`).types.WordList.banned.words;
+    expect([words("en"), words("ja"), words("pt-BR"), words("fr")]).toEqual([["alpha", "beta"], ["アルファ"], ["alfa"], ["alpha", "beta"]]);
+  });
+
+  it("go to translators as JSON, and come back in", () => {
+    const s = load();
+    expect(s.translationLines("fr").map((l) => [l.source, l.target, l.state])).toEqual([['["alpha","beta"]', "", "new"]]);
+    const text = s.translations("fr").replace(/("\[""alpha"",""beta""\]",)/, '$1"[""alpha"",""bêta""]"');
+    expect(s.importTranslations("fr", text).report.applied).toBe(1);
+    expect(s.get("banned")["words@fr"]).toEqual(["alpha", "bêta"]);
+    expect(s.get("banned").$stale).toBeUndefined();
   });
 });
