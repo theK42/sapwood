@@ -909,6 +909,8 @@ Manifest:
 - **Sorting is the plugin's choice.** A plain string sort puts `step_10` before `step_2`; an array whose order matters sorts by the number in the ID, or by a field.
 - **Run wherever export runs:** the server (installed by an Admin) and the CLI (installed in the project). The same commit and the same plugin version give the same bytes.
 
+**Parked (2026-12-12): whole exporters.** The large project's needs are met by what's built: a file per pack and one per pack per locale, `ids: auto` arrays, and transforms for the rest. A whole exporter waits until a game can't read that layout.
+
 Later, when someone needs a binary format or codegen, a whole **exporter** that writes its own files:
 
 ```ts
@@ -1122,7 +1124,6 @@ KRBSG's `CollisionShapes` and `Starfield` designs are explicitly **not** models 
 
 From the variants proposal (§15):
 
-- **Q18.** May an experiment arm override a value only for some platforms or versions, or only for all of them? The proposal: for all of them, until a need shows up.
 
 ### Resolved
 
@@ -1145,12 +1146,13 @@ From the variants proposal (§15):
 | Q15 | Rows that change between client versions | One entity per ID. Its rows are layers, a plain ID or the ID with a condition (`s3@clientVersion>=1.4`), and where it exists is the union of their conditions (§15.3) |
 | Q16 | Exporting platform and version variants | Pre-resolved, like locale: one file per pack per unique variant, named by content hash (§15.7) |
 | Q17 | Which override wins | The most specific; an overlap neither settles is an error (§15.2) |
+| Q18 | May an experiment arm change a value only for some platforms or versions | Yes: an arm's row may carry a condition (§15.6), decided 2026-12-12 |
 | — | Keyless types | Dropped. Every entity has an ID (§5.2) |
 | — | Blank optional fields | Omitted from export |
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), reading as a variant in the CLI and MCP (§15.10), the variants page with deprecating and retiring (§15.8), stale overrides (§15.4), and commenting out an entity with its override rows are built: step 2 is done. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), reading as a variant in the CLI and MCP (§15.10), the variants page with deprecating and retiring (§15.8), stale overrides (§15.4), and commenting out an entity with its override rows are built: step 2 is done. Q15, Q17 and Q18 are decided (§15.3, §15.2, §15.6). Experiments (§15.6) are designed, not built.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1306,39 +1308,44 @@ Localization is the `locale` dimension, plus the following:
 
 ### 15.6 Experiments
 
-An experiment is an object in the branch, versioned and landed like the rest. It has:
-- an ID;
-- arms: `control` is the base, plus one or more others;
-- a state: draft, live or ended.
+**Decided (2026-12-12), replacing the first proposal.** Experiments change data as variants do, but they aren't variants: they're temporary, they're kept apart from the sheets they change, and they export as deltas, not inside the pack files. An experiment is like a special pack whose contents modify the packs, rather than adding to them.
 
-**What an arm can hold.** An arm is an overlay with three kinds of change:
-- changed fields on existing entities;
-- new entities;
-- removed entities.
+**What an experiment is.** A project object, as a pack is, made and edited by ops. It's versioned with the branch and lands through tasks like everything else. **No schema edit is involved** in making, changing or ending one. It has:
+- a name (an identifier, unique among experiments);
+- arms: `control` is the base and holds nothing; the others, one or more, each hold changes;
+- a state: **draft** or **live**. Ending one (promote or discard) removes it; history keeps what it was.
 
-Its limits:
-- **It never goes outside the schema.**
-- **IDs** of new entities are unique across the base and every arm, so promoting an arm never collides.
-- **References.** An arm's entities may refer to the base and to their own arm. The base never refers to an arm's entities, since it must be valid without any of them.
-- **Packs.** Each new entity belongs to a pack, as any entity does, and the §7.2 rules apply.
+**An arm's changes are sheets of its own**, edited in the same grid, form, CLI and MCP as any sheet:
+- **A row whose ID the base has modifies that entity**: each cell filled in replaces the field's value, and blank cells change nothing. `=BLANK()` takes a value away.
+- **A row with an ID the base doesn't have is a new entity**, existing only in that arm. It belongs to the root pack.
+- **A row marked "removed"** (a row flag, shown struck through) removes the entity in that arm.
+- **A row may carry a condition** (`w1@ios`, `w1@clientVersion>=1.4`), as an override row does (§15.3): its changes hold only there (Q18, decided 2026-12-12: arms may be scoped by platform and version).
+- **It never goes outside the schema.** A typo'd ID is a new entity, so the grid marks new entities ("new in priceTest/cheap"), as it marks entities of their own (§15.3).
 
-**Validation** checks the base with each arm overlaid. It costs what the arm touched: the arm's own entities, plus whatever refers to an entity the arm changed or removed.
+**Where it shows in the base.** Experiments don't appear in the sheets they modify. A cell that a draft or live arm changes gets an outline, and its right-click menu goes to the arm's row ("Open in priceTest / cheap"). The form lists each arm's value under the field. The entity page shows which experiments touch an entity.
 
-**Overlaps.** Two live experiments that change the same field of the same entity get a warning. Which arm a player sees there depends on the live-ops platform's assignment, which Sapwood can't know.
+**Rules.**
+- **References.** An arm's new entities are in the root pack, so their refs follow the root's reach (§7.2). A modified entity keeps its own pack's reach. An arm's rows may refer to the base and to that arm's new entities; the base and other arms never refer to them.
+- **IDs** of new entities are unique across the base and every arm, so promoting never collides.
+- **Validation** checks the base with each arm applied, draft or live, at the cost of what the arm touches: its own rows, and whatever refers to an entity it changes or removes.
+- **Overlaps are errors.** Two live experiments that change the same field of the same entity where their conditions can both hold are `experiment.overlap`, an error until there's a good reason to relax it. So a task making one live while another touches the same field can't land.
+- **Stale changes.** An arm's change remembers the base value it replaced, as an override does (§15.4), and gets a warning once the base moves under it: the experiment no longer measures what it was set up to measure.
 
-**Editing.** You pick an experiment and an arm. The sheets and forms then show that arm, with the arm's cells marked, and your edits go into the arm. Ops say which arm they act on, so arms can be changed in tasks, branched, rebased and conflicted like everything else.
+**Ending one.**
+- **Promote** writes one arm into the base in one change and removes the experiment: modified fields into the entities' cells (or override columns, for a change with a condition), removals as deletions, and new entities onto root sheets. The new entities are then reviewed for moving to a better pack (§7.4), and a move with one clear destination is applied in the same change.
+- **Discard** removes the experiment and its arms.
 
-**Ending.**
-- **Promote** applies an arm's overlay to the base in one change and ends the experiment.
-- **Discard** ends it and drops the overlay.
+**Export.** Only live experiments export, each arm as one delta file, `experiments/<experiment>/<arm>.json`, outside the pack layout:
+- changed fields and new entities by type and ID, whatever their packs, plus `$removed` IDs;
+- **all locales in the one file**: a changed localized field carries each locale's text, fallbacks applied;
+- with dimensions other than locale, one delta per arm per variant, named by content hash as pack files are (§15.7); most arms don't vary, so they come to one file;
+- the manifest lists live experiments, their arms and their files.
 
-Either way, history keeps what the experiment was.
+The game applies a delta on top of the packs it loaded. Joining the deltas of every arm a player is in into one file is delivery's job (a server, or a later bundle export), since which arms a player gets is the live-ops platform's choice.
 
-**Export.** Each arm of a live experiment exports as one overlay file, `experiments/<experiment>/<arm>.json`:
-- changed fields and new entities in the pack shape, grouped by pack;
-- the IDs of removed entities under `$removed`.
+**Who.** Editors may do everything with experiments: make them, edit arms, make them live, promote and discard. Product managers are expected to set them up through MCP, and release managers to review them, make them live and end them.
 
-The client applies the overlay on top of the base it loaded. Experiments don't multiply the number of files: the cost is one overlay per arm, not one export per combination. The base has no experiment conditions in it.
+**Surfaces** (§15.10): an **Experiments page** in the top bar lists each experiment with its state, arms, number of changes and any overlaps or stale changes, and opens an arm's sheets; Make live, Promote and Discard are there. The CLI has `sapwood experiment list|create|arm|live|draft|promote|discard`, and `set`, `create` and `delete` take `--arm priceTest/cheap` to write into an arm. MCP has an `experiments` tool to read them and patch ops for the rest, with `arm` on `set`, `create` and `delete`.
 
 ### 15.7 Exporting platform and version
 
@@ -1442,7 +1449,7 @@ Variants are run from all three, as everything else in Sapwood is. Each action i
 | List stale overrides and missing translations | Validation, and the page's completeness counts | `sapwood validate` | `validate` |
 | Export translations, and import them back | Buttons on the variants page (built so far: on the home page) | `sapwood translations export\|import` | patch op `importTranslations` for a file's text; export, none: these are files for translators |
 | Export | The export button | `sapwood export`, now per variant | none, as today |
-| Experiments: create, edit arms, promote, discard | An experiments panel | `sapwood experiment …` | patch ops |
+| Experiments: create, edit arms, make live, promote, discard | The Experiments page | `sapwood experiment …`, `--arm` on `set`, `create`, `delete` | `experiments` tool, patch ops, `arm` on `set`, `create`, `delete` |
 
 Retiring takes a Developer's token on every surface, as on the page. The `--preview` output and the `variants_preview` tool return what the dialog shows: overrides folded into the base, entities deleted, and formulas that would read `#REF!`. An agent can show it to the user before retiring anything.
 
