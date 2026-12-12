@@ -168,3 +168,20 @@ types:
     expect(ios.experiments.t.b.file).toMatch(/^experiments\/t\/b\.[0-9a-f]{16}\.json$/);
   });
 });
+
+describe("stale arm changes", () => {
+  it("warn once the base moves under them, until edited or confirmed", () => {
+    const s = Sapwood.load("types:\n  Weapon:\n    fields:\n      damage: int\n", { sheets: [{ name: "W", layouts: { Weapon: ["damage"] }, rows: [["Weapon", "w1", 10]] }] });
+    s.createExperiment("t", ["b"]);
+    s.setInArm("t/b", "w1", { damage: 5 });
+    expect(codes(s)).toEqual([]);
+    s.set("w1", { damage: 11 });
+    expect(codes(s)).toEqual(["arm.stale damage of w1 was changed in t/b over another value than the base has now: check it, then edit it or confirm it still stands"]);
+    s.setInArm("t/b", "w1", { $confirmed: ["damage"] });
+    expect(codes(s)).toEqual([]);
+    s.set("w1", { damage: 12 });
+    s.setInArm("t/b", "w1", { damage: 6 });
+    expect(codes(s)).toEqual([]);
+    expect(() => s.setInArm("t/b", "w1", { $confirmed: ["damage@ios"] })).toThrow(/doesn't change damage@ios/);
+  });
+});

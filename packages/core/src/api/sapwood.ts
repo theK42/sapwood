@@ -1006,6 +1006,29 @@ export class Sapwood {
     if (!cells.size) return [];
     this.project.readsAllPending(); // rows as read brought up to date with what was just written
     const out: Op[] = [];
+    // An arm's changes (§15.6) remember the base value they replace.
+    const arms = new Set<string>();
+    for (const c of cells.values()) {
+      const d = this.project.doc.sheets.get(c.sheet);
+      if (d?.kind === "arm") arms.add(d.pack);
+    }
+    for (const arm of arms)
+      for (const { entity: e } of this.project.armRows(arm)) {
+        if (!e?.active || e.removed || e.id === null) continue;
+        const base = this.baseRows(e.id, e.type);
+        if (!base.length) continue;
+        const main = mainRow(this.schema, base)!;
+        for (const entry of e.fields.values()) {
+          const at = entry.cells[0];
+          if (!at?.col || !cells.has(`${at.sheet}|${at.row}|${at.col}`)) continue;
+          const blank = entry.value === undefined && !entry.formula;
+          const basis = blank ? null : valueBasis(main.fields.get(entry.field.name)?.value);
+          const format = this.project.doc.sheets.get(at.sheet)!.formats.get(cellKey(at.row, at.col)) ?? null;
+          const next = withBasis(format, basis);
+          if (JSON.stringify(next) !== JSON.stringify(format)) out.push({ kind: "setFormat", sheet: at.sheet, row: at.row, col: at.col, format: next });
+        }
+      }
+    if (!this.schema.dimensions.length) return out; // overrides need dimensions
     const seen = new Set<string>(); // entities done
     for (const { sheet, row } of cells.values()) {
       const e = this.project.rowView(sheet, row)?.entity;
@@ -1389,9 +1412,24 @@ export class Sapwood {
   setInArm(spec: string, id: string, fields: Record<string, JsonValue>, opts: { force?: boolean; type?: string } = {}): Change {
     return this.write(() => {
       const { arm } = this.armNamed(spec);
-      for (const k of Object.keys(fields)) if (k.startsWith("$")) throw new ApiError("bad-value", `${k} can't be set in an arm: an arm changes fields, adds entities (create) and removes them (delete)`);
+      for (const k of Object.keys(fields)) if (k.startsWith("$") && k !== "$confirmed") throw new ApiError("bad-value", `${k} can't be set in an arm: an arm changes fields, adds entities (create) and removes them (delete)`);
       const known = this.armEntity(arm, id, opts.type);
       const ops: Op[] = [];
+      if ("$confirmed" in fields) {
+        // Changes that still stand over the base as it is now (§15.4): their record made again.
+        const list = fields.$confirmed;
+        if (!Array.isArray(list) || !list.every((x) => typeof x === "string")) throw new ApiError("bad-value", '$confirmed is a list of the fields whose changes still stand: ["damage", "damage@ios"]');
+        fields = Object.fromEntries(Object.entries(fields).filter(([k]) => k !== "$confirmed"));
+        for (const spec2 of list as string[]) {
+          const cut = spec2.indexOf("@");
+          const field = cut < 0 ? spec2 : spec2.slice(0, cut);
+          const cond = cut < 0 ? undefined : spec2.slice(cut + 1).trim();
+          const row = this.armRows(arm, id, known.type).find((r) => !r.removed && (cond === undefined ? r.cond === undefined : r.cond !== undefined && sameRowCondition(this.schema, r.cond, cond)));
+          const at = row?.fields.get(field)?.cells[0];
+          if (!at?.col || (row!.fields.get(field)!.value === undefined && !row!.fields.get(field)!.formula)) throw new ApiError("not-found", `${spec} doesn't change ${spec2} of ${id}`);
+          (this.confirming ??= []).push({ sheet: at.sheet, row: at.row, col: at.col });
+        }
+      }
       const byCond = new Map<string | undefined, Record<string, JsonValue>>();
       for (const [name, value] of Object.entries(fields)) {
         const at = name.indexOf("@");
@@ -2486,7 +2524,7 @@ export class Sapwood {
           }
           if (along.length) planned = { ...planned, ops: [...planned.ops, ...along] };
         }
-        if (stamp && this.schema.dimensions.length) {
+        if (stamp && (this.schema.dimensions.length || this.project.doc.experiments.size)) {
           // Overrides written remember what they replace, to go stale when it changes (§15.4).
           let marks: Op[] = [];
           try {

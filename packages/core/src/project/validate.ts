@@ -16,7 +16,7 @@ import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChan
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations, translationValue } from "./translations.ts";
-import { entityOverrides, isStaleOverride, mainRow, overrideRowLayers, staleMessage, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
+import { basisAt, entityOverrides, isStaleOverride, mainRow, valueBasis, overrideRowLayers, staleMessage, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
 import { contains, EVERYWHERE, formatCondition, intersect, onlyDeprecated, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
 
 export interface Validation {
@@ -524,6 +524,10 @@ function experimentIssues(project: Project, h: Held): Issue[] {
         }
         const fresh = !base.length;
         const pack = fresh ? root : mainRow(schema, base)!.pack;
+        const baseValue = (_: Entity, name: string) => {
+          const m = mainRow(schema, base)!;
+          return project.rowView(m.at.sheet, m.at.row)?.entity?.fields.get(name)?.value;
+        };
         if (fresh) {
           const lower = e.id.toLowerCase();
           const clash = idList(h, lower).find((r) => idClash(schema, r.type, e.type) !== null);
@@ -543,6 +547,13 @@ function experimentIssues(project: Project, h: Held): Issue[] {
               if (!entry?.formula || entry.invalid) continue;
             } else checkField(project, f.def, entry, entry.cells[0] ?? e.at, pack, e.type, out, refs);
           } else checkField(project, f.def, entry, entry?.cells[0] ?? e.at, pack, e.type, out, refs);
+          // Stale (§15.4): changed over a base value that has moved since.
+          const cell = entry?.cells[0];
+          if (!fresh && cell?.col && (entry!.value !== undefined || entry!.formula)) {
+            const basis = basisAt(project, cell.sheet, cell.row, cell.col);
+            if (basis !== null && basis !== valueBasis(baseValue(e, f.def.name)))
+              out.push({ level: "warning", code: "arm.stale", message: `${f.def.name} of ${e.id} was changed in ${label} over another value than the base has now: check it, then edit it or confirm it still stands`, at: cell });
+          }
           if (x.state === "live" && !fresh && (entry?.value !== undefined || entry?.formula)) {
             const k = `${e.type}|${e.id}|${f.def.name}`;
             (live.get(k) ?? live.set(k, []).get(k)!).push({ experiment: x.name, arm: arm.name, where, at: entry!.cells[0] ?? e.at });
