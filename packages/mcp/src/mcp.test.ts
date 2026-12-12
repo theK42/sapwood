@@ -106,11 +106,19 @@ describe("the MCP server, on a local project file", () => {
     expect((await json("get", { id: "a1", variant: "android" })).speed).toBe(900);
     expect(await json("query", { type: "Ammo", variant: "ios", where: ["speed>900"], idsOnly: true })).toEqual(["a1"]);
     expect((await call("get", { id: "a1", variant: "ios,1.4" })).text).toMatch(/"1.4" isn't a value of any dimension.*\[bad-value\]/);
+    // The variants page's ops: add, deprecate, preview and retire.
+    expect((await call("patch", { patches: [{ op: "addVariantValue", dimension: "platform", value: "switch" }, { op: "setVariantState", dimension: "platform", value: "ios", state: "deprecated" }] })).error).toBe(false);
+    const v = await json("variants", {});
+    expect(v.dimensions[0].values.map((x: { value: string; state: string; overrides: number }) => [x.value, x.state, x.overrides])).toEqual([["ios", "deprecated", 1], ["android", "active", 0], ["switch", "active", 0]]);
+    expect(await json("variants_preview", { dimension: "platform", value: "ios" })).toMatchObject({ columns: [{ column: "speed@ios" }], deleted: [] });
+    expect((await call("patch", { patches: [{ op: "retireVariantValue", dimension: "platform", value: "ios" }] })).error).toBe(false);
+    expect((await json("get", { id: "a1" }))["speed@ios"]).toBeUndefined();
+    expect((await json("variants", {})).dimensions[0].retired).toEqual(["ios"]);
   });
 
   it("reads, edits all or nothing, and says what to fix", async () => {
     const { file, call, json, tools, instructions } = await local();
-    expect(await tools()).toEqual(["apply_schema", "get", "move_preview", "patch", "query", "refs", "schema", "suggest_moves", "validate", "wizard_guide", "wizard_preview"]);
+    expect(await tools()).toEqual(["apply_schema", "get", "move_preview", "patch", "query", "refs", "schema", "suggest_moves", "validate", "variants", "variants_preview", "wizard_guide", "wizard_preview"]);
     expect(instructions).toContain(`This connection works on the project file ${file}.`);
     expect(await json("get", { id: "w2" })).toMatchObject({ $type: "Weapon", $id: "w2", damage: { $value: 20, $formula: "=C1*2" } });
     expect(await json("get", { id: "Config" })).toMatchObject({ $type: "Config", lives: 3 });
@@ -269,7 +277,7 @@ describe("the MCP server, on a server", () => {
     // No tools to land, merge or discard.
     expect(await tools()).toEqual([
       "apply_schema", "branch_create", "branch_list", "branch_switch", "get", "log", "move_preview", "patch", "query", "redo", "refs", "schema",
-      "suggest_moves", "task_list", "task_name", "task_new", "task_status", "task_switch", "undo", "validate", "wizard_guide", "wizard_preview",
+      "suggest_moves", "task_list", "task_name", "task_new", "task_status", "task_switch", "undo", "validate", "variants", "variants_preview", "wizard_guide", "wizard_preview",
     ]);
     expect(instructions).toContain(`This connection works on the Sapwood server ${URL}.`);
     expect((await call("task_status")).text).toBe("There's no current task on main yet: the first edit starts one.");

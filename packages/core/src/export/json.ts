@@ -184,6 +184,16 @@ export async function exportJsonWith(project: Project, opts: ExportOptions, load
   return writeExport(built);
 }
 
+/**
+ * How many distinct files each pack's own data resolves to across the variants (§15.8), by
+ * pack name in tree order; null without variants. Builds the export, not its text.
+ */
+export function variantFileCounts(project: Project): { pack: string; files: number }[] | null {
+  const b = buildExport(project, { allowInvalid: true, skipPlugins: true });
+  if (!b.variants) return null;
+  return b.files[0]!.map((p, k) => ({ pack: p.own.name, files: new Set(b.files.map((fs) => fs[k]!.own)).size }));
+}
+
 /** One exported file before it's written: a pack's own, or one of its locale files. */
 interface PackDoc {
   pack: PackId;
@@ -465,15 +475,23 @@ function writeExport(b: Built): ExportFile[] {
   if (!b.variants) manifest.packs = list(b.files[0]!);
   else {
     const schema = b.project.schema;
-    manifest.dimensions = schema.dimensions.map((d) => ({ name: d.name, values: d.values, ...(d.ordered ? { ordered: true } : {}) }));
+    manifest.dimensions = schema.dimensions.map((d) => ({
+      name: d.name,
+      values: d.values,
+      ...(d.ordered ? { ordered: true } : {}),
+      ...(d.deprecated.size ? { deprecated: [...d.deprecated.keys()] } : {}),
+    }));
     const manifests: ExportFile[] = [];
+    // A variant with a deprecated value is deprecated (§15.8): still shipped, for old clients.
+    const deprecated = (x: { values: Record<string, string> }) => schema.dimensions.some((d) => d.deprecated.has(x.values[d.name]!));
     manifest.variants = b.variants.map((x, at) => {
       const vm: { [k: string]: JsonOut } = { variant: x.values };
+      if (deprecated(x)) vm.deprecated = true;
       if (opts.commit !== undefined) vm.commit = opts.commit;
       vm.packs = list(b.files[at]!);
       const f = exportFile(`variants/${x.name}.json`, JSON.stringify(vm, null, 2) + "\n");
       manifests.push(f);
-      return { name: x.name, values: x.values, file: f.path, sha256: f.sha256 };
+      return { name: x.name, values: x.values, ...(deprecated(x) ? { deprecated: true } : {}), file: f.path, sha256: f.sha256 };
     });
     files.push(...manifests);
   }

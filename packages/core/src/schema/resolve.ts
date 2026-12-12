@@ -31,6 +31,10 @@ export interface ResolvedLocale {
   others: string[];
   /** Where each locale looks, in order, for a field's text: itself, its fallbacks, then the base. */
   chain: Map<string, string[]>;
+  /** Locales still exported but on their way out (§15.8), with their retire-after dates. */
+  deprecated: Map<string, { retireAfter?: string }>;
+  /** Locales retired. */
+  retired: string[];
 }
 
 /** A dimension other than locale (§15.1): a platform, an audience, or an ordered one such as clientVersion. */
@@ -41,6 +45,10 @@ export interface ResolvedDimension {
   ordered: boolean;
   /** Each value's place in `values`. */
   index: Map<string, number>;
+  /** Values still exported but on their way out (§15.8), with their retire-after dates. */
+  deprecated: Map<string, { retireAfter?: string }>;
+  /** Values retired: no longer valid. */
+  retired: string[];
 }
 
 export interface ResolvedSchema {
@@ -120,6 +128,18 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       values.add(v);
     }
     if (!d.values.length) issue(`${p}.values`, "A dimension needs at least one value");
+    // States (§15.8): deprecated values are values; retired ones aren't any more.
+    for (const [v, o] of Object.entries(d.deprecated ?? {})) {
+      if (!values.has(v)) issue(`${p}.deprecated`, `"${v}" isn't one of the values${d.retired?.includes(v) ? ": it's retired" : ""}`);
+      else if (d.name === "locale" && v === d.base) issue(`${p}.deprecated`, `${v} is the base locale: its text is the source, so it can't be deprecated`);
+      if (o.retireAfter !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(o.retireAfter)) issue(`${p}.deprecated`, `${v}'s retireAfter, "${o.retireAfter}", isn't a date such as "2027-03-01"`);
+    }
+    const retired = new Set<string>();
+    for (const v of d.retired ?? []) {
+      if (values.has(v)) issue(`${p}.retired`, `"${v}" is retired, so it can't be one of the values too`);
+      if (retired.has(v)) issue(`${p}.retired`, `"${v}" is listed twice`);
+      retired.add(v);
+    }
     if (d.name !== "locale") {
       // Values are exhaustive (§15.7): every player has one, so with one its overrides would hold everywhere.
       if (d.values.length === 1)
@@ -131,7 +151,14 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
         );
       if (d.base !== undefined) issue(`${p}.base`, `Only locale has a base: ${d.name}'s base is its cells' values, which hold everywhere without an override`);
       if (d.fallback !== undefined) issue(`${p}.fallback`, `Only locale falls back: where ${d.name} has no override, the base value holds`);
-      const dim: ResolvedDimension = { name: d.name, values: [...values], ordered: !!d.ordered, index: new Map([...values].map((v, i) => [v, i])) };
+      const dim: ResolvedDimension = {
+        name: d.name,
+        values: [...values],
+        ordered: !!d.ordered,
+        index: new Map([...values].map((v, i) => [v, i])),
+        deprecated: new Map(Object.entries(d.deprecated ?? {})),
+        retired: [...(d.retired ?? [])],
+      };
       out.dimensions.push(dim);
       if (d.ordered) continue; // bounds name it: clientVersion>=1.4
       for (const v of values) {
@@ -165,7 +192,7 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       if (v !== base) seen.push(base);
       chain.set(v, seen);
     }
-    out.locale = { values: [...values], base, others: [...values].filter((v) => v !== base), chain };
+    out.locale = { values: [...values], base, others: [...values].filter((v) => v !== base), chain, deprecated: new Map(Object.entries(d.deprecated ?? {})), retired: [...(d.retired ?? [])] };
   }
   for (const v of out.locale?.values ?? [])
     if (out.dimensionOf.has(v)) issue(`dimensions.${out.dimensionOf.get(v)!.name}.values`, `"${v}" is a locale too: in name@${v}, it has to be one or the other`);

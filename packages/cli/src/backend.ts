@@ -3,7 +3,7 @@
 
 import {
   Sapwood, whereFilter,
-  type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type EntityName, type MoveReport, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
+  type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type EntityName, type MoveReport, type RetireReport, type VariantsJson, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import { transformLoader } from "@thek42/sapwood-core/node";
 import { dirname } from "node:path";
@@ -63,6 +63,8 @@ export interface Backend {
   suggestMoves(pack?: string): Promise<MoveSuggestion[]>;
   /** Where an entity is defined and used (find references). */
   refs(id: string, type?: string): Promise<RefItemJson[]>;
+  variants(): Promise<VariantsJson>;
+  previewRetire(dimension: string, value: string): Promise<RetireReport>;
   /** What running a wizard would make, changing nothing. */
   previewWizard(name: string, params: Record<string, unknown>, cursor?: WizardCursor): Promise<WizardReport>;
 }
@@ -126,6 +128,14 @@ export class LocalBackend implements Backend {
 
   async refs(id: string, type?: string): Promise<RefItemJson[]> {
     return this.s.refs(id, type, { wait: true }) as RefItemJson[];
+  }
+
+  async variants(): Promise<VariantsJson> {
+    return this.s.variants();
+  }
+
+  async previewRetire(dimension: string, value: string): Promise<RetireReport> {
+    return this.s.previewRetire(dimension, value);
   }
 
   async previewWizard(name: string, params: Record<string, unknown>, cursor?: WizardCursor): Promise<WizardReport> {

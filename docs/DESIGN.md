@@ -1150,7 +1150,7 @@ From the variants proposal (§15):
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), and reading as a variant in the CLI and MCP (§15.10) are built; the variants page and the stale note are not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), reading as a variant in the CLI and MCP (§15.10), and the variants page with deprecating and retiring (§15.8) are built; the stale note is not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1353,7 +1353,7 @@ The client applies the overlay on top of the base it loaded. Experiments don't m
 
 **As built (2026-12-12).**
 
-- **Values are exhaustive** (decided 2026-12-12): a player has one listed value of every dimension, so the variants are every combination of them, in the schema's order of dimensions (`ios+1.4`). A yes/no audience lists both sides (`tutorial: [tutorialPending, tutorialDone]`). A dimension of one value, ordered or not, is a schema error: every player would have it, so its overrides would hold everywhere. Retiring values (§15.8) will have to leave two, or take the dimension away. Until the variants page (§15.8) gives values states, every value ships.
+- **Values are exhaustive** (decided 2026-12-12): a player has one listed value of every dimension, so the variants are every combination of them, in the schema's order of dimensions (`ios+1.4`). A yes/no audience lists both sides (`tutorial: [tutorialPending, tutorialDone]`). A dimension of one value, ordered or not, is a schema error: every player would have it, so its overrides would hold everywhere. Retiring values (§15.8) leaves two, or the dimension has to go. Every value still listed ships, deprecated ones too; retired ones are no longer listed.
 - **Only with dimensions other than locale.** A project with none exports as before: `<pack>.json`, its locale files, and `manifest.json` listing the packs.
 - **Files.** Each pack's file and locale files for a variant are written under `packs/`, named by the first 16 hex digits of their SHA-256 (`packs/root.3fa2c1d09b7e4a55.json`, `packs/root.fr.….json`), so variants that see a pack the same share its file. `variants/<variant>.json` names a variant's files, in the shape the old manifest's `packs` had, with `variant` giving its values. `manifest.json` lists the `dimensions` and the `variants`, each with its manifest's path and hash, and no packs.
 - **What's resolved.** An entity exists in a variant where any of its rows' conditions holds. Each field's value is its most specific layer that holds there: a row's cell (holding where the row's condition does) or an override column (where both the row's and the column's do), else the field's default. Where two hold with neither inside the other, which validation reports, the first is used. Localized text comes from the entity's main row and is the same wherever the entity exists, so an override of a localized field's text isn't exported yet. Formulas, refs and singletons are as computed in the base context (§15.2).
@@ -1392,6 +1392,17 @@ Old client versions can be dropped soon after players move off them, if retiring
 - **Formulas** that read anything removed show `#REF!`. The preview lists them first, as moving entities does (§7.4).
 
 **Adding a value** happens on the same page. A new client version goes at the end of the timeline. Overrides "from" earlier versions already cover it, so nothing is copied. A new platform or locale starts with no overrides: it sees the base values, or its locale's fallback chain.
+
+**As built (2026-12-12).** States live in the schema, on the dimension: `deprecated: { "1.0": { retireAfter: "2027-03-01" }, android: {} }` and `retired: ["0.9"]`, the retired values taken off `values`. A condition naming a retired value is an error that says so. Overrides and rows that hold only for deprecated values get a `variant.deprecated` warning. Every manifest marks a deprecated value's dimension (`deprecated: [...]`) and the variants that include one (`deprecated: true`).
+- **The page** is the Variants tab, shown once the schema has dimensions. Each value shows its overrides, the entities that exist only there, and a locale's translations done, stale and missing. A client version shows on a timeline. Values past their retire-after date are listed at the top.
+- **Adding and deprecating** are schema changes. The server makes them, so they need the Developer role on every surface.
+- **Retiring** is one change.
+  - Override columns that hold only there go, and so do rows. An entity with no rows left is deleted.
+  - For the oldest client version, a bound from the next version on is dropped: `ios clientVersion>=1.4` becomes `ios`. An override that then holds everywhere is folded into the base column. Where the rewritten condition matches another column or row, the rewritten one's values win where it has them.
+  - Client versions retire oldest first.
+  - A dimension other than locale keeps two values: past that, remove it from the schema.
+  - The base locale can't be retired. A locale's fallbacks skip a retired one.
+  - The preview lists all of this, with the formulas left reading `#REF!` and the other issues it adds.
 
 ### 15.9 Importing the large project's variants
 

@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { EntityName, TranslationImport, TranslatorFormat, CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { EntityName, RetireReport, VariantsJson, TranslationImport, TranslatorFormat, CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -290,6 +290,10 @@ export class Api {
   };
   moveReview = (at: Place, ids: readonly EntityName[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) =>
     this.call<MoveReview | { validating: ValidationProgress }>("POST", `${placePath(at)}/move-review`, { ids, pack, ...opts });
+  /** The variants page (DESIGN §15.8). */
+  variants = (at: Place) => this.call<VariantsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/variants`);
+  retirePreview = (at: Place, dimension: string, value: string) =>
+    this.call<RetireReport | { validating: ValidationProgress }>("GET", `${placePath(at)}/variants/retire-preview?dimension=${encodeURIComponent(dimension)}&value=${encodeURIComponent(value)}`);
   schemaPreview = (at: Place, yaml: string, issues: boolean) => this.call<SchemaPreview | { validating: ValidationProgress }>("POST", `${placePath(at)}/schema-preview`, { yaml, issues });
   /** A locale's text for translators, as a file (DESIGN §15.5). */
   translations = (at: Place, locale: string, format: TranslatorFormat, todo: boolean) =>

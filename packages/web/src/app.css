@@ -510,3 +510,30 @@ button.link.muted:hover { text-decoration: underline; }
 .translations .tr-preview p { margin: 4px 0; }
 .translations .tr-preview ul { margin: 2px 0 6px; padding-left: 1.2em; }
 .tip.note { color: var(--text); }
+
+/* The variants page (DESIGN §15.8). */
+.variants-page { display: grid; gap: 14px; align-content: start; max-width: 1080px; }
+.variants-page h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+.variants-due { border-radius: 8px; padding: 6px 10px; margin: 0; }
+.variants-dim { padding: 16px 20px; }
+.variants-values { border-collapse: collapse; width: 100%; }
+.variants-values th { text-align: left; font-weight: 400; color: var(--muted); font-size: 12px; padding: 2px 10px 4px 0; border-bottom: 1px solid var(--line); }
+.variants-values td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.variants-values tr.deprecated td { color: var(--muted); }
+.variants-values tr.deprecated td strong { font-weight: 500; }
+.variants-values meter { width: 90px; vertical-align: middle; }
+.variants-values input[type="date"] { font: inherit; font-size: 12px; }
+.variants-actions { text-align: right; white-space: nowrap; }
+.variants-timeline { list-style: none; display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 12px; padding: 0; }
+.variants-timeline li { padding: 4px 12px; border: 1px solid var(--line); margin-left: -1px; background: var(--panel); }
+.variants-timeline li:first-child { border-radius: 6px 0 0 6px; }
+.variants-timeline li:last-child { border-radius: 0 6px 6px 0; }
+.variants-timeline li.retired { color: var(--muted); text-decoration: line-through; background: transparent; }
+.variants-timeline li.deprecated { color: var(--muted); background: var(--warn-bg); }
+.variants-add { display: flex; gap: 8px; margin-top: 10px; }
+.variants-add input { font: inherit; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; }
+.variants-dialog-back { position: fixed; inset: 0; background: rgb(0 0 0 / 0.3); display: grid; place-items: center; z-index: 40; }
+.variants-dialog { width: min(640px, 92vw); max-height: 80vh; overflow: auto; }
+.variants-dialog h3 { font-size: 13px; margin: 12px 0 4px; font-weight: 600; }
+.variants-dialog ul { margin: 0; padding-left: 18px; }
+.variants-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

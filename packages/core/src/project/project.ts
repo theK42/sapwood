@@ -631,6 +631,9 @@ export class Project {
    * name another type, or none, or say so otherwise (an unknown type's hint lists the types).
    */
   private schemaTouched(before: ResolvedSchema): Set<SheetId> | "all" {
+    // Dimensions (§15.1) say how every override and condition reads, and which warn (§15.8).
+    const dims = (s: ResolvedSchema) => JSON.stringify(s.schema.dimensions, (k, x) => (k === "description" ? undefined : x));
+    if (dims(before) !== dims(this.schema)) return "all";
     const was = readView(before), now = readView(this.schema);
     const touched = new Set<string>();
     for (const t of new Set([...was.keys(), ...now.keys()])) if (was.get(t) !== now.get(t)) touched.add(t);

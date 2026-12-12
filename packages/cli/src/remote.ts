@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   exportFileOf, issuesSearch, parseSchema, resolveSchema,
-  type EntityJson, type ExportFile, type EntityName, type MoveReport, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
+  type EntityJson, type ExportFile, type EntityName, type MoveReport, type RetireReport, type VariantsJson, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
 } from "@thek42/sapwood-core";
 import type { Backend, GetArgs, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
@@ -282,6 +282,14 @@ export class RemoteBackend implements Backend {
       if (cursor.pack !== undefined) q.set("pack", cursor.pack);
     }
     return this.client.json("GET", `${await this.readPlace()}/wizard-preview?${q}`);
+  }
+
+  async variants(): Promise<VariantsJson> {
+    return this.client.json("GET", `${await this.readPlace()}/variants?wait=1`);
+  }
+
+  async previewRetire(dimension: string, value: string): Promise<RetireReport> {
+    return this.client.json("GET", `${await this.readPlace()}/variants/retire-preview?wait=1&dimension=${enc(dimension)}&value=${enc(value)}`);
   }
 
   async refs(id: string, type?: string): Promise<RefItemJson[]> {

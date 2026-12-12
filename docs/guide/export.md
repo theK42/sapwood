@@ -114,6 +114,17 @@ those files. Files are named by their content, so a variant whose pack is unchan
 nothing new. Translations stay in their own files (`packs/root.fr.….json`), so they aren't
 repeated for each variant.
 
+The **Variants** tab (or `sapwood variants`) lists each dimension's values and what depends on
+each. A Developer adds values there and deprecates them. A deprecated value is still exported,
+for old clients, and its variants are marked `"deprecated": true` in the manifest. Retiring a
+value takes it out of the data and the export, as one change in your task, after a preview of
+what goes. Client versions retire oldest first:
+
+```
+sapwood variants deprecate clientVersion 1.0 --retire-after 2027-03-01
+sapwood variants retire clientVersion 1.0 --preview
+```
+
 ## Export plugins: reshaping the files
 
 Sapwood keeps every type as a map by ID. When a game wants something else (an array, children

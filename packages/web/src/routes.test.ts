@@ -10,11 +10,14 @@ describe("addresses", () => {
       { kind: "history" },
       { kind: "commit", id: "78ffa689" },
       { kind: "changes", task: 6 },
+      { kind: "variants" },
     ];
     for (const r of all) expect(routeFromPath(routePath("feature/x y", r))).toEqual(r);
     expect(routePath("main", { kind: "changes", task: 6 })).toBe("/branches/main/tasks/6/changes");
     expect(routeFromPath("/branches/main/tasks/x/changes")).toEqual({ kind: "home" });
     expect(routeFromPath("/")).toEqual({ kind: "home" });
+    expect(routePath("main", { kind: "variants" })).toBe("/branches/main/variants");
+    expect(tabOf({ kind: "variants" })).toBe("variants");
   });
 });
 

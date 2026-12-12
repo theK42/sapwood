@@ -3,7 +3,7 @@
 // works them out from the whole project, held here; a server source asks the server, which
 // works them out with the same core code (core's api/view.ts).
 
-import type { EntityName, TranslationImport, TranslatorFormat } from "@thek42/sapwood-core";
+import type { EntityName, RetireReport, TranslationImport, TranslatorFormat, VariantsJson } from "@thek42/sapwood-core";
 import { cellIndex, outlineCounts, Sapwood, searchCellIndex, type CellIndex, sheetRows, validate, validationCounts, type CellSearchJson, type EntityListJson, type EntityListQuery, type FormJson, type PackId, type MoveReview, type MoveSuggestion, type RuleCheckJson, type RuleDef, type SchemaPreview, type PlacingJson, type TypeRowsJson, type WizardCursor, type WizardReport, type TypeViewJson, type IdSuggestionsJson, type IdTarget, type IdsAtJson, type RowId, type IssueRowsJson, type SearchJson, type IssueRowsQuery, type RefItemJson, type OutlineCounts, type Project, type RowJson, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server. Measured (DESIGN §12.4 step 5): the local source pays for itself only to about 25k rows. */
@@ -79,6 +79,10 @@ export interface Reads {
   schemaPreview(yaml: string, issues: boolean): Promise<SchemaPreview | Validating>;
   /** A rule checked on the project as an edited schema (`yaml`) would leave it (the rule form). */
   ruleCheck(rule: RuleDef, yaml?: string): Promise<RuleCheckJson>;
+  /** The variants page (DESIGN §15.8): each dimension's values, their states and what depends on each. */
+  variants(): Promise<VariantsJson | Validating>;
+  /** What retiring a value would do, changing nothing; refused (an error) if it can't be retired. */
+  retirePreview(dimension: string, value: string): Promise<RetireReport | Validating>;
   /** Where a row is now, 0-based, by its ID; null once it's gone. */
   rowPos(sheet: SheetId, row: RowId): Promise<number | null>;
   /** A locale's text for translators, as a file (DESIGN §15.5); `todo`: only what's missing or stale. */
@@ -155,6 +159,12 @@ export class LocalReads implements Reads {
   }
   ruleCheck(rule: RuleDef, yaml?: string): Promise<RuleCheckJson> {
     return Promise.resolve().then(() => new Sapwood(this.project()).checkRule(rule, yaml));
+  }
+  variants(): Promise<VariantsJson | Validating> {
+    return Promise.resolve().then(() => this.api().variants());
+  }
+  retirePreview(dimension: string, value: string): Promise<RetireReport | Validating> {
+    return Promise.resolve().then(() => this.api().previewRetire(dimension, value));
   }
   rowPos(sheet: SheetId, row: RowId): Promise<number | null> {
     return Promise.resolve(new Sapwood(this.project()).rowPos(sheet, row));

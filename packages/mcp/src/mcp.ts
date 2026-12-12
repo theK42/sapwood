@@ -158,6 +158,19 @@ const PATCH = z.discriminatedUnion("op", [
     pack: z.string().describe("The pack they go to"),
     sheet: z.string().optional().describe("The sheet there they go on (default: the pack's sheet for their type, made if there's none)"),
   }).describe("Move entities to another pack, with formulas following. Refs that wouldn't reach afterwards are validation errors: check with move_preview first, and move what it says along too"),
+  z.object({ op: z.literal("addVariantValue"), dimension: z.string(), value: z.string() }).describe(
+    "Add a value to a dimension (a platform, a locale, a client version: a version goes last). Nothing is copied: it sees the base values, and overrides from earlier versions on cover a new version. Needs a Developer's token.",
+  ),
+  z.object({
+    op: z.literal("setVariantState"),
+    dimension: z.string(),
+    value: z.string(),
+    state: z.enum(["active", "deprecated"]),
+    retireAfter: z.string().nullable().optional().describe('For a deprecated value: the date after which it may be retired ("2027-03-01"); null clears it'),
+  }).describe("Deprecate a value (still exported, for old clients; overrides only for it are warned of), or make it active again. Needs a Developer's token."),
+  z.object({ op: z.literal("retireVariantValue"), dimension: z.string(), value: z.string() }).describe(
+    "Retire a value: overrides and entities that hold only there are removed, and for the oldest client version, overrides from the next on become the base. Show the user variants_preview first. Needs a Developer's token.",
+  ),
   z.object({
     op: z.literal("runWizard"),
     wizard: z.string().describe("The wizard's name, from the schema's wizards section"),
@@ -226,6 +239,7 @@ const INSTRUCTIONS = `Sapwood holds a game's data: entities of types the schema 
 - Change things with patch: a list of patches applied all or nothing, as one change. Prefer one patch call with several patches to many calls.
 - Localized fields (the schema's locale dimension; a text field with varies: [locale], or with a translation column): the field holds the base locale's text, and each other locale's translation is "field@locale" ("displayName@fr"), read and set like a field. A list<string> field can be localized too: each locale's translation is a whole list ("words@ja": ["…"]). "$stale" lists translations made from text that has since changed: fix them, or confirm they still stand with "$confirmed": ["displayName@fr"] in a set. get and query take a locale to see the text as players of it do, fallbacks applied.
 - Overrides (any field, by the schema's platform, clientVersion or other dimensions; no declaration needed): the field holds the base value, and "field@condition" its value where the condition holds, read and set like the field: "damage@ios", "damage@clientVersion>=1.4" (from 1.4 on), "damage@clientVersion<2.0", "damage@ios clientVersion>=1.4". The most specific that holds wins. Two that overlap with neither inside the other ("damage@ios" and "damage@clientVersion>=1.4") are an error until one for the overlap ("damage@ios clientVersion>=1.4") is added. {"$formula": "=BLANK()"} takes the value away where it holds; null removes the override. An entity can also exist only in some places: "$where" says where ("clientVersion>=1.4", "ios"), absent for everywhere; set it, or give it on create, to change that. get and query take a variant ("ios,1.4") to see the data as that variant's players do: overrides applied, only what exists there.
+- The variants tool lists each dimension's values, their states and what depends on each. Adding a value, deprecating one (patch's addVariantValue, setVariantState) and retiring one (retireVariantValue, after variants_preview, shown to the user) need a Developer's token. Retire client versions oldest first.
 - IDs are unique among every entity, unless the schema's idScope says within a type: then two types may share one. When they do, get and patches naming the entity by ID need its "type", and ENTITY("fire", "Item") says which in a formula.
 - Types with ids: auto (array tables) have no IDs to give: create them without $id; each has a hidden $id ("~…") to get or set it by, which can't be renamed, and nothing may refer to it.
 - Packs: entities in a pack may refer to entities in it and in the packs above it, not below. To add content in a new pack (a DLC), make the pack and a sheet in it (createPack, createSheet), then create entities with that sheet and pack. Making a pack needs a Developer's token.
@@ -435,6 +449,30 @@ export function createServer(conn: Connection): McpServer {
       annotations: READ,
     },
     guard(async ({ id, type }) => json(await conn.backend().refs(id, type))),
+  );
+
+  server.registerTool(
+    "variants",
+    {
+      title: "List the variants' dimensions",
+      description:
+        "Each dimension (locale, platform, clientVersion…) and its values: whether each is active or deprecated (with its retire-after date, and due: past it), how many overrides name it, how many entities exist only there, and for a locale its translations done, stale and missing; the values retired; how many variants the export writes and how many distinct files each pack comes to.",
+      inputSchema: {},
+      annotations: READ,
+    },
+    guard(async () => json(await conn.backend().variants())),
+  );
+
+  server.registerTool(
+    "variants_preview",
+    {
+      title: "Preview retiring a value",
+      description:
+        "What retiring a dimension's value would do (patch's retireVariantValue): override columns removed or folded into others, conditions rewritten, entities deleted, rows removed or rewritten, formulas that would read #REF!, and the issues it would add. Changes nothing: show it to the user before retiring.",
+      inputSchema: { dimension: z.string(), value: z.string() },
+      annotations: READ,
+    },
+    guard(async ({ dimension, value }) => json(await conn.backend().previewRetire(dimension, value))),
   );
 
   server.registerTool(

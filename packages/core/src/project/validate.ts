@@ -17,7 +17,7 @@ import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations, translationValue } from "./translations.ts";
 import { mainRow, overrideRowLayers, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
-import { contains, EVERYWHERE, formatCondition, intersect, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
+import { contains, EVERYWHERE, formatCondition, intersect, onlyDeprecated, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
 
 export interface Validation {
   projection: Projection;
@@ -96,7 +96,11 @@ function recOf(project: Project, e: Entity): Rec {
     if (e.cond !== undefined) {
       const c = rowCondition(project.schema, e.cond);
       if ("error" in c) issues.push({ level: "error", code: "id.condition", message: `${e.id}@${e.cond}: ${c.error}`, at: b ? { ...e.at, ...b } : e.at });
-      else layers = overrideRowLayers(project, e).map((o) => [o.field.name, o.text]);
+      else {
+        layers = overrideRowLayers(project, e).map((o) => [o.field.name, o.text]);
+        const dep = onlyDeprecated(project.schema, c.condition);
+        if (dep) issues.push({ level: "warning", code: "variant.deprecated", message: `${e.id}@${e.cond} holds only for ${dep}, which ${dep.includes(" and ") || dep.includes(",") ? "are" : "is"} deprecated: it goes when that's retired`, at: b ? { ...e.at, ...b } : e.at });
+      }
     } else if (cols.length) layers = cols.map((o) => [o.field.name, o.text]);
   }
   // Rendering a formula's text costs; most IDs aren't formulas, which the stored cell says.
@@ -1016,7 +1020,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 11; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated; 10: ids: auto; 11: IDs unique within a type (idScope)
+export const CHECKS_VERSION = 12; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated; 10: ids: auto; 11: IDs unique within a type (idScope); 12: overrides only for deprecated values warned of
 
 /**
  * For the grid's "new in ≥1.4" mark (§15.3): a sheet's rows that are the main row of an entity
@@ -1415,6 +1419,8 @@ function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefU
     const at: Location = { sheet: e.at.sheet, row: e.at.row, col: o.col };
     const label = `${o.field.name}@${o.text}`;
     (byField.get(o.field) ?? byField.set(o.field, []).get(o.field)!).push(o);
+    const dep = onlyDeprecated(project.schema, o.condition);
+    if (dep) issues.push({ level: "warning", code: "variant.deprecated", message: `${label} holds only for ${dep}, which ${dep.includes(" and ") || dep.includes(",") ? "are" : "is"} deprecated: it goes when that's retired`, at });
     if (o.error !== undefined) issues.push({ level: "error", code: "field.parse", message: `${label}: ${o.error}`, at });
     else if (o.clears) {
       if (o.field.required) issues.push({ level: "error", code: "field.required", message: `${o.field.name} is required, but ${label} takes it away`, at });

@@ -61,7 +61,7 @@ export function parseCondition(schema: ResolvedSchema, text: string): { conditio
       if (!dim.ordered) return { error: `${part}: ${name} isn't ordered, so it has no ranges: name one of its values, as in ${dim.values[0]}` };
       if (value === "") return { error: `${part}: name a ${name}, as in ${name}${op}${dim.values.at(-1)}` };
       const at = dim.index.get(value!);
-      if (at === undefined) return { error: `"${value}" isn't a ${name}: it's one of ${dim.values.join(", ")}` };
+      if (at === undefined) return { error: dim.retired.includes(value!) ? `${name} ${value} is retired: it's no longer shipped` : `"${value}" isn't a ${name}: it's one of ${dim.values.join(", ")}` };
       const r = (ranges[name!] ??= {});
       const key = less ? "until" : "from";
       if (r[key] !== undefined) return { error: `${part}: there's already a ${name}${less ? "<" : ">="} bound` };
@@ -74,6 +74,8 @@ export function parseCondition(schema: ResolvedSchema, text: string): { conditio
       const named = schema.dimensions.find((d) => d.name === part);
       if (named?.ordered) return { error: `${part}: give it a bound, with no spaces, as in ${part}>=${named.values.at(-1)}` };
       if (named) return { error: `${part} is a dimension: name one of its values, as in ${named.values[0]}` };
+      const gone = schema.dimensions.find((d) => d.retired.includes(part));
+      if (gone) return { error: `${part} is retired from ${gone.name}: it's no longer shipped` };
       const versionOf = ordered(schema).find((d) => d.index.has(part));
       if (versionOf) return { error: `${part}: say ${versionOf.name}>=${part} for from ${part} on, or ${versionOf.name}<${part} for before it` };
       if (schema.locale?.values.includes(part)) return { error: `${part} is a locale: a translation is a column, as in displayName@${part}` };
@@ -147,6 +149,23 @@ export function intersect(a: Condition, b: Condition): Condition | null {
 }
 
 export const sameCondition = (a: Condition, b: Condition): boolean => contains(a, b) && contains(b, a);
+
+/**
+ * Where a condition holds only for deprecated values of a dimension (§15.8), those values, as
+ * in "android" or "clientVersion 1.0 and 1.4"; else null.
+ */
+export function onlyDeprecated(schema: ResolvedSchema, c: Condition): string | null {
+  for (const d of schema.dimensions) {
+    if (!d.deprecated.size) continue;
+    const v = c.is[d.name];
+    if (v !== undefined && d.deprecated.has(v)) return v;
+    const r = rangesOf(c)[d.name];
+    if (!r) continue;
+    const held = d.values.slice(r.from ?? 0, r.until ?? d.values.length);
+    if (held.length && held.every((x) => d.deprecated.has(x))) return `${d.name} ${held.join(held.length === 2 ? " and " : ", ")}`;
+  }
+  return null;
+}
 
 /** `c` with dimension `d`'s range replaced (dropped when unbounded). */
 function withRange(c: Condition, d: string, r: Range): Condition {

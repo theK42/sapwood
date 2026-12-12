@@ -12,6 +12,8 @@ import type { ColId, PackId, RowId, SheetId, SheetKind } from "../formula/model.
 import { numberToCol } from "../formula/parse.ts";
 import { exportJson, exportJsonWith, valueJson, type ExportFile, type ExportOptions, type JsonOut } from "../export/json.ts";
 import { existsIn, layered, layerIn, parseVariant, type Variant } from "../export/variants.ts";
+import { variantsJson, type VariantsJson } from "./variants.ts";
+import { retireOps, RetireError, type RetirePlan } from "./retire.ts";
 import type { TransformLoader } from "../export/plugins.ts";
 import type { Doc } from "../ops/doc.ts";
 import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
@@ -26,7 +28,7 @@ import { renameFieldMentions, renameIdFormulas, renameMemberMentions, renameType
 import { isSection, schemaNodes } from "../ops/schema.ts";
 import { schemaChanges, schemaRemovals, schemaRenames } from "../ops/schemaDiff.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
-import { autoId, type FieldDef, type FieldType, type RuleDef, type Schema } from "../schema/model.ts";
+import { autoId, type DimensionDef, type FieldDef, type FieldType, type RuleDef, type Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
 import { idClash, ofTypes, resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
 import { canSplit, canSpread, fieldColumns, isLocaleSpec, keptOverlays, overrideColumns, readOverride, sheetLayout, translationColumns, translationProblem, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
@@ -128,7 +130,13 @@ export type Patch =
   /** One of the grid's edits, by position on the sheet (DESIGN §12.4 step 5). */
   | { op: "sheet"; sheet: string; pack?: string; edit: SheetEdit }
   /** A translator's file back in (§15.5): CSV or XLIFF 2.0, as `translations` gave it out. */
-  | { op: "importTranslations"; locale: string; text: string; format?: TranslatorFormat };
+  | { op: "importTranslations"; locale: string; text: string; format?: TranslatorFormat }
+  /** A new value of a dimension (§15.8): a new client version goes last. A Developer's. */
+  | { op: "addVariantValue"; dimension: string; value: string }
+  /** Deprecate a value, with an optional retire-after date (YYYY-MM-DD), or make it active again (§15.8). A Developer's. */
+  | { op: "setVariantState"; dimension: string; value: string; state: "active" | "deprecated"; retireAfter?: string | null }
+  /** Retire a value (§15.8): what holds only there goes; a client version must be the oldest. A Developer's. */
+  | { op: "retireVariantValue"; dimension: string; value: string };
 
 /** What importing a translator's file did (§15.5). Lists are of the first 200. */
 export interface TranslationImport {
@@ -209,6 +217,16 @@ export interface MoveReport {
   /** Cells of the moved rows outside any field, such as notes: they go with the old rows. */
   lost: CellAddress[];
   /** Issues the move adds. */
+  issues: IssueJson[];
+}
+
+/** What retiring a value did, or would (§15.8): the retire dialog's preview. */
+export interface RetireReport extends Omit<RetirePlan, "ops"> {
+  dimension: string;
+  value: string;
+  /** Issues it adds whose formulas now read #REF!: what read something removed. */
+  formulas: IssueJson[];
+  /** Every issue it adds. */
   issues: IssueJson[];
 }
 
@@ -1055,6 +1073,120 @@ export class Sapwood {
     return { ...change, ...extra };
   }
 
+  /** The variants page (§15.8): each dimension's values, their states, and what depends on each. */
+  variants(opts: { today?: string } = {}): VariantsJson {
+    return variantsJson(this.project, opts);
+  }
+
+  /**
+   * Add a value to a dimension (§15.8). A client version goes last: overrides "from" earlier
+   * ones already cover it. A new platform or locale sees the base values, or its fallbacks.
+   * A retired value may come back this way, with none of what retiring removed.
+   */
+  addVariantValue(dimension: string, value: string): Change {
+    return this.write(() =>
+      this.dimensionPlan(dimension, (d) => {
+        if (d.values.includes(value)) throw new ApiError("exists", `${dimension} has ${value} already`);
+        d.values.push(value);
+        if (d.retired?.includes(value)) {
+          d.retired = d.retired.filter((x) => x !== value);
+          if (!d.retired.length) delete d.retired;
+        }
+      }),
+    );
+  }
+
+  /** Deprecate a value (§15.8), with a date after which it may be retired, or make it active again. */
+  setVariantState(dimension: string, value: string, state: "active" | "deprecated", opts: { retireAfter?: string | null } = {}): Change {
+    return this.write(() =>
+      this.dimensionPlan(dimension, (d) => {
+        if (!d.values.includes(value)) throw new ApiError("not-found", `${dimension} has no value ${value}${d.retired?.includes(value) ? ": it's retired" : ""}`);
+        if (state !== "active" && state !== "deprecated") throw new ApiError("bad-value", 'state is "active" or "deprecated"; retiring is its own op, retireVariantValue');
+        if (state === "active") {
+          if (opts.retireAfter) throw new ApiError("bad-value", "Only a deprecated value has a retire-after date");
+          if (d.deprecated) delete d.deprecated[value];
+          if (d.deprecated && !Object.keys(d.deprecated).length) delete d.deprecated;
+          return;
+        }
+        const prev = d.deprecated?.[value];
+        const at = opts.retireAfter === undefined ? prev?.retireAfter : (opts.retireAfter ?? undefined);
+        d.deprecated = { ...(d.deprecated ?? {}), [value]: at === undefined ? {} : { retireAfter: at } };
+      }),
+    );
+  }
+
+  /**
+   * Retire a value (§15.8), in one change: overrides and rows that hold only there go, and the
+   * entities that existed only there; for the oldest client version, bounds from the next one
+   * on are dropped, and overrides that then hold everywhere become the base values; for a
+   * locale, its translations go. The value is listed as retired in the schema. A dimension
+   * keeps two values at least: past that, remove it from the schema instead.
+   */
+  retireVariantValue(dimension: string, value: string): Change & { report: RetireReport } {
+    const before = this.everyIssue();
+    const def = this.project.doc.schema.dimensions.find((x) => x.name === dimension);
+    if (!def) throw new ApiError("not-found", `The schema has no ${dimension} dimension`);
+    if (!def.values.includes(value)) throw new ApiError("not-found", def.retired?.includes(value) ? `${dimension} ${value} is retired already` : `${dimension} has no value ${value}`);
+    if (dimension === "locale" && def.base === value) throw new ApiError("bad-value", `${value} is the base locale: its text is the source, so it can't be retired`);
+    if (def.ordered && def.values[0] !== value) throw new ApiError("bad-value", `Retire ${dimension}'s oldest value first, ${def.values[0]}: a version is retired with every one before it`);
+    if (dimension !== "locale" && def.values.length <= 2)
+      throw new ApiError("bad-value", `Retiring ${value} would leave ${dimension} with one value, ${def.values.find((v) => v !== value)}, which every player has: remove the dimension from the schema instead`);
+    let plan!: RetirePlan;
+    const change = this.together([
+      () =>
+        this.write(() => {
+          try {
+            plan = retireOps(this.project, dimension, value);
+          } catch (e) {
+            if (e instanceof RetireError) throw new ApiError("bad-value", e.message);
+            throw e;
+          }
+          return { ops: plan.ops };
+        }),
+      () =>
+        this.write(() =>
+          this.dimensionPlan(dimension, (d) => {
+            d.values = d.values.filter((v) => v !== value);
+            d.retired = [...(d.retired ?? []), value];
+            if (d.deprecated) {
+              delete d.deprecated[value];
+              if (!Object.keys(d.deprecated).length) delete d.deprecated;
+            }
+            if (d.fallback) {
+              // What fell back to it falls back to what it fell back to.
+              const to = d.fallback[value];
+              delete d.fallback[value];
+              for (const [k, v] of Object.entries(d.fallback)) if (v === value) to === undefined ? delete d.fallback[k] : (d.fallback[k] = to);
+              if (!Object.keys(d.fallback).length) delete d.fallback;
+            }
+          }),
+        ),
+    ]);
+    const issues = newIssues(before, this.everyIssue());
+    const { ops: _, ...rest } = plan;
+    return { ...change, report: { dimension, value, ...rest, formulas: issues.filter((i) => i.message.includes("#REF!")), issues } };
+  }
+
+  /** What retireVariantValue would do, without doing it: the retire dialog's preview. */
+  previewRetire(dimension: string, value: string): RetireReport {
+    return this.trial(() => this.retireVariantValue(dimension, value));
+  }
+
+  /** A schema change to one dimension, planned as applySchema plans one. */
+  private dimensionPlan(dimension: string, edit: (d: DimensionDef) => void): Planned {
+    const next = structuredClone(this.project.doc.schema);
+    const d = next.dimensions.find((x) => x.name === dimension);
+    if (!d) throw new ApiError("not-found", `The schema has no ${dimension} dimension${next.dimensions.length ? `: it has ${next.dimensions.map((x) => x.name).join(", ")}` : ""}`);
+    edit(d);
+    const extra = { rules: [] as string[], scratch: [] as CellAddress[], notes: [] as string[] };
+    try {
+      return this.schemaPlan(formatSchema(next), false, extra);
+    } catch (e) {
+      if (e instanceof OpError) throw new ApiError("bad-schema", e.message);
+      throw e;
+    }
+  }
+
   commentOut(id: string, opts: { type?: string } = {}): Change {
     return this.set(id, { $active: false }, opts);
   }
@@ -1781,9 +1913,14 @@ export class Sapwood {
 
   /** Apply patches in order, all or nothing, as one change (one undo step). */
   apply(patches: readonly Patch[]): Change {
+    return this.together(patches.map((p) => () => this.applyOne(p)));
+  }
+
+  /** Several changes made as one: all or none, undone together. */
+  private together(steps: readonly (() => Change)[]): Change {
     const changes: Change[] = [];
     try {
-      for (const p of patches) changes.push(this.applyOne(p));
+      for (const step of steps) changes.push(step());
     } catch (e) {
       this.project.apply(undoAll(changes.map((c) => c.inverse)));
       this.done.length -= changes.length;
@@ -1865,6 +2002,12 @@ export class Sapwood {
         return this.editSheet(p.sheet, p.edit, p.pack === undefined ? {} : { pack: p.pack });
       case "importTranslations":
         return this.importTranslations(p.locale, p.text, p.format === undefined ? {} : { format: p.format });
+      case "addVariantValue":
+        return this.addVariantValue(p.dimension, p.value);
+      case "setVariantState":
+        return this.setVariantState(p.dimension, p.value, p.state, p.retireAfter === undefined ? {} : { retireAfter: p.retireAfter });
+      case "retireVariantValue":
+        return this.retireVariantValue(p.dimension, p.value);
       case "createSheet": {
         const opts: { pack?: string; kind?: SheetKind } = {};
         if (p.pack !== undefined) opts.pack = p.pack;

@@ -212,6 +212,13 @@ export interface DimensionDef {
   ordered?: boolean;
   base?: string;
   fallback?: Record<string, string>;
+  /**
+   * Values still exported, for old clients, but on their way out (§15.8), each with the date
+   * after which it may be retired (YYYY-MM-DD), if one's set. Sapwood never retires by itself.
+   */
+  deprecated?: Record<string, { retireAfter?: string }>;
+  /** Values retired (§15.8): gone from the data and the export, and no longer valid in conditions. Oldest first. */
+  retired?: string[];
 }
 
 /** A dimension's value as it may be written in a column (`displayName@pt-BR`): letters, digits, `-` and `_`. */

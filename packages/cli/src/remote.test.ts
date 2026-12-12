@@ -346,6 +346,19 @@ describe("the sapwood command, on a server", () => {
     expect((await ada.json("get", "a1", "--variant", "switch,1.0")).speed).not.toBe(750);
     expect((await ada.sw("query", "Ammo", "--variant", "ios,1.4", "--where", "speed=750", "--ids")).out).toBe("a1");
     expect((await ada.sw("get", "a1", "--variant", "ios")).err).toContain("say which clientVersion");
+    // The variants page's ops, through the server.
+    expect((await ada.sw("variants", "add", "platform", "android")).out).toBe("Added android to platform (task 1).");
+    expect((await ada.sw("variants", "deprecate", "platform", "switch", "--retire-after", "2027-01-01")).out).toBe("Deprecated platform switch, to retire after 2027-01-01 (task 1).");
+    const listed = (await ada.sw("variants")).out;
+    expect(listed).toContain("platform\n  ios: 2 overrides\n  switch: deprecated, retire after 2027-01-01; 1 override\n  android");
+    expect((await ada.json("variants", "--json")).variants).toBe(6);
+    expect((await ada.sw("variants", "retire", "platform", "switch", "--preview")).out).toBe("Retiring platform switch would:\n  remove damage@switch on Weapons\n  remove speed@switch on Ammo");
+    expect((await ada.sw("variants", "retire", "platform", "switch")).out).toBe("Retires platform switch:\n  remove damage@switch on Weapons\n  remove speed@switch on Ammo\nRetired platform switch (task 1).");
+    expect((await ada.json("get", "w1"))["damage@switch"]).toBeUndefined();
+    expect((await ada.sw("variants")).out).toContain("  retired: switch");
+    // An editor sees the page too (changing it is a schema change: a Developer's).
+    const bob = await loggedIn("bob");
+    expect((await bob.sw("variants")).code).toBe(0);
   });
 
   it("schema, patch files and export", async () => {

@@ -298,6 +298,14 @@ wizards:
     expect((await json("get", "w1", "--variant", "android")).damage).toBe(10);
     expect((await sw("query", "Weapon", "--variant", "ios", "--where", "damage=12", "--ids")).out).toBe("w1");
     expect((await sw("get", "w1", "--variant", "xbox")).code).toBe(1);
+    // The variants page's ops, locally.
+    expect((await sw("variants")).out).toBe("platform\n  ios: 1 override\n  android\nExport: 2 variants; files per pack: root 2");
+    expect((await sw("variants", "add", "platform", "switch")).out).toBe("Added switch to platform.");
+    expect((await sw("variants", "undeprecate", "platform", "ios")).out).toBe("platform ios is active again.");
+    expect((await sw("variants", "retire", "platform", "ios", "--preview")).out).toBe("Retiring platform ios would:\n  remove damage@ios on Weapons");
+    expect((await sw("variants", "retire", "platform", "ios")).code).toBe(0);
+    expect((await json("get", "w1"))["damage@ios"]).toBeUndefined();
+    expect((await sw("variants", "retire", "platform", "android")).err).toContain("would leave platform with one value, switch");
   });
 
   it("export runs the schema's export plugins, from the project's folder", async () => {

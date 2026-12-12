@@ -7,7 +7,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type EntityName, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
+import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type EntityName, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type RetireReport, type VariantsJson, type ValidationJson } from "@thek42/sapwood-core";
 import { loadDefinitionFile, writeTextSync } from "@thek42/sapwood-core/node";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
 import { Client, configPath, enc, readConfig, RemoteBackend, ServerError, serverUrl, writeConfig, type Config, type Fetch, type ReadAt, type TaskJson } from "./remote.ts";
@@ -111,6 +111,15 @@ Translations (the schema's locale dimension)
   translations import <locale> <file> [--format csv|xliff]
                                   Their file back in, as one change: translations of source
                                   text that has changed since are listed, not written
+Variants (the schema's dimensions: locale, platform, clientVersion…)
+  variants [--json]               Each dimension's values, their states, and what depends on each
+  variants add <dimension> <value>    A new value; a client version goes last
+  variants deprecate <dimension> <value> [--retire-after <YYYY-MM-DD>]
+                                  Still exported, for old clients; shown greyed
+  variants undeprecate <dimension> <value>
+  variants retire <dimension> <value> [--preview]
+                                  Remove what holds only there, as one change: client versions
+                                  oldest first. --preview says what it would do
 Schema
   schema get                      The schema as YAML
   schema apply <file> [--force]   Apply an edited schema file
@@ -328,6 +337,41 @@ async function command(argv: string[], io: Io): Promise<number> {
         return 0;
       }
       throw new UsageError("Expected translations export or translations import");
+    }
+
+    case "variants": {
+      const [sub, ...rest] = args;
+      if (sub === undefined || sub.startsWith("-")) {
+        const p = parse(args, { ...READ, json: { type: "boolean" } });
+        positionals(p, []);
+        const v = await backend(p, io).b.variants();
+        if (p.values.json) io.out(JSON.stringify(v, null, 2));
+        else for (const line of variantLines(v)) io.out(line);
+        return 0;
+      }
+      if (sub === "add") {
+        const p = parse(rest, { task: { type: "string" } });
+        const [dimension, value] = positionals(p, ["dimension", "value"]);
+        return wrote(await backend(p, io).b.patch([{ op: "addVariantValue", dimension: dimension!, value: value! }]), `Added ${value} to ${dimension}.`);
+      }
+      if (sub === "deprecate" || sub === "undeprecate") {
+        const p = parse(rest, sub === "deprecate" ? { task: { type: "string" }, "retire-after": { type: "string" } } : { task: { type: "string" } });
+        const [dimension, value] = positionals(p, ["dimension", "value"]);
+        const at = p.values["retire-after"] as string | undefined;
+        const patch: Patch = { op: "setVariantState", dimension: dimension!, value: value!, state: sub === "deprecate" ? "deprecated" : "active", ...(at === undefined ? {} : { retireAfter: at }) };
+        return wrote(await backend(p, io).b.patch([patch]), sub === "deprecate" ? `Deprecated ${dimension} ${value}${at === undefined ? "" : `, to retire after ${at}`}.` : `${dimension} ${value} is active again.`);
+      }
+      if (sub === "retire") {
+        const p = parse(rest, { task: { type: "string" }, preview: { type: "boolean" } });
+        const [dimension, value] = positionals(p, ["dimension", "value"]);
+        const b = backend(p, io).b;
+        const r = await b.previewRetire(dimension!, value!);
+        const dry = p.values.preview === true;
+        for (const line of retireLines(r, dry)) io.out(line);
+        if (dry) return 0;
+        return wrote(await b.patch([{ op: "retireVariantValue", dimension: dimension!, value: value! }]), `Retired ${dimension} ${value}.`);
+      }
+      throw new UsageError("Expected variants, or variants add, deprecate, undeprecate or retire");
     }
 
     case "query": {
@@ -1032,6 +1076,39 @@ function conflictLines(cs: ConflictJson[]): string[] {
   });
 }
 /** A move's report, as lines: where each goes, then what it would break. */
+function variantLines(v: VariantsJson): string[] {
+  const out: string[] = [];
+  if (!v.dimensions.length) return ["No dimensions: the schema's dimensions section declares them (locale, platform, clientVersion…)."];
+  for (const d of v.dimensions) {
+    out.push(`${d.name}${d.ordered ? " (ordered, oldest first)" : ""}${d.base === undefined ? "" : ` (base ${d.base})`}`);
+    for (const x of d.values) {
+      const parts: string[] = [];
+      if (x.state === "deprecated") parts.push(`deprecated${x.retireAfter === undefined ? "" : `, retire after ${x.retireAfter}${x.due ? " (due)" : ""}`}`);
+      if (x.overrides) parts.push(plural(x.overrides, "override"));
+      if (x.onlyHere) parts.push(`${plural(x.onlyHere, "entity", "entities")} only here`);
+      if (x.translations) parts.push(`translations ${x.translations.done} done, ${x.translations.stale} stale, ${x.translations.missing} missing`);
+      out.push(`  ${x.value}${parts.length ? `: ${parts.join("; ")}` : ""}`);
+    }
+    if (d.retired.length) out.push(`  retired: ${d.retired.join(", ")}`);
+  }
+  if (v.variants) out.push(`Export: ${plural(v.variants, "variant")}; files per pack: ${v.files.map((f) => `${f.pack} ${f.files}`).join(", ")}`);
+  return out;
+}
+
+function retireLines(r: RetireReport, dry: boolean): string[] {
+  const out: string[] = [`${dry ? "Retiring" : "Retires"} ${r.dimension} ${r.value}${dry ? " would" : ""}:`];
+  const before = out.length;
+  for (const c of r.columns) out.push(c.into === undefined ? `  remove ${c.column} on ${c.sheet}` : `  fold ${c.column} into ${c.into} on ${c.sheet}`);
+  for (const c of r.rewritten) out.push(`  rewrite ${c.from} as ${c.to} on ${c.sheet}`);
+  for (const e of r.deleted) out.push(`  delete ${e.type} ${e.id}: it exists only there`);
+  for (const x of r.rows) out.push(x.to === undefined ? `  remove the row ${x.from}` : `  rewrite the row ${x.from} as ${x.to}`);
+  if (out.length === before) out.push("  remove nothing from the data: no override names it");
+  for (const f of r.formulas) out.push(`  Formula ${f.sheet}!${f.cell} would read #REF!: ${f.message}`);
+  const rest = r.issues.filter((i) => !i.message.includes("#REF!")); // the formulas, listed above
+  if (rest.length) out.push(`  ${plural(rest.length, "new issue")}: ${rest.slice(0, 5).map((i) => i.message).join("; ")}${rest.length > 5 ? "; …" : ""}`);
+  return out;
+}
+
 function moveLines(r: MoveReport, dry: boolean): string[] {
   const at = (c: CellAddress) => `${c.sheet}!${c.cell}`;
   const out: string[] = [];

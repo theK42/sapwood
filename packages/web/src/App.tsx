@@ -21,6 +21,7 @@ import { EntitiesPage } from "./EntitiesPage.tsx";
 import { MovePanel } from "./MovePanel.tsx";
 import { SuggestPanel } from "./SuggestPanel.tsx";
 import { SchemaPage } from "./SchemaPage.tsx";
+import { VariantsPage } from "./Variants.tsx";
 import { HistoryPanel, type HistoryOf } from "./HistoryPanel.tsx";
 import { WizardPanel } from "./WizardPanel.tsx";
 import { TypeView } from "./TypeView.tsx";
@@ -362,6 +363,18 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   // the task is read (so it shows); edits made meanwhile follow it in order.
   const startingTask = useRef<{ branch: string; task: Promise<TaskInfo> } | null>(null);
   const headWrites = useRef<Promise<unknown>>(Promise.resolve());
+  /**
+   * Patches the server applies itself: the variants page's, which change the schema (the
+   * server takes schema changes only as its own work, and says who may make them).
+   */
+  const applyOnServer = async (patches: Patch[]): Promise<string | null> => {
+    if (remote) return applyThere(remote, patches);
+    try {
+      return await (session ?? (await ensureSession())).patch(patches);
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
   const applyThere = (r: ServerSource, patches: Patch[]): Promise<string | null> =>
     sendThere(r, () => r.write(patches), async (id) => (await api.patches(id, patches)).task);
   /** A write through the server: into the task read, or (at the head) into your task, started by the first. The reason, if refused. */
@@ -402,6 +415,9 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   const others = tasks.filter((t) => t.owner !== me.login);
   const source: Source | null = remote ?? session ?? head;
   const editHere = canEdit && (remote ? !current || current.state === "open" : session ? session.editable : true);
+  // The Variants tab, once the schema has dimensions (§15.8).
+  const shown = source?.outline.project.schema;
+  const hasDimensions = !!shown && (shown.locale !== undefined || shown.dimensions.length > 0);
   // For Admins: how many are asking for access, on the Admin tab; looked at every minute.
   const [asking, setAsking] = useState(0);
   const countAsking = () => {
@@ -507,7 +523,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           </select>
         </label>
         <nav className="tabs-main" aria-label="Pages">
-          {TABS.filter((t) => t.tab !== "admin" || me.role === "admin").map((t) => {
+          {TABS.filter((t) => (t.tab !== "admin" || me.role === "admin") && (t.tab !== "variants" || hasDimensions || route.kind === "variants")).map((t) => {
             const to = tabTarget(t.tab, route, lastInTab.current);
             const on = tabOf(route) === t.tab;
             return (
@@ -661,6 +677,8 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
             if (s && m) goTo(s.id, Number(m[2]) - 1, colToNumber(m[1]!) - 1);
           }}
         />
+      ) : route.kind === "variants" ? (
+        <VariantsPage source={source} canEdit={editHere && (me.role === "developer" || me.role === "admin")} apply={applyOnServer} back={() => go(branch)} openSchema={() => go(branch, { kind: "schema" })} />
       ) : route.kind === "admin" ? (
         <AdminPage api={api} me={me} branch={branch} changed={countAsking} section={route.section} go={(section) => go(branch, { kind: "admin", section })} href={(section) => routePath(branch, { kind: "admin", section })} back={() => go(branch)} />
       ) : route.kind === "account" ? (

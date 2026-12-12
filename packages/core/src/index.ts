@@ -11,6 +11,7 @@ export * from "./api/view.ts";
 export * from "./api/search.ts";
 export * from "./api/form.ts";
 export * from "./api/entities.ts";
+export * from "./api/variants.ts";
 export * from "./api/sheetedit.ts";
 export * from "./api/translators.ts";
 

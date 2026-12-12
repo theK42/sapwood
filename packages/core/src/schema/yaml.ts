@@ -222,7 +222,7 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     }
   }
   for (const [name, v, path] of section("dimensions")) {
-    unknownKeys(v, ["id", "description", "values", "ordered", "base", "fallback"], path);
+    unknownKeys(v, ["id", "description", "values", "ordered", "base", "fallback", "deprecated", "retired"], path);
     const d: DimensionDef = { id: idOf(v, PREFIX.dimensions, path, priorDef("dimensions", name)), name, values: [] };
     if (!Array.isArray(v.values) || v.values.some((x) => typeof x !== "string"))
       issue(`${path}.values`, Array.isArray(v.values) && v.values.some((x) => typeof x === "number") ? 'Quote versions, so 1.10 stays 1.10: ["1.0", "1.4"]' : "A dimension needs a list of values, such as [en, fr, de]");
@@ -238,6 +238,29 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     if (v.fallback !== undefined) {
       if (!isObj(v.fallback) || Object.values(v.fallback).some((x) => typeof x !== "string")) issue(`${path}.fallback`, "Fallbacks are a map of a value to the one it falls back to, such as { pt-BR: pt }");
       else d.fallback = { ...(v.fallback as Record<string, string>) };
+    }
+    if (v.deprecated !== undefined) {
+      // { "1.0": { retireAfter: "2027-03-01" }, android: {} }: a value, and maybe its date.
+      const bad = () => issue(`${path}.deprecated`, 'Deprecated values are a map of a value to its options, such as { "1.0": { retireAfter: "2027-03-01" }, android: {} }');
+      if (!isObj(v.deprecated)) bad();
+      else {
+        const dep: Record<string, { retireAfter?: string }> = {};
+        for (const [k, o] of Object.entries(v.deprecated)) {
+          if (o === null || o === undefined) dep[k] = {};
+          else if (!isObj(o)) bad();
+          else {
+            unknownKeys(o, ["retireAfter"], `${path}.deprecated.${k}`);
+            const at = o.retireAfter instanceof Date ? o.retireAfter.toISOString().slice(0, 10) : o.retireAfter;
+            if (at !== undefined && typeof at !== "string") issue(`${path}.deprecated.${k}.retireAfter`, 'A date, such as "2027-03-01"');
+            dep[k] = typeof at === "string" ? { retireAfter: at } : {};
+          }
+        }
+        d.deprecated = dep;
+      }
+    }
+    if (v.retired !== undefined) {
+      if (!Array.isArray(v.retired) || v.retired.some((x) => typeof x !== "string")) issue(`${path}.retired`, 'Retired values are a list, such as ["0.9", "1.0"]');
+      else d.retired = [...(v.retired as string[])];
     }
     schema.dimensions.push(d);
   }
@@ -437,6 +460,9 @@ export function formatSchema(s: Schema): string {
     parts.push(`values: [${d.values.map(q).join(", ")}]`);
     if (d.base !== undefined) parts.push(`base: ${q(d.base)}`);
     if (d.fallback !== undefined) parts.push(`fallback: { ${Object.entries(d.fallback).map(([k, x]) => `${q(k)}: ${q(x)}`).join(", ")} }`);
+    if (d.deprecated !== undefined)
+      parts.push(`deprecated: { ${Object.entries(d.deprecated).map(([k, o]) => `${q(k)}: { ${o.retireAfter === undefined ? "" : `retireAfter: ${q(o.retireAfter)} `}}`).join(", ")} }`);
+    if (d.retired !== undefined) parts.push(`retired: [${d.retired.map(q).join(", ")}]`);
     if (d.description !== undefined) parts.push(`description: ${q(d.description)}`);
     return [`  ${d.name}: { ${parts.join(", ")} }`];
   });

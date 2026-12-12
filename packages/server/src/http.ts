@@ -774,6 +774,21 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if ("validating" in r) want(p);
     return c.json(r);
   });
+  /** The variants page (§15.8): dimensions, their values' states, and what depends on each. */
+  // Both need the validation: while a full one is due, how far it has got (`wait=1`: wait for it).
+  app.get(`${prefix}/variants`, (c) => {
+    const p = place(c);
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.variants());
+  });
+  /** What retiring a value would do: `?dimension=&value=`. */
+  app.get(`${prefix}/variants/retire-preview`, (c) => {
+    const p = place(c);
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.previewRetire(c.req.query("dimension") ?? "", c.req.query("value") ?? ""));
+  });
   /** Where an ID is defined and used, for the references panel. */
   app.get(`${prefix}/refs/:id`, (c) => {
     const p = place(c), s = p.s;
