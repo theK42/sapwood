@@ -63,7 +63,7 @@ export function describeSchemaOps(old: Schema, now: Schema, ops: readonly Op[]):
   const name = (id: string, nodes = before): string => {
     const n = nodes.get(id) ?? after.get(id) ?? before.get(id);
     if (!n) return id;
-    const own = String(n.def.name ?? n.id);
+    const own = String(n.def.name ?? (n.parent === "settings" ? "settings" : n.id));
     return isSection(n.parent) ? own : `${name(n.parent, nodes)}.${own}`;
   };
   const kind = (id: string) => {

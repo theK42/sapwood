@@ -17,6 +17,7 @@ import {
   type Id,
   type RuleDef,
   type Schema,
+  settingsOf,
   type StructDef,
   type TraitDef,
   type TypeDef,
@@ -67,7 +68,7 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
   }
   if (!isObj(doc)) return { schema, issues: [{ path: "", message: "The schema must be a map of sections" }] };
   const issue = (path: string, message: string) => issues.push({ path, message });
-  for (const k of Object.keys(doc)) if (!(SECTIONS as readonly string[]).includes(k)) issue(k, `Unknown section "${k}"`);
+  for (const k of Object.keys(doc)) if (k !== "settings" && !(SECTIONS as readonly string[]).includes(k)) issue(k, `Unknown section "${k}"`);
 
   // IDs given in the text are collected first, so fresh ones never collide with them.
   const inText = new Set<Id>();
@@ -200,6 +201,15 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     return out;
   };
 
+  const settings = doc.settings;
+  if (settings !== undefined && settings !== null) {
+    if (!isObj(settings)) issue("settings", '"settings" must be a map');
+    else {
+      unknownKeys(settings, ["idPattern"], "settings");
+      const idPattern = optString(settings, "idPattern", "settings");
+      if (idPattern !== undefined) schema.settings[0]!.idPattern = idPattern;
+    }
+  }
   for (const [name, v, path] of section("dimensions")) {
     unknownKeys(v, ["id", "description", "values", "ordered", "base", "fallback"], path);
     const d: DimensionDef = { id: idOf(v, PREFIX.dimensions, path, priorDef("dimensions", name)), name, values: [] };
@@ -378,6 +388,8 @@ export function formatSchema(s: Schema): string {
     out.push(`${key}:`);
     for (const item of items) out.push(...body(item as never));
   };
+  const settings = settingsOf(s);
+  if (settings.idPattern !== undefined) out.push("settings:", `  idPattern: ${q(settings.idPattern)}`);
   block("dimensions", s.dimensions, (d: DimensionDef) => {
     const parts = d.id ? [`id: ${q(d.id)}`] : [];
     if (d.ordered) parts.push("ordered: true");

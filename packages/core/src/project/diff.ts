@@ -279,7 +279,7 @@ function diffSchema(before: Project, after: Project): string[] {
   const n1 = schemaNodes(after.doc.schema);
   const label = (nodes: typeof n0, id: string): string => {
     const n = nodes.get(id)!;
-    const name = String(n.def.name ?? n.def.id);
+    const name = String(n.def.name ?? (n.parent === "settings" ? "settings" : n.def.id));
     return typeof n.parent === "string" && nodes.has(n.parent) ? `${label(nodes, n.parent)}.${name}` : name;
   };
   const kind = (nodes: typeof n0, id: string) => {

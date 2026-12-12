@@ -6,12 +6,12 @@
 // Alt+↑↓ (reorder.tsx); like any change, it's applied with the rest.
 
 import { useEffect, useState } from "react";
-import { formatType, isDimensionValue, isOrderedValue, readPattern, type DimensionDef, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
+import { formatType, isDimensionValue, isOrderedValue, readPattern, settingsOf, SETTINGS_ID, type DimensionDef, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
 import { RuleForm } from "./RuleForm.tsx";
 import { useReorder } from "./reorder.tsx";
 import type { WizardDef } from "@thek42/sapwood-core";
 import {
-  addDef, addDimension, addField, addRule, constraintsFor, removeDimension, removeDimensionValue, renameDimension, renameDimensionValue, setDimension, defOf, keyOf, moveDef, moveField, NAME, removeDef, removeField, renameDef, renameMember, SECTIONS, setDef, setField,
+  addDef, addDimension, addField, addRule, constraintsFor, removeDimension, removeDimensionValue, renameDimension, renameDimensionValue, setDimension, defOf, keyOf, moveDef, moveField, NAME, removeDef, removeField, renameDef, renameMember, SECTIONS, setDef, setField, setSettings,
   type Def, type DimensionPatch, type Section, type WithFields,
 } from "./schemaEdit.ts";
 
@@ -27,7 +27,7 @@ function patternProblem(v: string): string | null {
 }
 
 export interface Selected {
-  section: Section | "rules" | "wizards" | "dimensions";
+  section: Section | "rules" | "wizards" | "dimensions" | "settings";
   id: string;
 }
 
@@ -53,7 +53,9 @@ interface Props {
 export function SchemaForms(p: Props) {
   const sel = !p.selected
     ? null
-    : p.selected.section === "rules"
+    : p.selected.section === "settings"
+      ? p.selected
+      : p.selected.section === "rules"
       ? (p.schema.rules.some((r) => r.id === p.selected!.id) ? p.selected : null)
       : p.selected.section === "wizards"
         ? (p.schema.wizards.some((w) => w.id === p.selected!.id) ? p.selected : null)
@@ -78,6 +80,17 @@ export function SchemaForms(p: Props) {
   return (
     <div className="schema-forms">
       <nav className="schema-defs" aria-label="Definitions">
+        <section>
+          <h3>Settings</h3>
+          <ul>
+            <li>
+              <button className={sel?.section === "settings" ? "on" : ""} onClick={() => p.select({ section: "settings", id: SETTINGS_ID })}>
+                Project
+                {settingsOf(p.schema).idPattern !== undefined && <span className="muted small"> IDs: {settingsOf(p.schema).idPattern}</span>}
+              </button>
+            </li>
+          </ul>
+        </section>
         <section>
           <h3>
             Dimensions
@@ -181,6 +194,8 @@ export function SchemaForms(p: Props) {
       <div className="schema-def">
         {!sel ? (
           <p className="muted pad">Pick a definition on the left{p.canEdit ? ", or add one" : ""}.</p>
+        ) : sel.section === "settings" ? (
+          <SettingsForm {...p} />
         ) : rule ? (
           <RuleForm schema={p.schema} rule={rule} canEdit={p.canEdit} change={(n) => p.change(n)} checkRule={p.checkRule} checkAsTyped={p.checkAsTyped} openEntity={p.openEntity} close={() => p.select(null)} />
         ) : dimension ? (
@@ -190,6 +205,24 @@ export function SchemaForms(p: Props) {
         ) : sel.section === "rules" || sel.section === "wizards" || sel.section === "dimensions" ? null : (
           <DefForm {...p} sel={sel as { section: Section; id: string }} def={defOf(p.schema, sel.section as Section, sel.id)!} />
         )}
+      </div>
+    </div>
+  );
+}
+
+/** The project's settings (§5.8): one form, always there. */
+function SettingsForm(p: Props) {
+  const ro = !p.canEdit;
+  const s = settingsOf(p.schema);
+  return (
+    <div className="pad">
+      <h2>Project settings</h2>
+      <div className="vf-fields">
+        <label className="vf-row">
+          <span className="vf-name">ID pattern</span>
+          <TextBox value={s.idPattern ?? ""} readOnly={ro} check={patternProblem} set={(v) => p.change(setSettings(p.schema, { idPattern: v.trim() || undefined }))} />
+          <span className="muted small">what every type's IDs must match: identifier, or a regex; blank for any ID without @. A type's own ID pattern replaces it (any for none).</span>
+        </label>
       </div>
     </div>
   );
@@ -222,7 +255,7 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
               <label className="vf-row">
                 <span className="vf-name">ID pattern</span>
                 <TextBox value={(def as TypeDef).idPattern ?? ""} readOnly={ro} check={patternProblem} set={(v) => set({ idPattern: v.trim() || undefined })} />
-                <span className="muted small">identifier, or a regex; blank for any ID without @</span>
+                <span className="muted small">identifier, a regex, or any; blank for the project's{settingsOf(schema).idPattern ? ` (${settingsOf(schema).idPattern})` : ""}</span>
               </label>
             )}
             {(def as TypeDef).singleton && (

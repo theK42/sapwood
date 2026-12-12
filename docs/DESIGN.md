@@ -132,7 +132,7 @@ Type, trait and field names are identifiers: a letter or `_`, then letters, digi
 
 **IDs have one rule** (decided 2026-12-09, relaxed 2026-12-11): no `@`, so `@` in column B can only separate an ID from a condition (an override row, §15.3), and no whitespace at either end. Anything else goes: `glow-2`, `1h_reward`, `token+female`, `Table:id`, `fade_0.5s`, since a game often looks IDs up by exact string (asset names, localization keys with variant suffixes) and can't rename them. (IDs were identifiers for two days; a real import had 275k IDs that weren't.) An ID that breaks the rule is a validation error (`id.invalid`), not a reason to refuse a project: an imported project with other IDs loads, and renaming fixes it, refs and all. A number typed as an ID is a number, not text (`id.not-text`): `'1001` keeps it as text.
 
-**A type can ask for more** with `idPattern`: a regular expression or a preset, as a string field's `pattern` (`idPattern: identifier` for C-style IDs). An ID that doesn't match is `id.invalid` too. It's per type, so a project can be strict where it wants and leave imported types as they came.
+**A project or a type can ask for more** with `idPattern`: a regular expression or a preset, as a string field's `pattern` (`idPattern: identifier` for C-style IDs). The schema's `settings: { idPattern: … }` applies to every type; a type's own `idPattern` replaces it, and `idPattern: any` asks for nothing more. An ID that doesn't match is `id.invalid` too. So a project can be strict everywhere and leave imported types as they came, or the other way round. The settings are one schema node (ID `$settings`, always there), so they're set, undone, merged and shown in history like any definition's properties.
 
 ### 5.3 Field types
 

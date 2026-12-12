@@ -4,7 +4,7 @@
 // whatever it could resolve, so a schema editor can show every problem at once.
 
 import type { EnumDef, FieldDef, FieldType, Id, Schema, StructDef, TraitDef, TypeDef, UnionDef } from "./model.ts";
-import { formatType, isDimensionValue, isOrderedValue, isValidName, parseType, PATTERNS, readPattern } from "./model.ts";
+import { formatType, isDimensionValue, isOrderedValue, isValidName, parseType, PATTERNS, readPattern, settingsOf } from "./model.ts";
 import type { SchemaIssue } from "./yaml.ts";
 
 export interface ResolvedField {
@@ -328,6 +328,15 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     };
     for (const t of schema.traits) visit(t.name, []);
   }
+
+  // ---- settings
+  const idPattern = settingsOf(schema).idPattern;
+  if (idPattern !== undefined)
+    try {
+      readPattern(idPattern);
+    } catch (e) {
+      issue("settings.idPattern", `Not a valid regular expression: ${(e as Error).message}`);
+    }
 
   // ---- types: flatten traits, check collisions, singleton rules
   const flatten = (owner: string, path: string, traitNames: string[], own: FieldDef[]): Omit<ResolvedType, "def"> => {

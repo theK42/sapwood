@@ -208,9 +208,30 @@ export interface Schema {
   types: TypeDef[];
   rules: RuleDef[];
   wizards: WizardDef[];
+  /** The project's settings: always the one node, `$settings`, so a setting is set like any property. */
+  settings: SettingsDef[];
 }
 
-export const emptySchema = (): Schema => ({ dimensions: [], enums: [], traits: [], structs: [], unions: [], types: [], rules: [], wizards: [] });
+/** Settings for the whole project (§5.8). */
+export interface SettingsDef {
+  id: Id;
+  /** What every type's IDs must match, unless the type says otherwise (§5.2). */
+  idPattern?: string;
+}
+
+/** The ID of the settings node. */
+export const SETTINGS_ID = "$settings";
+
+export const emptySchema = (): Schema => ({ dimensions: [], enums: [], traits: [], structs: [], unions: [], types: [], rules: [], wizards: [], settings: [{ id: SETTINGS_ID }] });
+
+/** A schema's settings (an older stored schema may have none). */
+export const settingsOf = (s: Schema): SettingsDef => s.settings?.[0] ?? { id: SETTINGS_ID };
+
+/** The pattern a type's IDs must match beyond the ID rule: its own `idPattern`, else the project's. `any` asks for nothing. */
+export function idPatternFor(s: Schema, type: TypeDef): string | undefined {
+  const p = type.idPattern ?? settingsOf(s).idPattern;
+  return p === undefined || p === "any" ? undefined : p;
+}
 
 // ------------------------------------------------------------ patterns
 

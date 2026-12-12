@@ -2,7 +2,7 @@
 
 The schema says what kinds of things the game has and what each may hold. It's YAML, with
 six sections, all optional: `types`, `traits`, `structs`, `unions`, `enums`, `rules`, plus
-`wizards`. Developers change it, in the web app's Schema page (forms, or the YAML itself) or
+`wizards`, `dimensions` and the project's `settings`. Developers change it, in the web app's Schema page (forms, or the YAML itself) or
 with `sapwood schema apply`; everyone else reads it.
 
 ```yaml
@@ -41,6 +41,18 @@ types:
   Enemy:
     idPattern: identifier
     fields: { hp: int }
+```
+
+To ask it of every type, put it in the project's settings; a type's own `idPattern` replaces
+it, and `idPattern: any` lets a type's IDs be anything again:
+
+```yaml
+settings:
+  idPattern: identifier
+types:
+  LocalizedText:
+    idPattern: any        # keys the game looks up as they are
+    fields: { text: string }
 ```
 
 ## Fields

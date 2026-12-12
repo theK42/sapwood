@@ -20,7 +20,7 @@ import { stableJson } from "../formula/content.ts";
 import type { FieldType, Id, Schema } from "../schema/model.ts";
 import { OpError } from "./doc.ts";
 
-export const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards"] as const;
+export const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards", "settings"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** A definition or a field, as it is in the schema. */
@@ -50,7 +50,7 @@ export function schemaNodes(schema: Schema): Map<Id, SchemaNode> {
   if (nodes) return nodes;
   nodes = new Map();
   for (const section of SECTIONS)
-    for (const d of schema[section] as unknown as SchemaDef[]) {
+    for (const d of (schema[section] ?? []) as unknown as SchemaDef[]) {
       if (!nodes.has(d.id)) nodes.set(d.id, { id: d.id, parent: section, def: d });
       if (WITH_FIELDS.includes(section))
         for (const f of d.fields as SchemaDef[]) if (!nodes.has(f.id)) nodes.set(f.id, { id: f.id, parent: d.id, def: f });
@@ -61,7 +61,7 @@ export function schemaNodes(schema: Schema): Map<Id, SchemaNode> {
 
 /** The nodes under a parent, in order. */
 export function siblings(schema: Schema, parent: SchemaParent): SchemaDef[] {
-  if (isSection(parent)) return schema[parent] as unknown as SchemaDef[];
+  if (isSection(parent)) return (schema[parent] ?? []) as unknown as SchemaDef[];
   return (schemaNodes(schema).get(parent)?.def.fields as SchemaDef[] | undefined) ?? [];
 }
 
@@ -77,7 +77,7 @@ export function subtreeIds(def: SchemaDef): Id[] {
 }
 
 function replaceSiblings(schema: Schema, parent: SchemaParent, f: (list: SchemaDef[]) => SchemaDef[]): Schema {
-  if (isSection(parent)) return { ...schema, [parent]: f(schema[parent] as unknown as SchemaDef[]) };
+  if (isSection(parent)) return { ...schema, [parent]: f((schema[parent] ?? []) as unknown as SchemaDef[]) };
   const owner = schemaNodes(schema).get(parent)!;
   const section = owner.parent as Section;
   return {
@@ -105,6 +105,7 @@ export function addNode(schema: Schema, parent: SchemaParent, def: SchemaDef, af
     if (!owner || !isSection(owner.parent) || !WITH_FIELDS.includes(owner.parent)) throw new OpError(`addSchema: ${parent} can't have fields`);
   } else if (!WITH_FIELDS.includes(parent) && def.fields !== undefined) throw new OpError(`addSchema: ${parent} have no fields`);
   if (typeof def.id !== "string" || def.id === "") throw new OpError("addSchema: a schema node needs an ID");
+  if (parent === "settings") throw new OpError("addSchema: the settings are one node, there already; set their properties");
   const d = normalize(parent, def);
   const ids = isSection(parent) ? subtreeIds(d) : [d.id];
   if (!isSection(parent) && d.fields !== undefined) throw new OpError("addSchema: a field has no fields");
@@ -119,6 +120,7 @@ export function addNode(schema: Schema, parent: SchemaParent, def: SchemaDef, af
 export function removeNode(schema: Schema, id: Id): { schema: Schema; parent: SchemaParent; def: SchemaDef; after: Id | null } {
   const node = schemaNodes(schema).get(id);
   if (!node) throw new OpError(`removeSchema: no ${id}`);
+  if (node.parent === "settings") throw new OpError("removeSchema: the settings stay; clear their properties instead");
   const list = siblings(schema, node.parent);
   const i = list.indexOf(node.def);
   return {

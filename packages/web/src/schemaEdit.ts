@@ -89,6 +89,18 @@ export function renameDef(s: Schema, section: Section, id: string, to: string): 
 }
 
 /** Set properties of a definition (not its name or fields); undefined takes one out. */
+/** Set or clear the project's settings (undefined clears). */
+export function setSettings(s: Schema, patch: Record<string, unknown>): Schema {
+  const n = copy(s);
+  const d = { ...(n.settings?.[0] ?? { id: "$settings" }) } as Record<string, unknown>;
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) delete d[k];
+    else d[k] = v;
+  }
+  n.settings = [d as unknown as Schema["settings"][number]];
+  return n;
+}
+
 export function setDef(s: Schema, section: Section, id: string, patch: Record<string, unknown>): Schema {
   const n = copy(s);
   const d = defOf(n, section, id) as unknown as Record<string, unknown> | undefined;

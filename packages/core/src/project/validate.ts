@@ -4,7 +4,7 @@
 // Inactive (commented-out) rows are skipped by every step except one: a ref that points
 // at an inactive entity is an error (§6.2).
 
-import { isValidId } from "../schema/model.ts";
+import { idPatternFor, isValidId } from "../schema/model.ts";
 import type { PackId, RowId, SheetId } from "../formula/model.ts";
 import { numberToCol } from "../formula/parse.ts";
 import { display, isErr, scalar, toBool, type Value } from "../formula/values.ts";
@@ -768,14 +768,15 @@ function setIssues(m: Map<Rec, Issue[]>, e: Rec, issues: Issue[]): void {
 
 const patterns = new WeakMap<object, Map<string, { re: RegExp; says: string } | null>>();
 
-/** A type's `idPattern`, compiled once per schema; null for none (or one the schema check refuses). */
+/** The pattern a type's IDs must match (its own `idPattern`, else the project's), compiled once per schema; null for none (or one the schema check refuses). */
 function idPatternOf(project: Project, type: string): { re: RegExp; says: string } | null {
   const schema = project.schema;
   let m = patterns.get(schema);
   if (!m) patterns.set(schema, (m = new Map()));
   let p = m.get(type);
   if (p === undefined) {
-    const text = schema.types.get(type)?.def.idPattern;
+    const def = schema.types.get(type)?.def;
+    const text = def ? idPatternFor(schema.schema, def) : undefined;
     try {
       p = text === undefined ? null : readPattern(text);
     } catch {
