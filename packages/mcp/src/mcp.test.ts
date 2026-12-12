@@ -98,7 +98,7 @@ describe("the MCP server, on a local project file", () => {
 
   it("reads, edits all or nothing, and says what to fix", async () => {
     const { file, call, json, tools, instructions } = await local();
-    expect(await tools()).toEqual(["apply_schema", "get", "patch", "query", "schema", "validate", "wizard_guide", "wizard_preview"]);
+    expect(await tools()).toEqual(["apply_schema", "get", "move_preview", "patch", "query", "schema", "validate", "wizard_guide", "wizard_preview"]);
     expect(instructions).toContain(`This connection works on the project file ${file}.`);
     expect(await json("get", { id: "w2" })).toMatchObject({ $type: "Weapon", $id: "w2", damage: { $value: 20, $formula: "=C1*2" } });
     expect(await json("get", { id: "Config" })).toMatchObject({ $type: "Config", lives: 3 });
@@ -139,6 +139,18 @@ describe("the MCP server, on a local project file", () => {
     });
     expect(dlc.error).toBe(false);
     expect(await json("get", { id: "a9" })).toMatchObject({ $pack: "dlc", $sheet: "DLC Ammo" });
+  });
+
+  it("previews a move, then moves entities to another pack", async () => {
+    const { call, json, instructions } = await local();
+    expect(instructions).toContain("move_preview");
+    expect((await call("patch", { patches: [{ op: "createPack", name: "dlc" }] })).error).toBe(false);
+    const preview = await json("move_preview", { ids: ["a1"], pack: "dlc" });
+    expect(preview).toMatchObject({ moved: [{ id: "a1", type: "Ammo", pack: "dlc" }], breaks: [{ from: "w1", field: "shots", to: "a1" }] });
+    expect(await json("get", { id: "a1" })).toMatchObject({ $pack: "root" }); // only a preview
+    // w2 (root) has =C1*2, w1's damage, which root can't read in dlc: an error to mend, not a refusal.
+    expect((await call("patch", { patches: [{ op: "moveEntities", ids: ["a1", { id: "w1", type: "Weapon" }], pack: "dlc" }] })).text).toBe("Applied 1 patch.\nValidation now: 1 error, 0 warnings.");
+    expect([(await json("get", { id: "a1" })).$pack, (await json("get", { id: "w1" })).$pack]).toEqual(["dlc", "dlc"]);
   });
 
   it("reports validation, and changes the schema", async () => {
@@ -228,7 +240,7 @@ describe("the MCP server, on a server", () => {
     const { call, json, tools, instructions } = await llm({}, io);
     // No tools to land, merge or discard.
     expect(await tools()).toEqual([
-      "apply_schema", "branch_create", "branch_list", "branch_switch", "get", "log", "patch", "query", "redo", "schema",
+      "apply_schema", "branch_create", "branch_list", "branch_switch", "get", "log", "move_preview", "patch", "query", "redo", "schema",
       "task_list", "task_name", "task_new", "task_status", "task_switch", "undo", "validate", "wizard_guide", "wizard_preview",
     ]);
     expect(instructions).toContain(`This connection works on the Sapwood server ${URL}.`);
@@ -239,6 +251,8 @@ describe("the MCP server, on a server", () => {
     expect((await sw("set", "a2", "speed=650")).out).toBe("Set speed on a2 (task 1).");
     expect(await json("get", { id: "a2" })).toMatchObject({ speed: 650 });
     expect((await sw("get", "a1")).out).toContain('"speed": 950');
+    // A move previewed through the server, an entity named with its type.
+    expect(await json("move_preview", { ids: [{ id: "a1", type: "Ammo" }, "w1"], pack: "root" })).toMatchObject({ breaks: [], needs: [] });
     expect(await json("task_status")).toMatchObject({ task: { id: 1, changes: 2, owner: "bob" }, behind: 0, conflicts: [], validation: { errors: 0 } });
 
     expect((await call("undo")).text).toBe("Undid a change in task 1: 1 change now.");
