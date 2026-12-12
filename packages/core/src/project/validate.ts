@@ -420,6 +420,9 @@ export function validate(project: Project): Validation {
     if (i) issues.push(i);
   }
 
+  // ---- arrays (§5.2): an ids: auto type's rows on one sheet, unless it says they may be split
+  for (const i of splitArrays(project)) issues.push(i);
+
   // ---- custom rules (§5.7)
   const rules = project.schema.schema.rules;
   if (rules.length) {
@@ -438,6 +441,40 @@ export function validate(project: Project): Validation {
     errors,
     warnings: issues.length - errors,
   };
+}
+
+/**
+ * Each `ids: auto` type whose active rows are on more sheets than it allows (§5.2): one sheet
+ * unless it says `split: sheets` (one pack's) or `split: packs`. An array split up is hard to
+ * read and to keep in order, so it's allowed only where a type says so. The issue is on the
+ * first row of each sheet past the first (in the first's pack, for `split: sheets`).
+ */
+function splitArrays(project: Project): Issue[] {
+  const out: Issue[] = [];
+  let counts: ReturnType<typeof sheetEntityCounts> | undefined;
+  for (const [name, t] of project.schema.types) {
+    if (t.def.ids !== "auto" || t.def.split === "packs") continue;
+    counts ??= sheetEntityCounts(project);
+    if (!counts) return out;
+    const sheets: { sheet: SheetId; row: RowId }[] = [];
+    for (const sheet of project.wb.sheets.keys()) {
+      if (!counts.get(sheet)?.[name]) continue;
+      const first = heldTypeRows(project, sheet, name)?.find((r) => r.active);
+      if (first) sheets.push({ sheet, row: first.row });
+    }
+    if (sheets.length < 2) continue;
+    const wb = project.wb;
+    const named = (s: SheetId) => wb.sheet(s).name;
+    const home = sheets[0]!;
+    for (const s of sheets.slice(1)) {
+      if (t.def.split === "sheets") {
+        if (wb.sheet(s.sheet).pack === wb.sheet(home.sheet).pack) continue;
+        out.push({ level: "error", code: "array.split", message: `${name}'s rows are in packs ${wb.packs.get(wb.sheet(home.sheet).pack)!.name} and ${wb.packs.get(wb.sheet(s.sheet).pack)!.name}: keep them in one pack, or say split: packs`, at: { sheet: s.sheet, row: s.row } });
+      } else
+        out.push({ level: "error", code: "array.split", message: `${name}'s rows are on sheets ${named(home.sheet)} and ${named(s.sheet)}: keep them on one sheet, or say split: sheets (or packs) if they must be`, at: { sheet: s.sheet, row: s.row } });
+    }
+  }
+  return out;
 }
 
 /** Where a location is in the document, as a number to sort by (Infinity for none). */
@@ -878,6 +915,8 @@ function checkRef(project: Project, h: Held, u: RefUse, canReach: Map<string, bo
     return { level: "error", code: "ref.missing", message: `${u.field}: no entity "${u.id}"${near ? ` (IDs are case-sensitive: did you mean "${near.id}"?)` : ""}`, at: u.at };
   }
   if (!target.active) return { level: "error", code: "ref.inactive", message: `${u.field}: "${u.id}" is commented out`, at: u.at };
+  if (project.schema.types.get(target.type)?.def.ids === "auto")
+    return { level: "error", code: "ref.auto", message: `${u.field}: "${u.id}" is a ${target.type}, whose IDs are automatic: nothing can refer to it`, at: u.at };
   if (!refAccepts(project.schema, u.targets, target.type)) {
     const want = u.targets === "any" ? "an entity" : u.targets.join(" or ");
     return { level: "error", code: "ref.type", message: `${u.field}: "${u.id}" is a ${target.type}, not ${want}`, at: u.at };
@@ -960,7 +999,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 9; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated
+export const CHECKS_VERSION = 10; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated; 10: ids: auto
 
 /**
  * For the grid's "new in ≥1.4" mark (§15.3): a sheet's rows that are the main row of an entity

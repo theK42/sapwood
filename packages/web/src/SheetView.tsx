@@ -654,6 +654,8 @@ export function cellContent(v: CellView, canEdit: boolean, theme: { formula: str
     if (!f.color) override.textDark = v.formula ? "#1a4d8f" : v.error ? ISSUE.error : "#1d1d1b"; // the fills are light, in dark mode too
   }
   if (f?.bold || f?.italic) override.baseFontStyle = `${f.italic ? "italic " : ""}${f.bold ? "600 " : ""}13px`;
+  // An automatic ID (§5.2): nothing to type.
+  if (v.auto) return { kind: GridCellKind.Text, data: "", displayData: v.text, allowOverlay: false, readonly: true, themeOverride: { textDark: "#9a9a92", baseFontStyle: "italic 13px" } };
   return {
     kind: GridCellKind.Text,
     data: v.input,

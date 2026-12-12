@@ -277,7 +277,7 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     schema.unions.push(u);
   }
   for (const [name, v, path] of section("types")) {
-    unknownKeys(v, ["id", "description", "traits", "fields", "singleton", "pack", "idPattern"], path);
+    unknownKeys(v, ["id", "description", "traits", "fields", "singleton", "pack", "idPattern", "ids", "split"], path);
     const id = idOf(v, PREFIX.types, path, priorDef("types", name));
     const t: TypeDef = { id, name, traits: names(v.traits, `${path}.traits`), fields: fields(v.fields, `${path}.fields`, id) };
     const d = optString(v, "description", path);
@@ -290,6 +290,14 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     if (pack !== undefined) t.pack = pack;
     const idPattern = optString(v, "idPattern", path);
     if (idPattern !== undefined) t.idPattern = idPattern;
+    if (v.ids !== undefined) {
+      if (v.ids !== "auto") issue(`${path}.ids`, '"ids" is auto (rows have no IDs to type), or left out');
+      else t.ids = "auto";
+    }
+    if (v.split !== undefined) {
+      if (v.split !== "sheets" && v.split !== "packs") issue(`${path}.split`, '"split" is sheets (several sheets of one pack) or packs (any sheets)');
+      else t.split = v.split;
+    }
     schema.types.push(t);
   }
   const rules = doc.rules;
@@ -452,6 +460,8 @@ export function formatSchema(s: Schema): string {
       if (t.singleton) lines.push("    singleton: true");
       if (t.pack !== undefined) lines.push(`    pack: ${q(t.pack)}`);
       if (t.idPattern !== undefined) lines.push(`    idPattern: ${q(t.idPattern)}`);
+      if (t.ids !== undefined) lines.push(`    ids: ${t.ids}`);
+      if (t.split !== undefined) lines.push(`    split: ${t.split}`);
       if (t.traits.length) lines.push(`    traits: [${t.traits.map(q).join(", ")}]`);
       return lines;
     }),

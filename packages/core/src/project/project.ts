@@ -19,7 +19,7 @@ import {
   renameFieldMentions, renameIdFormulas, renameMemberMentions, renameTypeMentions, type RenameReport,
 } from "../ops/rename.ts";
 import { defByName, schemaNodes, siblings, type SchemaDef, type Section } from "../ops/schema.ts";
-import { idPatternFor, isTranslatable, parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
+import { autoId, idPatternFor, isTranslatable, parseType, type FieldDef, type FieldType, type Id, type Schema } from "../schema/model.ts";
 import type { ResolvedField, ResolvedSchema, ResolvedType } from "../schema/resolve.ts";
 import { buildLayout, declaredColumns, isDeclared, isOverlay, keptOverlays, sheetLayout, type DeclaredColumn, type Layout, type LayoutColumn } from "./layout.ts";
 import { classify, type RowClass } from "./rows.ts";
@@ -1554,7 +1554,13 @@ export class Project {
   ): Entity {
     const pack = this.wb.sheet(sheet).pack;
     let id: string | null = null;
-    if (colB) {
+    if (this.schema.types.get(type)?.def.ids === "auto") {
+      // Automatic IDs (§5.2): hidden, from the sheet and row; column B stays blank.
+      id = autoId(sheet, row);
+      const b = colB ? this.engine.cellById(sheet, row, colB) : null;
+      if (b && b.value !== null && b.value !== "" && active)
+        issues.push({ level: "error", code: "id.auto", message: `${type} IDs are automatic: clear this cell (nothing can refer to a ${type})`, at: { sheet, row, col: colB! } });
+    } else if (colB) {
       const b = this.engine.cellById(sheet, row, colB);
       if (isErr(b.value)) {
         if (active) issues.push({ level: "error", code: "id.error", message: `The ID formula fails: ${b.value.code}${b.value.detail ? " " + b.value.detail : ""}`, at: { sheet, row, col: colB } });

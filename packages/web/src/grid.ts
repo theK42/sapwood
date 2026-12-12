@@ -33,6 +33,8 @@ export interface CellView {
   spilled?: boolean;
   /** Why a formula's error is one ("D4 is in the way of its result"), when it says. */
   why?: string;
+  /** The blank ID cell of an `ids: auto` type's row (§5.2): shown as "auto", and not typed in. */
+  auto?: boolean;
 }
 
 export type { CellEdit, Rect } from "@thek42/sapwood-core";
@@ -182,6 +184,7 @@ export class SheetGrid {
     if (!r || col >= this.colIds.length) return EMPTY;
     const c = r.cells[col];
     const issue = r.issues?.length ? (this.rowIssues(row).get(col) ?? null) : null;
+    if (col === 1 && (!c || c.input === "") && this.isAutoRow(row)) return { ...EMPTY, text: "auto", issue, auto: true };
     if (!c) return issue ? { ...EMPTY, issue } : EMPTY;
     const view: CellView = { text: c.text, input: c.input, formula: !!c.formula, number: !!c.number, error: !!c.error, format: c.format ?? null, issue };
     if (c.spilled) view.spilled = true;
@@ -284,6 +287,13 @@ export class SheetGrid {
   /** A row's stable ID; undefined past the sheet's end, or while it's on its way. */
   rowId(row: number): RowId | undefined {
     return this.data.row(row)?.id;
+  }
+
+  /** Whether a row is an entity of an `ids: auto` type, whose ID is hidden (§5.2). */
+  isAutoRow(row: number): boolean {
+    if (this.kind !== "data") return false;
+    const k = this.rowClass(row);
+    return k.kind === "entity" && this.project.schema.types.get(k.type)?.def.ids === "auto";
   }
 
   fieldAt(row: number, col: number): CellField | null {

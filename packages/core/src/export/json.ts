@@ -221,8 +221,12 @@ function buildExport(project: Project, opts: ExportOptions): Built {
   for (const p of project.wb.packs.keys()) packs.set(p, new Map());
   for (const l of locale?.values ?? []) texts.set(l, new Map([...project.wb.packs.keys()].map((p) => [p, new Map()])));
   const layers = layerRows(schema, v.projection.entities); // override rows (§15.3): exported per variant, not yet
+  // An ids: auto type's entities (§5.2) export as an array, in sheet order then row order.
+  const sheetPos = new Map([...project.wb.sheets.keys()].map((s, i) => [s, i]));
+  const place = new Map<string, number[]>();
   for (const e of v.projection.entities) {
     if (!e.active || e.id === null || layers.has(e)) continue;
+    if (schema.types.get(e.type)!.def.ids === "auto") place.set(e.id, [sheetPos.get(e.at.sheet) ?? 0, project.wb.sheet(e.at.sheet).rows.posOf(e.at.row) ?? 0]);
     const byType = packs.get(e.pack)!;
     if (!byType.has(e.type)) byType.set(e.type, new Map());
     byType.get(e.type)!.set(e.id, entityJson(e));
@@ -285,20 +289,27 @@ function buildExport(project: Project, opts: ExportOptions): Built {
     singletons.get(pack)!.set(name, res);
   }
 
+  const isAuto = (type: string) => schema.types.get(type)?.def.ids === "auto";
+  const inOrder = (byId: Map<string, unknown>): string[] =>
+    [...byId.keys()].sort((a, b) => {
+      const x = place.get(a)!, y = place.get(b)!;
+      return x[0]! - y[0]! || x[1]! - y[1]!;
+    });
   // ---- files' contents, packs in tree order (parents first, siblings by name)
   const docs: PackDoc[] = [];
   for (const pack of treeOrder(project)) {
     const p = project.wb.packs.get(pack)!;
     const doc: { [k: string]: JsonOut } = { pack: p.name, parent: p.parent };
     if (opts.commit !== undefined) doc.commit = opts.commit;
-    doc.types = sorted(packs.get(pack)!, (byId) => sorted(byId, (x) => x));
+    doc.types = sorted(packs.get(pack)!, (byId, type) => (isAuto(type) ? inOrder(byId).map((id) => byId.get(id)!) : sorted(byId, (x) => x)));
     const s = singletons.get(pack);
     if (s) doc.singletons = sorted(s, (x) => x);
     docs.push({ pack, name: p.name, parent: p.parent, locale: null, doc });
     for (const l of locale?.values ?? []) {
       const ld: { [k: string]: JsonOut } = { pack: p.name, locale: l };
       if (opts.commit !== undefined) ld.commit = opts.commit;
-      ld.types = sorted(texts.get(l)!.get(pack)!, (byId) => sorted(byId, (x) => x));
+      // An array's locale file has an element for each of the pack file's, {} for one with no text, so they line up.
+      ld.types = sorted(texts.get(l)!.get(pack)!, (byId, type) => (isAuto(type) ? inOrder(packs.get(pack)!.get(type)!).map((id) => byId.get(id) ?? {}) : sorted(byId, (x) => x)));
       docs.push({ pack, name: p.name, parent: p.parent, locale: l, doc: ld });
     }
   }
@@ -364,8 +375,9 @@ async function runTransforms(project: Project, b: Built, load: TransformLoader):
   for (const d of b.docs) {
     const up = chain(d.pack);
     const rows: { [type: string]: { [id: string]: RowAt } } = {};
-    for (const p of [d.pack, ...up]) for (const [type, ids] of rowsOf.get(p) ?? []) Object.assign((rows[type] ??= {}), ids);
+    for (const p of [d.pack, ...up]) for (const [type, ids] of rowsOf.rows.get(p) ?? []) Object.assign((rows[type] ??= {}), ids);
     deepFreeze(rows);
+    const arrays = deepFreeze(rowsOf.arrays.get(d.pack) ?? {});
     let file = raw.get(`${d.pack}|${d.locale ?? ""}`)!;
     let first = true;
     for (const { def, t } of loaded) {
@@ -376,6 +388,7 @@ async function runTransforms(project: Project, b: Built, load: TransformLoader):
         file: first ? structuredClone(file) : file,
         ancestors: up.map((p) => ({ pack: wb.packs.get(p)!.name, file: raw.get(`${p}|${d.locale ?? ""}`)! })),
         rows,
+        arrays,
         schema,
         options: (def.options ?? {}) as JsonMap,
       };
@@ -398,7 +411,7 @@ async function runTransforms(project: Project, b: Built, load: TransformLoader):
 }
 
 /** Where each exported entity's row is, by pack, then type, then ID. */
-function rowIndex(project: Project, v: Validation): Map<PackId, Map<string, { [id: string]: RowAt }>> {
+function rowIndex(project: Project, v: Validation): { rows: Map<PackId, Map<string, { [id: string]: RowAt }>>; arrays: Map<PackId, { [type: string]: RowAt[] }> } {
   const wb = project.wb;
   const sheetPos = new Map([...wb.sheets.keys()].map((s, i) => [s, i]));
   const all: { e: Entity; sheet: number; row: number }[] = [];
@@ -409,18 +422,26 @@ function rowIndex(project: Project, v: Validation): Map<PackId, Map<string, { [i
   }
   all.sort((a, b) => a.sheet - b.sheet || a.row - b.row);
   const out = new Map<PackId, Map<string, { [id: string]: RowAt }>>();
+  const arrays = new Map<PackId, { [type: string]: RowAt[] }>();
   all.forEach(({ e, row }, order) => {
+    const at: RowAt = { sheet: wb.sheets.get(e.at.sheet)!.name, row, order };
+    if (project.schema.types.get(e.type)?.def.ids === "auto") {
+      // An array's elements, in the order the file has them: its IDs are hidden.
+      const byType = arrays.get(e.pack) ?? arrays.set(e.pack, {}).get(e.pack)!;
+      (byType[e.type] ??= []).push(at);
+      return;
+    }
     const byType = out.get(e.pack) ?? out.set(e.pack, new Map()).get(e.pack)!;
     const ids = byType.get(e.type) ?? byType.set(e.type, {}).get(e.type)!;
-    ids[e.id!] = { sheet: wb.sheets.get(e.at.sheet)!.name, row, order };
+    ids[e.id!] = at;
   });
-  return out;
+  return { rows: out, arrays };
 }
 
 /** A map as a JSON object with keys in code-point order (stable everywhere, unlike locale order). */
-function sorted<V>(m: Map<string, V>, f: (v: V) => JsonOut): { [k: string]: JsonOut } {
+function sorted<V>(m: Map<string, V>, f: (v: V, k: string) => JsonOut): { [k: string]: JsonOut } {
   const res: { [k: string]: JsonOut } = {};
-  for (const k of [...m.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) res[k] = f(m.get(k)!);
+  for (const k of [...m.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) res[k] = f(m.get(k)!, k);
   return res;
 }
 

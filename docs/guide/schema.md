@@ -55,6 +55,25 @@ types:
     fields: { text: string }
 ```
 
+### Array tables: automatic IDs
+
+Some tables are lists, not things with names: the steps of a tutorial, a playlist's entries.
+Say `ids: auto`, and their rows need no IDs: leave column B blank, and the grid shows it as
+*auto*. Sapwood gives each row a hidden ID that stays with it as rows move, nothing can refer
+to one, and the export writes the type as an array in sheet order (see the export guide).
+
+```yaml
+types:
+  TutorialStep:
+    ids: auto
+    fields: { text: string, waitFor: string }
+```
+
+An array's rows belong together, so **they must all be on one sheet**; rows on a second sheet
+are an error. If an array really must be split, say so: `split: sheets` lets it be on several
+sheets of one pack, and `split: packs` on any sheets. A split array is read in sheet order,
+then row order.
+
 ## Fields
 
 Each field has a `type`, and may have constraints:

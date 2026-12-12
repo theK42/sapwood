@@ -63,6 +63,10 @@ What's in an entity:
 | `union<U>` | An object, with `"kind"` (or the union's `discriminator`) naming the variant |
 | `json` | As typed |
 
+A type with automatic IDs (`ids: auto`) is an array instead: `"TutorialStep": [ {…}, {…} ]`,
+in sheet order, then row order, with no IDs. Its locale files have an array of the same
+length, `{}` where an element has no text, so element `i` of each lines up.
+
 Traits' fields sit beside the type's own, with no nesting. Commented-out entities, scratch
 cells and scratch sheets are never exported.
 
@@ -133,6 +137,7 @@ What it's given:
 | `pack`, `parent`, `locale` | Which file: `locale` is null for the pack's own file. |
 | `ancestors` | The same file of each ancestor pack, nearest first, as Sapwood wrote it, read-only: to follow refs into them. |
 | `rows` | Where each entity of the pack and its ancestors is: `rows[type][id]` is `{ sheet, row, order }`. `order` sorts by sheet, then row. |
+| `arrays` | For a type with automatic IDs, where each element of its array is: `arrays[type][i]` is `{ sheet, row, order }`, in the array's order. To regroup an array per sheet, say. |
 | `schema` | The schema, read-only. |
 | `options` | The options the schema gives it, or `{}`. |
 

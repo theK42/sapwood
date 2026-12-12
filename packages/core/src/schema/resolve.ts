@@ -231,6 +231,8 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
           else if (k !== "type" && k !== "trait") issue(`${p}.type`, `"${name}" is a ${k}; refs point at types or traits`);
           else if (k === "type" && schema.types.find((x) => x.name === name)?.singleton)
             issue(`${p}.type`, `"${name}" is a singleton, and refs can't point at singletons`);
+          else if (k === "type" && schema.types.find((x) => x.name === name)?.ids === "auto")
+            issue(`${p}.type`, `"${name}" has automatic IDs, and refs can't point at it: give it IDs, or hold its entries in a list field`);
         }
         return;
       default:
@@ -369,6 +371,9 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     if (kindOf.get(t.name) !== "type") continue; // name clash, already reported
     if (t.pack !== undefined && !t.singleton) issue(`${path}.pack`, '"pack" only applies to singletons; other types live wherever their rows are');
     if (t.singleton && t.pack !== undefined && t.pack === "") issue(`${path}.pack`, "Name the pack");
+    if (t.ids !== undefined && t.singleton) issue(`${path}.ids`, "A singleton has no ID");
+    if (t.split !== undefined && t.ids !== "auto") issue(`${path}.split`, "Only a type with ids: auto is an array that could be split");
+    if (t.ids === "auto" && t.idPattern !== undefined) issue(`${path}.idPattern`, "Its IDs are automatic: they have no pattern to match");
     if (t.idPattern !== undefined) {
       if (t.singleton) issue(`${path}.idPattern`, "A singleton has no ID");
       else

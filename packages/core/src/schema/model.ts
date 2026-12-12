@@ -76,6 +76,17 @@ export interface TypeDef {
   pack?: string;
   /** What its IDs must match beyond the rule every ID follows (§5.2): a regex or a preset (`identifier`). */
   idPattern?: string;
+  /**
+   * `auto` (§5.2): its rows have no IDs to type (column B stays blank). Sapwood gives each a
+   * hidden one from its sheet and row (`autoId`), nothing can refer to it, and it exports as an
+   * array in sheet order (§10.1). For array tables: playlist entries, steps.
+   */
+  ids?: "auto";
+  /**
+   * With `ids: auto`, where its rows may be (§5.2). Left out, on one sheet: an array split
+   * over sheets is an error. `sheets`: several sheets of one pack. `packs`: any sheets.
+   */
+  split?: "sheets" | "packs";
 }
 
 export interface TraitDef {
@@ -243,6 +254,9 @@ export const SETTINGS_ID = "$settings";
 
 export const emptySchema = (): Schema => ({ dimensions: [], enums: [], traits: [], structs: [], unions: [], types: [], rules: [], wizards: [], settings: [{ id: SETTINGS_ID }], export: [] });
 
+/** The hidden ID of an `ids: auto` type's entity (§5.2): from its sheet and row, which stay the same as rows come and go. */
+export const autoId = (sheet: string, row: string): string => `~${sheet}.${row}`;
+
 /** A schema's export plugins, in order (an older stored schema may have none). */
 export const exportsOf = (s: Schema): ExportDef[] => s.export ?? [];
 
@@ -251,6 +265,7 @@ export const settingsOf = (s: Schema): SettingsDef => s.settings?.[0] ?? { id: S
 
 /** The pattern a type's IDs must match beyond the ID rule: its own `idPattern`, else the project's. `any` asks for nothing. */
 export function idPatternFor(s: Schema, type: TypeDef): string | undefined {
+  if (type.ids === "auto") return undefined;
   const p = type.idPattern ?? settingsOf(s).idPattern;
   return p === undefined || p === "any" ? undefined : p;
 }

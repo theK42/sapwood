@@ -253,6 +253,24 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
             </label>
             {!(def as TypeDef).singleton && (
               <label className="vf-row">
+                <span className="vf-name">Automatic IDs</span>
+                <input type="checkbox" disabled={ro} checked={(def as TypeDef).ids === "auto"} onChange={(e) => set(e.target.checked ? { ids: "auto", idPattern: undefined } : { ids: undefined, split: undefined })} />
+                <span className="muted small">an array: rows have no IDs to type, nothing refers to them, and they export as an array in sheet order</span>
+              </label>
+            )}
+            {(def as TypeDef).ids === "auto" && (
+              <label className="vf-row">
+                <span className="vf-name">Rows may be</span>
+                <select disabled={ro} value={(def as TypeDef).split ?? ""} onChange={(e) => set({ split: e.target.value || undefined })}>
+                  <option value="">on one sheet</option>
+                  <option value="sheets">on several sheets of one pack</option>
+                  <option value="packs">on any sheets</option>
+                </select>
+                <span className="muted small">an array split up is an error unless it says so here</span>
+              </label>
+            )}
+            {!(def as TypeDef).singleton && (def as TypeDef).ids !== "auto" && (
+              <label className="vf-row">
                 <span className="vf-name">ID pattern</span>
                 <TextBox value={(def as TypeDef).idPattern ?? ""} readOnly={ro} check={patternProblem} set={(v) => set({ idPattern: v.trim() || undefined })} />
                 <span className="muted small">identifier, a regex, or any; blank for the project's{settingsOf(schema).idPattern ? ` (${settingsOf(schema).idPattern})` : ""}</span>

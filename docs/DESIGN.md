@@ -134,6 +134,8 @@ Type, trait and field names are identifiers: a letter or `_`, then letters, digi
 
 **A project or a type can ask for more** with `idPattern`: a regular expression or a preset, as a string field's `pattern` (`idPattern: identifier` for C-style IDs). The schema's `settings: { idPattern: … }` applies to every type; a type's own `idPattern` replaces it, and `idPattern: any` asks for nothing more. An ID that doesn't match is `id.invalid` too. So a project can be strict everywhere and leave imported types as they came, or the other way round. The settings are one schema node (ID `$settings`, always there), so they're set, undone, merged and shown in history like any definition's properties.
 
+**Array tables: `ids: auto` (2026-12-11).** A type whose rows are entries of a list (playlist entries, steps) needn't be named row by row. With `ids: auto`, column B stays blank (a value typed there is `id.auto`), and each row's entity has a hidden ID from its sheet and row (`~<sheet>.<row>`), which stays the same as rows are inserted and moved; the API reads and sets it by that ID, creates it without `$id`, and refuses to rename it or give it a `$where`. Nothing may refer to it: a schema `ref<T>` naming it is a schema error, and a `ref<any>` or trait ref reaching one is `ref.auto`. It exports as an array (§10.1). **An array split up is an error by default** (`array.split`): its active rows must be on one sheet. Splitting is allowed only where the type says so, as a known compromise for imported data: `split: sheets` (several sheets of one pack) or `split: packs` (any sheets).
+
 ### 5.3 Field types
 
 | Type | Cell input | Stored/exported | Constraints |
@@ -853,6 +855,8 @@ Pack file: **Decided** shape `types → id → fields`.
   }
 }
 ```
+
+An `ids: auto` type (§5.2) is an array instead of a map: `"Step": [ { … }, { … } ]`, its entities in sheet order then row order, with no IDs. Its locale files hold an array of the same length, `{}` for an element with no text, so they line up. Transforms get each element's sheet and row in `arrays` (§10.4).
 
 Singletons go under their own top-level key in their pack's file (usually `root.json`), so a client can tell the two shapes apart without reading the schema. A singleton with no entries is omitted.
 

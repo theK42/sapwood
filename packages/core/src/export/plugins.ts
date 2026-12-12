@@ -38,6 +38,11 @@ export interface TransformInput {
   ancestors: { pack: string; file: JsonMap }[];
   /** Where each entity of the pack and its ancestors is: type → ID → its row. Read-only. */
   rows: { [type: string]: { [id: string]: RowAt } };
+  /**
+   * For each `ids: auto` type (§5.2), whose entities are an array with no IDs: where each
+   * element's row is, in the array's order (this pack's file, and each of its locale files).
+   */
+  arrays: { [type: string]: RowAt[] };
   /** The schema as stored (its YAML's sections, with IDs). Read-only. */
   schema: Schema;
   /** The plugin's options from the schema; {} when it gives none. */

@@ -25,7 +25,7 @@ import { renameFieldMentions, renameIdFormulas, renameMemberMentions, renameType
 import { isSection, schemaNodes } from "../ops/schema.ts";
 import { schemaChanges, schemaRemovals, schemaRenames } from "../ops/schemaDiff.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
-import type { FieldDef, FieldType, RuleDef, Schema } from "../schema/model.ts";
+import { autoId, type FieldDef, type FieldType, type RuleDef, type Schema } from "../schema/model.ts";
 import type { SchemaIssue } from "../schema/yaml.ts";
 import { resolveSchema, type ResolvedSchema, type ResolvedType } from "../schema/resolve.ts";
 import { canSplit, canSpread, fieldColumns, isLocaleSpec, keptOverlays, overrideColumns, readOverride, sheetLayout, translationColumns, translationProblem, type FieldColumns, type Layout, type LayoutColumn } from "../project/layout.ts";
@@ -1941,6 +1941,8 @@ export class Sapwood {
       if (keep !== now) ops.push({ kind: "setRowFlag", sheet: e.at.sheet, row: e.at.row, flag: "keepHere", on: keep });
     }
     for (const k of ["$type", "$pack", "$sheet"]) if (k in fields) throw new ApiError("bad-value", `${k} can't be set: create the entity anew where it should be, and delete this one`);
+    if (this.schema.types.get(e.type)?.def.ids === "auto" && (("$id" in fields && fields.$id !== e.id) || "$where" in fields))
+      throw new ApiError("bad-value", `${e.type} IDs are automatic: they can't be ${"$where" in fields ? "given a $where" : "renamed"}`);
     if ("$where" in fields) ops.push(...this.whereOps(e, fields.$where!));
     if ("$id" in fields && fields.$id !== e.id) {
       const to = this.newId(fields.$id);
@@ -1954,7 +1956,10 @@ export class Sapwood {
     const t = this.schema.types.get(type);
     if (!t) throw new ApiError("unknown-type", `No type called ${type}`);
     if (t.def.singleton) throw new ApiError("singleton", `${type} is a singleton: it has no ID, and is edited as field rows`);
-    const id = this.newId(fields.$id);
+    const auto = t.def.ids === "auto";
+    if (auto && ("$id" in fields || "$where" in fields))
+      throw new ApiError("bad-value", `${type} IDs are automatic: create it without ${"$id" in fields ? "$id" : "$where"}`);
+    const given = auto ? "" : this.newId(fields.$id);
     const active = fields.$active ?? true;
     if (typeof active !== "boolean") throw new ApiError("bad-value", "$active is true or false");
     for (const k of ["$type", "$pack", "$sheet"]) if (k in fields) throw new ApiError("bad-value", `${k} is set by where the entity goes: use the type, and sheet or pack`);
@@ -1964,11 +1969,13 @@ export class Sapwood {
     const { sheet, after } = key !== null && m?.key === key && m.changes === this.project.changes ? { sheet: m.sheet, after: m.row } : this.placement(type, where);
     const row = this.project.wb.sheet(sheet).rows.freshIds(1)[0]!;
     if (key !== null) this.made = { key, sheet, row };
+    const id = auto ? autoId(sheet, row) : given;
     const ops: Op[] = [
       { kind: "insert", sheet, axis: "row", after, ids: [row] },
       this.cellOp(sheet, row, this.colAt(sheet, 1), { v: active ? type : `#${type}` }),
-      this.cellOp(sheet, row, this.colAt(sheet, 2), { v: this.idText(id, "$where" in fields ? this.whereOf(fields.$where!) : null) }),
     ];
+    // An automatic ID (§5.2) isn't written: column B stays blank.
+    if (!auto) ops.push(this.cellOp(sheet, row, this.colAt(sheet, 2), { v: this.idText(id, "$where" in fields ? this.whereOf(fields.$where!) : null) }));
     const e: Entity = { type, id, pack: this.project.wb.sheet(sheet).pack, at: { sheet, row }, active, fields: new Map() };
     for (const [name, value] of Object.entries(fields))
       if (!META.has(name) && value !== null) ops.push(...(name.includes("@") ? this.overlayOps(e, name, value, fields, false) : this.fieldOps(e, name, value, false)));
