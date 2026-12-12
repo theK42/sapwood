@@ -326,6 +326,14 @@ function Overrides(p: { schema: ResolvedSchema; def: FieldDef; base: unknown; li
             )}
           </label>
           <Issues list={o.issues} />
+          {/* Stale (§15.4): set over another value than the one it replaces now. */}
+          {!p.readOnly && o.issues.some((i) => i.code === "override.stale") && (
+            <p className="vf-hint vf-stale">
+              <button className="link" onClick={() => p.write({ $confirmed: [`${def.name}@${o.condition}`] })} title="Mark it as set over the value it replaces now">
+                Confirm it still stands
+              </button>
+            </p>
+          )}
         </div>
       ))}
       {!p.readOnly && (

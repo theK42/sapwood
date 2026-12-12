@@ -71,7 +71,7 @@ Data (on a server: reads show your current task, writes go into it)
                                   Set fields; blank clears, =… is a formula,
                                   $id=… renames, $active=false comments out,
                                   name@fr=… is a translation, and
-                                  $confirmed=name@fr,… says ones still stand;
+                                  $confirmed=name@fr,damage@ios,… says stale ones still stand;
                                   damage@ios=…, "damage@ios clientVersion>=1.4=…" an override,
                                   =BLANK() one taking the value away;
                                   "$where=>=1.4" where it exists ($where= everywhere)

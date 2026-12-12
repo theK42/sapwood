@@ -16,7 +16,7 @@ import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChan
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations, translationValue } from "./translations.ts";
-import { mainRow, overrideRowLayers, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
+import { entityOverrides, isStaleOverride, mainRow, overrideRowLayers, staleMessage, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
 import { contains, EVERYWHERE, formatCondition, intersect, onlyDeprecated, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
 
 export interface Validation {
@@ -608,8 +608,10 @@ function* updateSteps(project: Project, was: Held, changes: ReadChanges, progres
   // most of a large project may refer to it.
   const same = new Set<Rec>();
   const compare = (o: Rec | undefined, e: Rec): void => {
-    if (o && o.id === e.id && o.cond === e.cond && o.type === e.type && o.active === e.active && o.pack === e.pack && sameLayers(o.layers, e.layers)) same.add(o).add(e);
+    if (o && o.id === e.id && o.cond === e.cond && o.type === e.type && o.active === e.active && o.pack === e.pack && sameLayers(o.layers, e.layers) && !manyRows(o)) same.add(o).add(e);
   };
+  // An entity of several rows (§15.3): one's values decide whether another's overrides are stale (§15.4), so all are checked again.
+  const manyRows = (o: Rec): boolean => o.id !== null && Array.isArray(h.byId.get(o.id.toLowerCase()));
   const singletonSheets = new Set<SheetId>();
   for (const sheet of changes.sheets) {
     const old = h.recs.get(sheet);
@@ -865,7 +867,36 @@ function idIssues(project: Project, h: Held, e: Rec): Issue[] {
     out.push({ level: "error", code: "id.duplicate", message: `ID "${named}" is also used by ${others.join(", ")}${why.size ? ` (${[...why].join("; ")})` : ""}`, at: at() });
   }
   if (e.active && e.layers && same.length > 1) out.push(...rowClashes(project, e, same, at));
+  if (e.active && e.cond !== undefined) out.push(...staleLayers(project, e, same));
   if (e.positional) out.push({ level: "warning", code: "id.positional", message: "This ID uses ROW() or COLUMN(): moving the row renames the entity", at: at() });
+  return out;
+}
+
+/**
+ * An entity's row with a condition (§15.3): its overrides made over another value than the
+ * one each replaces now (§15.4). The main row's are its own: what its other values and columns
+ * replace. An override row's: what the entity's other rows give where it holds.
+ */
+function staleLayers(project: Project, e: Rec, same: readonly Rec[]): Issue[] {
+  const rows = same.filter((x) => x.type === e.type && x.id === e.id && x.active);
+  const read = (r: Rec) => project.rowView(r.at.sheet, r.at.row)?.entity ?? null;
+  const main = mainRow(project.schema, rows);
+  const me = read(e);
+  if (!main || !me) return NONE as Issue[];
+  const out: Issue[] = [];
+  if (main === e) {
+    const all = rowOverrides(project, me.at.sheet, me.at.row, me.type);
+    for (const o of all)
+      if (isStaleOverride(all, me.fields.get(o.field.name)?.value, o)) out.push({ level: "warning", code: "override.stale", message: staleMessage(all, o), at: { ...me.at, col: o.col } });
+    return out;
+  }
+  const m = read(main);
+  if (!m) return out;
+  const layers = rows.filter((x) => x !== main).map(read).filter((x): x is Entity => x !== null);
+  const all = entityOverrides(project, m, layers);
+  for (const o of all)
+    if (o.at?.row === e.at.row && o.at.sheet === e.at.sheet && isStaleOverride(all, m.fields.get(o.field.name)?.value, o))
+      out.push({ level: "warning", code: "override.stale", message: staleMessage(all, o), at: o.at });
   return out;
 }
 
@@ -1020,7 +1051,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 12; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated; 10: ids: auto; 11: IDs unique within a type (idScope); 12: overrides only for deprecated values warned of
+export const CHECKS_VERSION = 13; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern; 9: lists of text translated; 10: ids: auto; 11: IDs unique within a type (idScope); 12: overrides only for deprecated values warned of; 13: stale overrides (§15.4)
 
 /**
  * For the grid's "new in ≥1.4" mark (§15.3): a sheet's rows that are the main row of an entity
@@ -1436,6 +1467,12 @@ function checkOverrides(project: Project, e: Entity, issues: Issue[], refs: RefU
       }
     }
   }
+  // Stale (§15.4): set over another value than the one it replaces now. An override row's are its entity's to check (idIssues).
+  if (e.cond === undefined)
+    for (const o of all) {
+      if (isStaleOverride(all, e.fields.get(o.field.name)?.value, o))
+        issues.push({ level: "warning", code: "override.stale", message: staleMessage(all, o), at: { sheet: e.at.sheet, row: e.at.row, col: o.col } });
+    }
   for (const [def, list] of byField)
     for (const { a, b, both } of unsettled(list))
       issues.push({

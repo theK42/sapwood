@@ -1150,7 +1150,7 @@ From the variants proposal (§15):
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), reading as a variant in the CLI and MCP (§15.10), and the variants page with deprecating and retiring (§15.8) are built; the stale note is not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), reading as a variant in the CLI and MCP (§15.10), the variants page with deprecating and retiring (§15.8), and stale overrides (§15.4) are built; commenting out an entity with its override rows is not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1266,6 +1266,13 @@ When an override is set, it records a hash of the base value at that time. If th
 - **An experiment arm's override** whose base has moved under a live experiment gets a warning, since the experiment is no longer measuring what it was set up to measure.
 
 Clearing the mark is an op: you confirm that the override still stands, or you edit it.
+
+**As built for platform and version overrides (2026-12-12).** A stale override is a warning, `override.stale`, like a stale translation (the user's choice over a lighter "note" level).
+- **What an override replaces** is the value of its field's next wider override, or else the field's own value. So `damage@ios clientVersion>=1.4` goes stale when `damage@ios` changes, not when `damage` does.
+- **The record.** Writing an override (a set, a create, a grid edit) records a hash of that value in its cell's format (`$basis`), as a translation does. One with no record, such as data imported before this, is never stale.
+- **Copies keep the record.** Moving or retiring copies cells with their records, so a stale override stays stale.
+- **Override rows.** For an override row (§15.3), what it replaces comes from the entity's other rows. A change to any of an entity's rows checks them all again.
+- **Clearing it.** `$confirmed: ["damage@ios"]` records the value as it is now, as does editing the override. `get` lists stale ones in `$stale`, and the form has "Confirm it still stands".
 
 ### 15.5 Localization
 

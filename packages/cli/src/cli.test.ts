@@ -298,6 +298,14 @@ wizards:
     expect((await json("get", "w1", "--variant", "android")).damage).toBe(10);
     expect((await sw("query", "Weapon", "--variant", "ios", "--where", "damage=12", "--ids")).out).toBe("w1");
     expect((await sw("get", "w1", "--variant", "xbox")).code).toBe(1);
+    // A stale override (§15.4): its base changed; confirmed, it stands.
+    expect((await sw("set", "w1", "damage=11")).code).toBe(0);
+    expect((await sw("validate")).out).toContain("override.stale: damage@ios was set over another value of damage than it has now");
+    expect((await json("get", "w1")).$stale).toEqual(["damage@ios"]);
+    expect((await sw("set", "w1", "$confirmed=damage@ios")).code).toBe(0);
+    expect((await json("get", "w1")).$stale).toBeUndefined();
+    expect((await sw("set", "w1", "damage=10")).code).toBe(0);
+    expect((await sw("set", "w1", "$confirmed=damage@ios")).code).toBe(0);
     // The variants page's ops, locally.
     expect((await sw("variants")).out).toBe("platform\n  ios: 1 override\n  android\nExport: 2 variants; files per pack: root 2");
     expect((await sw("variants", "add", "platform", "switch")).out).toBe("Added switch to platform.");

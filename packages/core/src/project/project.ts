@@ -489,7 +489,7 @@ export class Project {
         return e.setContent(op.sheet, op.row, op.col, op.content);
       case "setFormat":
         // Formats live in the document only; a translation's or override's holds its basis (§15.4), which validation reads.
-        if (this.isOverlayCol(op.sheet, op.col)) this.forgetReads(op.sheet, [op.row]);
+        if (this.isOverlayCol(op.sheet, op.col) || this.isOverrideRow(op.sheet, op.row)) this.forgetReads(op.sheet, [op.row]);
         return;
       case "insert":
         e.insertIds(op.sheet, op.axis, op.after, op.ids);
@@ -785,6 +785,14 @@ export class Project {
   }
 
   /** Whether a column holds translations (§15.5) or overrides (§15.2) for some type on the sheet. */
+  /** A row whose ID says where it holds (`s3@ios`, §15.3): its cells are overrides, whose basis validation reads. */
+  private isOverrideRow(sheet: SheetId, row: RowId): boolean {
+    const s = this.wb.sheets.get(sheet);
+    if (!s || s.kind !== "data" || !this.schema.dimensions.length || s.cols.length < 2) return false;
+    const id = this.engine.cellById(sheet, row, s.cols.idAt(2)).value;
+    return typeof id === "string" && id.includes("@");
+  }
+
   private isOverlayCol(sheet: SheetId, col: ColId): boolean {
     for (const l of this.doc.sheets.get(sheet)?.layouts.values() ?? []) for (const c of l) if (c.col === col && isOverlay(c)) return true;
     return false;

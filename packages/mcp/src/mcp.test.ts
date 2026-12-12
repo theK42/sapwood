@@ -104,6 +104,11 @@ describe("the MCP server, on a local project file", () => {
     expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { "speed@ios": 950 } }] })).error).toBe(false);
     expect(await json("get", { id: "a1", variant: "ios" })).toMatchObject({ speed: 950, $variant: { platform: "ios" } });
     expect((await json("get", { id: "a1", variant: "android" })).speed).toBe(900);
+    // Stale once its base changes (§15.4), until confirmed.
+    expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { speed: 910 } }] })).error).toBe(false);
+    expect((await json("get", { id: "a1" })).$stale).toEqual(["speed@ios"]);
+    expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { speed: 900, $confirmed: ["speed@ios"] } }] })).error).toBe(false);
+    expect((await json("get", { id: "a1" })).$stale).toBeUndefined();
     expect(await json("query", { type: "Ammo", variant: "ios", where: ["speed>900"], idsOnly: true })).toEqual(["a1"]);
     expect((await call("get", { id: "a1", variant: "ios,1.4" })).text).toMatch(/"1.4" isn't a value of any dimension.*\[bad-value\]/);
     // The variants page's ops: add, deprecate, preview and retire.

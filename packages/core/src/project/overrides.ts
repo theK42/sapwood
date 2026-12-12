@@ -14,6 +14,8 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 import { overrideColumns } from "./layout.ts";
 import type { Entity, Location, Project } from "./project.ts";
 import { parseCell, type FieldValue } from "./values.ts";
+import { cellKey } from "../ops/doc.ts";
+import { basisOf, BASIS } from "./translations.ts";
 
 export interface Override {
   field: FieldDef;
@@ -30,6 +32,50 @@ export interface Override {
   formula: boolean;
   /** On an override row (§15.3): the cell it's in, on that row rather than the entity's. */
   at?: Location;
+  /** A hash of the value it replaced when it was written or last confirmed (§15.4); null if not known. */
+  basis: string | null;
+}
+
+/**
+ * The value an override replaces where it holds (§15.4): that of the most specific of the
+ * field's other overrides holding wherever it does, or else the field's own value. Undefined
+ * where that's no value (taken away, or not set).
+ */
+export function overridden(all: readonly Override[], base: FieldValue | undefined, o: Override): FieldValue | undefined {
+  const best = replaces(all, o);
+  return best ? best.value : base;
+}
+
+/** The override another replaces (`ios` for `ios clientVersion>=1.4`), or null: the field's own value. */
+export function replaces(all: readonly Override[], o: Override): Override | null {
+  const wider = all.filter((x) => x !== o && x.field.id === o.field.id && x.error === undefined && contains(x.condition, o.condition) && !sameCondition(x.condition, o.condition));
+  return wider.find((x) => wider.every((y) => y === x || contains(y.condition, x.condition))) ?? null;
+}
+
+/** Every override an entity's rows make (§15.3): its main row's columns, then each override row's cells and columns. */
+export function entityOverrides(project: Project, main: Entity, layers: readonly Entity[]): Override[] {
+  const own = rowOverrides(project, main.at.sheet, main.at.row, main.type).map((o) => ({ ...o, at: { ...main.at, col: o.col } }));
+  return [...own, ...layers.flatMap((r) => overrideRowLayers(project, r))];
+}
+
+/** A stale override's warning text (§15.4). */
+export function staleMessage(all: readonly Override[], o: Override): string {
+  const r = replaces(all, o);
+  const what = r ? `${r.field.name}@${r.text}` : o.field.name;
+  return `${o.field.name}@${o.text} was set over another value of ${what} than it has now: check it, then edit it or confirm it still stands`;
+}
+
+/** What an override remembers of the value it replaced: a hash of its JSON. */
+export const valueBasis = (v: FieldValue | undefined): string => basisOf(v === undefined ? "" : JSON.stringify(v));
+
+/** Whether an override was made over another value than the one it replaces now (§15.4). One with no basis never is. */
+export const isStaleOverride = (all: readonly Override[], base: FieldValue | undefined, o: Override): boolean =>
+  o.basis !== null && o.error === undefined && o.basis !== valueBasis(overridden(all, base, o));
+
+/** A cell's recorded basis, from its format. */
+function basisAt(project: Project, sheet: SheetId, row: RowId, col: ColId): string | null {
+  const b = project.doc.sheets.get(sheet)?.formats.get(cellKey(row, col))?.[BASIS];
+  return typeof b === "string" ? b : null;
 }
 
 /** An entity's overrides on its row, in its sheet's column order: blank cells, which are none, left out. */
@@ -46,7 +92,7 @@ export function rowOverrides(project: Project, sheet: SheetId, row: RowId, type:
     if (blank && !cell.formula) continue;
     const field = t.fields.find((f) => f.def.id === c.field)?.def;
     if (!field) continue;
-    const o: Override = { field, text: c.text, condition: c.condition, col: c.col, clears: blank, formula: cell.formula };
+    const o: Override = { field, text: c.text, condition: c.condition, col: c.col, clears: blank, formula: cell.formula, basis: basisAt(project, sheet, row, c.col) };
     if (!blank) {
       const r = parseCell(project.schema, field.type, cell.value, cell.formula);
       if (r?.ok) o.value = r.value;
@@ -164,7 +210,7 @@ export function overrideRowLayers(project: Project, e: Entity): Override[] {
     if (!at?.col) continue;
     const clears = entry.value === undefined && entry.formula && !entry.invalid;
     if (entry.value === undefined && !clears && !entry.invalid) continue;
-    const o: Override = { field: entry.field, text: e.cond, condition: c.condition, col: at.col, clears, formula: entry.formula, at };
+    const o: Override = { field: entry.field, text: e.cond, condition: c.condition, col: at.col, clears, formula: entry.formula, at, basis: basisAt(project, at.sheet, at.row, at.col) };
     if (entry.value !== undefined) o.value = entry.value;
     if (entry.invalid) o.error = "it can't be read";
     out.push(o);

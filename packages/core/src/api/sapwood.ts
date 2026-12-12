@@ -38,7 +38,7 @@ import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
 import { basisOf, isStale, localizedFields, resolveText, rowTranslations, sourceText, translationValue, withBasis } from "../project/translations.ts";
-import { mainRow, overrideRowLayers, rowCondition, rowOverrides, rowsWhere } from "../project/overrides.ts";
+import { entityOverrides, isStaleOverride, mainRow, overridden, overrideRowLayers, rowCondition, rowOverrides, rowsWhere, staleMessage, valueBasis, type Override } from "../project/overrides.ts";
 import { contains, formatCondition, intersect, isEverywhere, parseCondition, sameCondition, type Condition } from "../schema/condition.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
@@ -935,7 +935,53 @@ export class Sapwood {
    * out or back in. Replacing a formula needs `force`.
    */
   set(id: string, fields: Record<string, JsonValue>, opts: { force?: boolean; type?: string } = {}): Change {
-    return this.write(() => this.setOps(id, fields, opts.force ?? false, opts.type));
+    return this.write(() => this.setOps(id, fields, opts.force ?? false, opts.type), false, true);
+  }
+
+  /** Overrides a set confirms (`$confirmed`, §15.4): marked again once it's made. */
+  private confirming: { sheet: SheetId; row: RowId; col: ColId }[] | null = null;
+
+  /**
+   * The override cells these ops wrote (§15.4), each marked with what it replaces as the
+   * project is now: the value of its field's next wider override, or the field's own. One
+   * cleared loses its mark. Moves and other copies keep the marks they copy.
+   */
+  private stampOps(ops: readonly Op[]): Op[] {
+    const cells = new Map<string, { sheet: SheetId; row: RowId; col: ColId }>();
+    for (const op of ops) if (op.kind === "setCell" && !op.hidden) cells.set(`${op.sheet}|${op.row}|${op.col}`, op);
+    for (const c of this.confirming ?? []) cells.set(`${c.sheet}|${c.row}|${c.col}`, c);
+    this.confirming = null;
+    if (!cells.size) return [];
+    this.project.readsAllPending(); // rows as read brought up to date with what was just written
+    const out: Op[] = [];
+    const seen = new Set<string>(); // entities done
+    for (const { sheet, row } of cells.values()) {
+      const e = this.project.rowView(sheet, row)?.entity;
+      if (!e || e.id === null || seen.has(`${e.type}|${e.id}`)) continue;
+      seen.add(`${e.type}|${e.id}`);
+      // Its rows, as validation reads them: the main row's columns replace its values; an override row's cells what the others give.
+      let main = e, layers: Entity[] = [];
+      const held = heldWithId(this.project, e.id);
+      if (e.cond !== undefined || !held || held.length > 1) {
+        const rows = entitiesWithId(this.project, e.id).filter((r) => r.type === e.type && r.active);
+        main = mainRow(this.schema, rows) ?? e;
+        layers = rows.filter((r) => r !== main);
+      }
+      const own = rowOverrides(this.project, main.at.sheet, main.at.row, main.type).map((o) => ({ ...o, at: { ...main.at, col: o.col } }));
+      const all = layers.length ? entityOverrides(this.project, main, layers) : own;
+      const mark = (o: Override, list: readonly Override[]) => {
+        const at = o.at!, col = at.col!;
+        if (!cells.has(`${at.sheet}|${at.row}|${col}`)) return;
+        const blank = o.value === undefined && !o.clears && o.error === undefined;
+        const basis = blank ? null : valueBasis(overridden(list, main.fields.get(o.field.name)?.value, o));
+        const format = this.project.doc.sheets.get(at.sheet)!.formats.get(cellKey(at.row, col)) ?? null;
+        const next = withBasis(format, basis);
+        if (JSON.stringify(next) !== JSON.stringify(format)) out.push({ kind: "setFormat", sheet: at.sheet, row: at.row, col, format: next });
+      };
+      for (const o of own) mark(o, rowOverrides(this.project, main.at.sheet, main.at.row, main.type));
+      for (const o of all) if (o.at!.row !== main.at.row || o.at!.sheet !== main.at.sheet) mark(o, all);
+    }
+    return out;
   }
 
   /**
@@ -1001,7 +1047,7 @@ export class Sapwood {
       }
       for (const x of edits) this.grown!.ops.push(...x.ops), this.grown!.inverses.push(x.inverse);
       return { ops: this.basisOps(id, edits) };
-    });
+    }, false, true);
   }
 
   /**
@@ -1037,7 +1083,7 @@ export class Sapwood {
 
   /** Add an entity: `fields` must include `$id`. See Placement for where it goes. */
   create(type: string, fields: Record<string, JsonValue>, where: Placement = {}): Change {
-    const change = this.write(() => this.createOps(type, fields, where));
+    const change = this.write(() => this.createOps(type, fields, where), false, true);
     if (this.made) this.lastMade = { ...this.made, changes: this.project.changes }; // set by createOps, in write
     return change;
   }
@@ -2024,7 +2070,8 @@ export class Sapwood {
    * Make a change: `plan` may stage ops as it goes (stage), and gives the rest. Unless `raw`,
    * a type whose first rows it brings onto a sheet gets the columns its fields declare (§15.2).
    */
-  private write(plan: () => Planned, raw = false): Change {
+  private write(plan: () => Planned, raw = false, stamp = false): Change {
+    this.confirming = null;
     const grown: { ops: Op[]; inverses: Op[][] } = { ops: [], inverses: [] };
     this.grown = grown;
     let planned: Planned;
@@ -2057,6 +2104,18 @@ export class Sapwood {
           throw e;
         }
         if (more.length) planned = { ...planned, ops: [...planned.ops, ...more] };
+        if (stamp && this.schema.dimensions.length) {
+          // Overrides written remember what they replace, to go stale when it changes (§15.4).
+          let marks: Op[] = [];
+          try {
+            marks = this.stampOps([...grown.ops, ...planned.ops]);
+            if (marks.length) inverse = [...this.project.apply(marks), ...inverse];
+          } catch (e) {
+            this.project.apply(inverse);
+            throw e;
+          }
+          if (marks.length) planned = { ...planned, ops: [...planned.ops, ...marks] };
+        }
       }
     } catch (e) {
       this.project.apply(undoAll(grown.inverses));
@@ -2482,9 +2541,21 @@ export class Sapwood {
 
   /** Confirm translations still stand (§15.4): each takes the base text as it is now (or as this set makes it) as its basis. */
   private confirmOps(e: Entity, list: JsonValue | undefined, fields: Record<string, JsonValue>): Op[] {
-    if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) throw new ApiError("bad-value", '$confirmed is a list of translations, such as ["displayName@fr"]');
+    if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) throw new ApiError("bad-value", '$confirmed is a list of translations or overrides, such as ["displayName@fr", "damage@ios"]');
     const ops: Op[] = [];
     for (const spec of list as string[]) {
+      const at = spec.indexOf("@");
+      const od = at > 0 ? this.schema.types.get(e.type)!.fieldByName.get(spec.slice(0, at))?.def : undefined;
+      if (od && !isLocaleSpec(this.schema, od, spec.slice(at + 1))) {
+        // An override (§15.4): marked once the set is made, with what it replaces then.
+        if (spec in fields) continue;
+        const o = readOverride(this.schema, od, spec.slice(at + 1));
+        if ("error" in o) throw new ApiError("bad-value", `${spec}: ${o.error}`);
+        const found = entityOverrides(this.project, e, this.overrideRows(e)).find((x) => x.field.id === od.id && sameCondition(x.condition, o.condition) && (x.value !== undefined || x.clears));
+        if (!found) throw new ApiError("bad-value", `${e.id} has no ${spec} to confirm`);
+        (this.confirming ??= []).push({ sheet: found.at!.sheet, row: found.at!.row, col: found.at!.col! });
+        continue;
+      }
       const { def, locale } = this.translationField(e.type, spec);
       const col = this.overlayColumn(e.at.sheet, e.type, def, { locale }, false);
       if (col === null || !(spec in fields || this.project.engine.cellById(e.at.sheet, e.at.row, col).value !== null))
@@ -2945,8 +3016,11 @@ export class Sapwood {
     }
     if (stale.length) out.$stale = stale;
     // Overrides (§15.2): `field@condition`; one taking the value away is =BLANK().
-    for (const o of rowOverrides(this.project, e.at.sheet, e.at.row, e.type)) {
+    const own = rowOverrides(this.project, e.at.sheet, e.at.row, e.type);
+    const staleOverrides: string[] = []; // §15.4, as validation finds them
+    for (const o of own) {
       const key = `${o.field.name}@${o.text}`;
+      if (isStaleOverride(own, e.fields.get(o.field.name)?.value, o)) staleOverrides.push(key);
       const v = o.value === undefined ? null : valueJson(schema, o.field.type, o.value, { ref, defaults: false });
       if (o.error !== undefined) {
         const raw = this.project.engine.cellById(e.at.sheet, e.at.row, o.col).value;
@@ -2957,10 +3031,12 @@ export class Sapwood {
     // Override rows (§15.3): the same, from the entity's other rows. One with no plain row
     // exists only where its rows hold: `$where`.
     const others = this.overrideRows(e, index);
-    for (const r of others)
-      for (const o of overrideRowLayers(this.project, r)) {
+    const all = others.length ? entityOverrides(this.project, e, others) : [];
+    for (const o of all) {
+        if (o.at!.row === e.at.row && o.at!.sheet === e.at.sheet) continue; // its own, above
         const key = `${o.field.name}@${o.text}`;
         if (key in out) continue; // set twice: validation says so
+        if (isStaleOverride(all, e.fields.get(o.field.name)?.value, o)) staleOverrides.push(key);
         const at = o.at!;
         const v = o.value === undefined ? null : valueJson(schema, o.field.type, o.value, { ref, defaults: false });
         if (o.error !== undefined) {
@@ -2969,6 +3045,7 @@ export class Sapwood {
         } else if (o.formula) out[key] = { $value: v, $formula: this.formulaAt(at.sheet, at.row, o.col) };
         else out[key] = v;
       }
+    if (staleOverrides.length) out.$stale = [...((out.$stale as string[] | undefined) ?? []), ...staleOverrides];
     const where = rowsWhere(schema, [e, ...others]);
     if (where) out.$where = where;
     return out;
