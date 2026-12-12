@@ -311,7 +311,7 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
     }
     case "setLayout": {
       const s = sheetOf(doc, op.sheet);
-      if (s.kind !== "data") throw new OpError("setLayout: only data sheets have layouts");
+      if (s.kind === "scratch") throw new OpError("setLayout: only data sheets (and experiment arms' sheets) have layouts");
       for (const c of op.layout ?? []) if (!hasId(s.cols, c.col)) throw new OpError(`setLayout: no column ${c.col}`);
       if (op.layout?.some((c) => systemCols(s).includes(c.col))) throw new OpError("setLayout: columns A and B hold the type and ID");
       const prev = s.layouts.get(op.type) ?? null;

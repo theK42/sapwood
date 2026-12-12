@@ -21,7 +21,7 @@ import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
 import { localizedFields, resolveText, rowTranslations, sourceText, translationValue } from "../project/translations.ts";
 import { Sha256 } from "./sha256.ts";
-import { layerRows, rowOverrides } from "../project/overrides.ts";
+import { holds, layerRows, rowCondition, rowOverrides } from "../project/overrides.ts";
 import { existsIn, layered, valueIn, variantsOf, type Layered, type Variant } from "./variants.ts";
 import { deepFreeze, ExportNeedsPlugins, ExportPluginError, notJson, type ExportTransform, type JsonMap, type RowAt, type TransformLoader } from "./plugins.ts";
 
@@ -223,6 +223,8 @@ interface Built {
   files: PackFiles[][];
   /** The plugins that ran, in order. */
   ran: string[];
+  /** Each live experiment's arms (§15.6): for each variant (or the one export), the arm's delta. */
+  experiments: { experiment: string; arm: string; deltas: JsonOut[] }[];
 }
 
 function buildExport(project: Project, opts: ExportOptions): Built {
@@ -421,7 +423,66 @@ function buildExport(project: Project, opts: ExportOptions): Built {
       files[at]!.push(f);
     });
   }
-  return { project, opts, v, locale, variants, files, ran: [] };
+  // ---- experiments (§15.6): each live arm's delta, for each variant
+  const inBase = new Set<string>();
+  for (const e of v.projection.entities) if (e.active && e.id !== null) inBase.add(`${e.type}|${e.id}`);
+  const experiments: Built["experiments"] = [];
+  for (const x of project.doc.experiments.values()) {
+    if (x.state !== "live") continue;
+    for (const arm of x.arms) {
+      const rows: { e: Entity; where: ReturnType<typeof rowCondition> | null; rank: number }[] = [];
+      for (const { entity: e } of project.armRows(arm.id)) {
+        if (!e?.active || e.id === null) continue;
+        const where = e.cond === undefined ? null : rowCondition(schema, e.cond);
+        rows.push({ e, where, rank: where && "condition" in where ? Object.keys(where.condition.is).length + Object.keys(where.condition.ranges ?? {}).length : 0 });
+      }
+      rows.sort((a, b) => a.rank - b.rank); // wider first, so narrower ones win
+      const deltas = (variants ?? [null]).map((x2) => {
+        const types = new Map<string, Map<string, { [k: string]: JsonOut }>>();
+        const removed = new Map<string, string[]>();
+        const texts = new Map<string, Map<string, Map<string, { [k: string]: JsonOut }>>>();
+        const into = <V>(m: Map<string, Map<string, V>>, type: string, id: string, make: () => V): V => {
+          const byId = m.get(type) ?? m.set(type, new Map()).get(type)!;
+          return byId.get(id) ?? byId.set(id, make()).get(id)!;
+        };
+        for (const { e, where } of rows) {
+          if (where && ("error" in where || (x2 && !holds(where.condition, x2.ctx)))) continue;
+          const id = e.id!;
+          if (e.removed) {
+            (removed.get(e.type) ?? removed.set(e.type, []).get(e.type)!).push(id);
+            continue;
+          }
+          const fresh = !inBase.has(`${e.type}|${id}`);
+          const t = schema.types.get(e.type)!;
+          const res = into(types, e.type, id, (): { [k: string]: JsonOut } => ({}));
+          const filled = new Set<string>();
+          for (const f of t.fields) {
+            const entry = e.fields.get(f.def.name);
+            if (entry?.value === undefined && !(entry?.formula && !entry.invalid) && !fresh) continue;
+            filled.add(f.def.name);
+            if (localized(e.type, f.def)) continue;
+            const val = entry?.value ?? (fresh ? defaultOf(f.def) : undefined);
+            if (val !== undefined) res[f.def.name] = out(f.def.type, val);
+            else if (!fresh) res[f.def.name] = null; // =BLANK(): taken away
+          }
+          if (locale !== null)
+            for (const [l, r] of localize(e)) {
+              const mine = Object.fromEntries(Object.entries(r as { [k: string]: JsonOut }).filter(([k]) => filled.has(k)));
+              if (Object.keys(mine).length) Object.assign(into(texts.get(l) ?? texts.set(l, new Map()).get(l)!, e.type, id, (): { [k: string]: JsonOut } => ({})), mine);
+            }
+          if (!Object.keys(res).length && !fresh) types.get(e.type)!.delete(id);
+        }
+        const d: { [k: string]: JsonOut } = { experiment: x.name, arm: arm.name };
+        if (opts.commit !== undefined) d.commit = opts.commit;
+        d.types = sorted(types, (byId) => sorted(byId, (r) => r));
+        d.removed = sorted(removed, (ids) => [...ids].sort());
+        if (locale !== null) d.locales = sorted(texts, (byType) => sorted(byType, (byId) => sorted(byId, (r) => r)));
+        return d;
+      });
+      experiments.push({ experiment: x.name, arm: arm.name, deltas });
+    }
+  }
+  return { project, opts, v, locale, variants, files, ran: [], experiments };
 }
 
 /** Characters of a file's SHA-256 in its name, with variants (§15.7). */
@@ -473,6 +534,23 @@ function writeExport(b: Built): ExportFile[] {
   if (locale) manifest.locales = { base: locale.base, values: locale.values };
   if (b.ran.length) manifest.plugins = b.ran;
   if (!b.variants) manifest.packs = list(b.files[0]!);
+  // Live experiments' arms (§15.6): a delta each, outside the packs; with variants, each variant's, by hash.
+  const deltas = (at: number): { [k: string]: JsonOut } | null => {
+    if (!b.experiments.length) return null;
+    const m: { [k: string]: { [k: string]: JsonOut } } = {};
+    for (const x of b.experiments) {
+      const parts = prettyParts(x.deltas[at]!);
+      let f = fileOf(`experiments/${x.experiment}/${x.arm}.json`, parts);
+      if (b.variants) f = { ...f, path: `experiments/${x.experiment}/${x.arm}.${f.sha256.slice(0, HASHED)}.json` };
+      if (!paths.has(f.path)) (paths.add(f.path), files.push(f));
+      (m[x.experiment] ??= {})[x.arm] = { file: f.path, sha256: f.sha256 };
+    }
+    return m;
+  };
+  if (!b.variants) {
+    const d = deltas(0);
+    if (d) manifest.experiments = d;
+  }
   else {
     const schema = b.project.schema;
     manifest.dimensions = schema.dimensions.map((d) => ({
@@ -489,6 +567,8 @@ function writeExport(b: Built): ExportFile[] {
       if (deprecated(x)) vm.deprecated = true;
       if (opts.commit !== undefined) vm.commit = opts.commit;
       vm.packs = list(b.files[at]!);
+      const d = deltas(at);
+      if (d) vm.experiments = d;
       const f = exportFile(`variants/${x.name}.json`, JSON.stringify(vm, null, 2) + "\n");
       manifests.push(f);
       return { name: x.name, values: x.values, ...(deprecated(x) ? { deprecated: true } : {}), file: f.path, sha256: f.sha256 };

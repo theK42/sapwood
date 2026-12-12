@@ -634,7 +634,7 @@ export class Project {
     const entityTypes = [...changed.keys()].some((t) => was.get(t)?.startsWith("e") !== now.get(t)?.startsWith("e"));
     const types = new Set([...now].filter(([, v]) => v.startsWith("e")).map(([t]) => t));
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data") continue;
+      if (s.kind === "scratch") continue;
       this.engine.keepLayouts(s.id, types);
       this.syncLayouts(s.id, false);
     }
@@ -669,7 +669,7 @@ export class Project {
       return d;
     };
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data" || s.cols.length < 1) continue;
+      if (s.kind === "scratch" || s.cols.length < 1) continue;
       for (const text of this.columnATexts(s.id))
         if (differs(text)) {
           out.add(s.id);
@@ -690,7 +690,7 @@ export class Project {
   /** The entity types with rows on a data sheet, commented out or not, as column A reads now. */
   entityTypesOn(sheet: SheetId): Set<string> {
     const out = new Set<string>();
-    if (this.wb.sheet(sheet).kind !== "data" || this.wb.sheet(sheet).cols.length < 1) return out;
+    if (this.wb.sheet(sheet).kind === "scratch" || this.wb.sheet(sheet).cols.length < 1) return out;
     for (const text of this.columnATexts(sheet)) {
       const rc = classify(this.schema, text);
       if (rc.kind === "entity") out.add(rc.type);
@@ -804,7 +804,7 @@ export class Project {
   /** A row whose ID says where it holds (`s3@ios`, §15.3): its cells are overrides, whose basis validation reads. */
   private isOverrideRow(sheet: SheetId, row: RowId): boolean {
     const s = this.wb.sheets.get(sheet);
-    if (!s || s.kind !== "data" || !this.schema.dimensions.length || s.cols.length < 2) return false;
+    if (!s || s.kind === "scratch" || !this.schema.dimensions.length || s.cols.length < 2) return false;
     const id = this.engine.cellById(sheet, row, s.cols.idAt(2)).value;
     return typeof id === "string" && id.includes("@");
   }
@@ -908,7 +908,7 @@ export class Project {
     const out: Op[] = [];
     const run = (op: Op) => (out.push(op), applyOp(doc, op));
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data" || s.cols.length < 1) continue;
+      if (s.kind === "scratch" || s.cols.length < 1) continue;
       // The types of its rows once the edit is done: by ID, so a rename keeps them.
       const types = new Set<string>();
       for (const text of this.columnATexts(s.id)) {
@@ -982,7 +982,7 @@ export class Project {
     let doc: Doc | null = null;
     for (const [id, rows] of written) {
       const s = this.wb.sheets.get(id);
-      if (!s || s.kind !== "data" || s.cols.length < 1) continue;
+      if (!s || s.kind === "scratch" || s.cols.length < 1) continue;
       const colA = s.cols.idAt(1);
       const typeAt = (row: RowId) => {
         const rc = classify(schema, String(this.engine.cellById(id, row, colA).value ?? ""));
@@ -1016,7 +1016,7 @@ export class Project {
     // now; the rename moves them.
     const byId = new Map([...next.types.values()].map((t) => [t.def.id, t]));
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data" || s.cols.length < 1) continue;
+      if (s.kind === "scratch" || s.cols.length < 1) continue;
       const doc = this.doc.sheets.get(s.id)!;
       // Each type to pin, by the name its layout is kept under: the type's name now, or, for
       // rows that only become it in this edit (their type removed, and another renamed to its
@@ -1240,7 +1240,7 @@ export class Project {
   pinColumns(sheet: SheetId): Edit {
     return this.edit(() => {
       const s = this.wb.sheet(sheet);
-      if (s.kind !== "data" || s.cols.length < 1) return [];
+      if (s.kind === "scratch" || s.cols.length < 1) return [];
       const doc = this.doc.sheets.get(sheet)!;
       const colA = s.cols.idAt(1);
       const types = new Set<string>();

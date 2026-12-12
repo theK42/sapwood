@@ -122,3 +122,49 @@ describe("experiments", () => {
     expect(codes(s)[0]).toMatch(/^row.removed -Weapon removes an entity in an experiment's arm/);
   });
 });
+
+describe("exporting experiments", () => {
+  const files = (s: Sapwood) => new Map(s.export().map((f) => [f.path, JSON.parse(f.parts.join("")) as Record<string, unknown>]));
+
+  it("writes each live arm as a delta outside the packs, all locales in it", () => {
+    const s = Sapwood.load(`
+dimensions:
+  locale: { values: [en, fr], base: en }
+types:
+  Weapon:
+    fields:
+      damage: int
+      name: { type: string, varies: [locale] }
+`, { sheets: [{ name: "Weapons", layouts: { Weapon: ["damage", "name"] }, rows: [["Weapon", "w1", 10, "Sword"], ["Weapon", "w2", 20, "Axe"]] }] });
+    s.createExperiment("t", ["b"]);
+    s.setInArm("t/b", "w1", { damage: 5 });
+    s.setInArm("t/b", "w2", { name: "Big axe", "name@fr": "Grande hache" });
+    s.createInArm("t/b", "Weapon", { $id: "w3", name: "Bow" });
+    s.removeInArm("t/b", "w1");
+    expect(files(s).has("experiments/t/b.json")).toBe(false); // a draft isn't exported
+    s.setExperiment("t", { state: "live" });
+    const f = files(s);
+    expect(f.get("experiments/t/b.json")).toEqual({
+      experiment: "t", arm: "b",
+      types: { Weapon: { w3: {} } },
+      removed: { Weapon: ["w1"] },
+      locales: { en: { Weapon: { w2: { name: "Big axe" }, w3: { name: "Bow" } } }, fr: { Weapon: { w2: { name: "Grande hache" }, w3: { name: "Bow" } } } },
+    });
+    expect((f.get("manifest.json") as { experiments: unknown }).experiments).toEqual({ t: { b: { file: "experiments/t/b.json", sha256: expect.any(String) } } });
+    // The pack file is the base's.
+    expect((f.get("root.json") as { types: { Weapon: Record<string, unknown> } }).types.Weapon.w1).toEqual({ damage: 10 });
+  });
+
+  it("with variants, an arm's delta per variant, by hash, named in each variant's manifest", () => {
+    const s = load();
+    s.createExperiment("t", ["b"]);
+    s.setInArm("t/b", "w1", { damage: 5, "damage@ios": 4 });
+    s.setExperiment("t", { state: "live" });
+    const f = files(s);
+    const ios = f.get("variants/ios.json") as { experiments: { t: { b: { file: string } } } };
+    const android = f.get("variants/android.json") as { experiments: { t: { b: { file: string } } } };
+    expect((f.get(ios.experiments.t.b.file) as { types: unknown }).types).toEqual({ Weapon: { w1: { damage: 4 } } });
+    expect((f.get(android.experiments.t.b.file) as { types: unknown }).types).toEqual({ Weapon: { w1: { damage: 5 } } });
+    expect(ios.experiments.t.b.file).toMatch(/^experiments\/t\/b\.[0-9a-f]{16}\.json$/);
+  });
+});
