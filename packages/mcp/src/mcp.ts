@@ -137,6 +137,13 @@ const PATCH = z.discriminatedUnion("op", [
   ),
   z.object({ op: z.literal("discardExperiment"), experiment: z.string() }).describe("Remove an experiment and its arms; the base is untouched."),
   z.object({
+    op: z.literal("copyToArm"),
+    arm: z.string().describe('The arm ("priceTest/cheap")'),
+    id: z.string(),
+    type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
+    field: z.string().describe('The field ("price"), or an override ("price@ios")'),
+  }).describe("Start changing a field in an arm: the field's base value is copied into the arm's row, to edit there. A set with arm does the same with a new value."),
+  z.object({
     op: z.literal("setSingleton"),
     type: z.string().describe("The singleton's type: singletons have no ID"),
     fields,
