@@ -146,8 +146,8 @@ describe("a server with a full validation under way", () => {
       expect.objectContaining({ kind: "field", sheetName: "Items1", where: "D5", owner: "Item i4", field: "next" }),
     ]);
     const sheet = ((await get("/api/branches/main/outline")).json as { doc: { sheets: { id: string }[] } }).doc.sheets[0]!.id;
-    expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=4&col=3`)).json).toEqual({ defines: null, names: ["i5"] });
-    expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=5&col=1`)).json).toEqual({ defines: "i5", names: [] });
+    expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=4&col=3`)).json).toEqual({ defines: null, names: ["i5"], types: { i5: "Item" } });
+    expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=5&col=1`)).json).toEqual({ defines: "i5", names: [], types: { i5: "Item" } });
     expect((await get("/api/branches/main/sheets/nope/ids-at?row=0&col=0")).status).toBe(404);
     expect((await get(`/api/branches/main/sheets/${sheet}/ids-at?row=x&col=0`)).status).toBe(400);
   });

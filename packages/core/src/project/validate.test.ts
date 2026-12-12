@@ -81,15 +81,11 @@ describe("M1: injected errors are caught", () => {
   });
 
   it("a duplicate ID, across types and sheets, regardless of case", () => {
-    const shared = (p: ReturnType<typeof krbsg>) => {
-      p.set(p.sheetId("Shaders"), "B3", "spr_Ship");
-      p.set(p.sheetId("Shaders"), "A3", "Shader");
-      p.set(p.sheetId("Shaders"), "C3", "a.vert");
-      p.set(p.sheetId("Shaders"), "D3", "a.frag");
-      return p;
-    };
-    expect(report(shared(krbsg()))).toEqual([]); // types may share an ID (§5.2)
-    const p = shared(loadProject(`settings:\n  idScope: universal\n${KRBSG_SCHEMA}`, KRBSG).project);
+    const p = krbsg();
+    p.set(p.sheetId("Shaders"), "B3", "spr_Ship");
+    p.set(p.sheetId("Shaders"), "A3", "Shader");
+    p.set(p.sheetId("Shaders"), "C3", "a.vert");
+    p.set(p.sheetId("Shaders"), "D3", "a.frag");
     expect(report(p)).toEqual([
       'id.duplicate @Shaders!B3: ID "spr_Ship" is also used by Sprite on Sprites (IDs are unique regardless of case)',
       'id.duplicate @Sprites!B2: ID "spr_ship" is also used by Shader on Shaders (IDs are unique regardless of case)',
@@ -243,17 +239,14 @@ describe("validation after an edit", () => {
     const p = krbsg();
     validate(p);
     const weapons = p.sheetId("Weapons");
-    p.set(weapons, "B2", "BlasterBolt"); // the Weapon takes its projectile's ID: types may share one
-    expect(report(p)).toEqual([]);
-    p.set(p.sheetId("Projectiles"), "B2", "Blaster"); // and the projectile the Weapon's: still
-    expect(report(p).filter((l) => l.startsWith("ref.")).length).toBeGreaterThan(0); // but refs to BlasterBolt break
+    p.set(weapons, "B2", "BlasterBolt"); // the Weapon takes its projectile's ID
+    expect(report(p).filter((l) => l.startsWith("id."))).toHaveLength(2);
     p.set(weapons, "B2", "Blaster");
-    p.set(p.sheetId("Projectiles"), "B2", "BlasterBolt");
     expect(report(p)).toEqual([]);
   });
 
   it("a row moved puts the entities sharing its ID in their new order", () => {
-    const schema = `settings:\n  idScope: universal\ntypes:\n  W: { fields: { main: "ref<P>" } }\n  P: { fields: { speed: float } }\n`;
+    const schema = `types:\n  W: { fields: { main: "ref<P>" } }\n  P: { fields: { speed: float } }\n`;
     const p = loadProject(schema, {
       sheets: [
         { name: "S", rows: [["W", "w", "x"], ["P", "x", 1]] },

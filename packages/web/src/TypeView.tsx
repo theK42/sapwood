@@ -30,8 +30,8 @@ interface Props {
   back(): void;
   /** Go to a cell on its sheet (0-based). */
   goTo(home: Home): void;
-  findRefs(id: string): void;
-  goToDefinition(id: string): void;
+  findRefs(id: string, type?: string): void;
+  goToDefinition(id: string, type?: string): void;
   showIssues(): void;
   /** Edit a struct, union, list or json cell in the panel (its home cell). */
   openPanel(at: PanelCell): void;
@@ -137,7 +137,7 @@ export function TypeView(p: Props) {
         const shift = e.shiftKey;
         void p.source.reads.idsAt(h.sheet, h.row, h.col).then((ids) => {
           const id = ids.defines ?? ids.names[0];
-          if (id) (shift || ids.defines ? p.findRefs : p.goToDefinition)(id);
+          if (id) (shift || ids.defines ? p.findRefs : p.goToDefinition)(id, ids.types[id]);
         });
         return;
       }
@@ -337,10 +337,10 @@ export function TypeView(p: Props) {
               return [{ label: `Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, run: () => p.moveEntities!(ids) }];
             })(),
             ...(rowHome ? [{ label: `Go to the row on ${rowHome.sheetName}`, run: () => p.goTo({ sheet: rowHome.sheet, row: rowHome.row, col: Math.max(0, t.home(menu.row, menu.col)?.col ?? 0) }) }] : []),
-            ...(menuIds?.defines ? [{ label: `Find references to “${menuIds.defines}”`, run: () => p.findRefs(menuIds.defines!) }] : []),
+            ...(menuIds?.defines ? [{ label: `Find references to “${menuIds.defines}”`, run: () => p.findRefs(menuIds.defines!, menuIds.types[menuIds.defines!]) }] : []),
             ...(menuIds?.names ?? []).slice(0, 3).flatMap((id) => [
-              { label: `Go to “${id}”`, run: () => p.goToDefinition(id) },
-              { label: `Find references to “${id}”`, run: () => p.findRefs(id) },
+              { label: `Go to “${id}”`, run: () => p.goToDefinition(id, menuIds?.types[id]) },
+              { label: `Find references to “${id}”`, run: () => p.findRefs(id, menuIds?.types[id]) },
             ]),
           ]}
         />

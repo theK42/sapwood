@@ -96,7 +96,7 @@ export class ServerSource implements Source {
     this.at = at;
     this.reads = {
       issues: (q) => api.issueRows(at, q),
-      refs: (id) => api.refs(at, id),
+      refs: (id, type) => api.refs(at, id, type),
       idsAt: (sheet, row, col) => api.idsAt(at, sheet, row, col),
       search: (q) => api.search(at, q),
       searchCells: (q) => api.searchCells(at, q),

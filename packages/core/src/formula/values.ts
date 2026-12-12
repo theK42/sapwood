@@ -39,7 +39,7 @@ export interface ArrayValue {
 export interface EntityValue {
   kind: "entity";
   id: string;
-  /** Its type: IDs are unique within a type, and may be shared between types (§5.2). */
+  /** Its type: types may share an ID (§5.2: idScope). */
   type: string;
 }
 

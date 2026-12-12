@@ -50,8 +50,8 @@ export interface SheetProps {
   /** Open the issues panel. */
   showIssues(): void;
   /** Where an ID is used; where it's defined; every entity of a type. */
-  findRefs(id: string): void;
-  goToDefinition(id: string): void;
+  findRefs(id: string, type?: string): void;
+  goToDefinition(id: string, type?: string): void;
   openType(type: string): void;
   /** Edit a struct, union, list or json cell in the panel. */
   openPanel(at: PanelCell): void;
@@ -351,7 +351,7 @@ export function SheetView(p: SheetProps) {
         const shift = e.shiftKey;
         p.source.reads.idsAt(g.sheet, cur[1], cur[0]).then((ids) => {
           const id = ids.defines ?? ids.names[0];
-          if (id) (shift || ids.defines ? p.findRefs : p.goToDefinition)(id);
+          if (id) (shift || ids.defines ? p.findRefs : p.goToDefinition)(id, ids.types[id]);
         }, () => {});
         return;
       }
@@ -731,7 +731,7 @@ function SheetMenu(p: {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: p.at.x, top: p.at.y });
   // What the cell is about (the ID it defines or names), read through the source.
-  const [ids, setIds] = useState<IdsAtJson>({ defines: null, names: [] });
+  const [ids, setIds] = useState<IdsAtJson>({ defines: null, names: [], types: {} });
   const c = p.at.cell;
   const idCell = c && p.grid.kind === "data" ? c : null;
   useEffect(() => {
@@ -784,10 +784,10 @@ function SheetMenu(p: {
   const quote = (id: string) => `“${id.length > 24 ? id.slice(0, 23) + "…" : id}”`;
   const about = [
     ...(c && g.cell(c.row, c.col).panel ? [item(p.canEdit ? "Edit in the panel" : "Show in the panel", true, p.openPanel)] : []),
-    ...(ids.defines ? [item(`Find references to ${quote(ids.defines)}`, true, () => p.navigate((s) => s.findRefs(ids.defines!)))] : []),
+    ...(ids.defines ? [item(`Find references to ${quote(ids.defines)}`, true, () => p.navigate((s) => s.findRefs(ids.defines!, ids.types[ids.defines!])))] : []),
     ...ids.names.slice(0, 3).flatMap((id) => [
-      item(`Go to ${quote(id)}`, true, () => p.navigate((s) => s.goToDefinition(id))),
-      item(`Find references to ${quote(id)}`, true, () => p.navigate((s) => s.findRefs(id))),
+      item(`Go to ${quote(id)}`, true, () => p.navigate((s) => s.goToDefinition(id, ids.types[id]))),
+      item(`Find references to ${quote(id)}`, true, () => p.navigate((s) => s.findRefs(id, ids.types[id]))),
     ]),
     ...(c && g.rowClass(c.row).kind === "entity" ? [item("Open in the form", true, () => p.navigate((s) => s.openForm?.({ sheet: g.sheet, row: g.rowId(c.row)! })))] : []),
     ...(type && p.canEdit ? [item(`New ${type}…`, true, () => p.navigate((s) => s.newEntity?.(type, g.project.wb.sheet(g.sheet).pack)))] : []),
@@ -805,9 +805,13 @@ function SheetMenu(p: {
     ...(() => {
       if (!p.canEdit || g.kind !== "data" || p.at.whole === "col") return [];
       const ids: string[] = [];
+      // Each with its row's type: types may share an ID.
+      const ents: { id: string; type: string }[] = [];
       for (let y = r.row; y < r.row + r.rows && y < g.liveRows; y++) {
         const id = g.rowClass(y).kind === "entity" ? g.cell(y, 1).input.trim() : "";
+        const type = id ? g.rowType(y) : null;
         if (id && !ids.includes(id)) ids.push(id);
+        if (id && type && !ents.some((e) => e.id === id && e.type === type)) ents.push({ id, type });
       }
       if (!ids.length) return [];
       // Marked "don't suggest moving", or not: the first row says which way the item goes.
@@ -817,7 +821,7 @@ function SheetMenu(p: {
       const kept = g.keptHere(first);
       return [
         item(`Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, true, () => p.navigate((s) => s.moveEntities?.(ids))),
-        item(kept ? `Suggest moving ${ids.length === 1 ? "it" : "them"} again` : `Don't suggest moving ${ids.length === 1 ? "it" : "them"}`, true, () => p.change(ids.map((id): Patch => ({ op: "set", id, fields: { $keepHere: !kept } })))),
+        item(kept ? `Suggest moving ${ids.length === 1 ? "it" : "them"} again` : `Don't suggest moving ${ids.length === 1 ? "it" : "them"}`, true, () => p.change(ents.map((e): Patch => ({ op: "set", id: e.id, type: e.type, fields: { $keepHere: !kept } })))),
       ];
     })(),
   ];

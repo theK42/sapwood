@@ -11,6 +11,8 @@ import type { Validating } from "./view.ts";
 interface Props {
   source: Source;
   id: string;
+  /** Its entity's type, when known: types may share an ID. */
+  type?: string;
   jump(at: RefItem): void;
   close(): void;
 }
@@ -21,12 +23,12 @@ export function RefsPanel(p: Props) {
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     let gone = false;
-    p.source.reads.refs(p.id).then(
+    p.source.reads.refs(p.id, p.type).then(
       (r) => !gone && (setRead(r), setFailed(null)),
       (e: unknown) => !gone && setFailed((e as Error).message),
     );
     return () => void (gone = true);
-  }, [p.source, p.id, tick]);
+  }, [p.source, p.id, p.type, tick]);
   const items = read && !("validating" in read) ? read : [];
   const defs = items.filter((x) => x.kind === "definition");
   const uses = items.filter((x) => x.kind !== "definition");

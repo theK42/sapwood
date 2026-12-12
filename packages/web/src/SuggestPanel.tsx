@@ -42,8 +42,8 @@ export function SuggestPanel(p: Props) {
   // Unticked ones, by ID: everything starts ticked.
   const [off, setOff] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
-  const keep = (id: string) =>
-    void p.apply([{ op: "set", id, fields: { $keepHere: true } }]).then(
+  const keep = (id: string, type: string) =>
+    void p.apply([{ op: "set", id, type, fields: { $keepHere: true } }]).then(
       (why) => setError(why),
       (x: unknown) => setError(refusal(x) ?? (x as Error).message),
     );
@@ -83,7 +83,7 @@ export function SuggestPanel(p: Props) {
                       {s.uses > s.usedBy.length ? ` and ${s.uses - s.usedBy.length} more` : ""}
                     </span>{" "}
                     {p.canEdit && (
-                      <button className="link small" onClick={() => keep(s.id)} title="Leave it where it is, and don't suggest it again">
+                      <button className="link small" onClick={() => keep(s.id, s.type)} title="Leave it where it is, and don't suggest it again">
                         Don't suggest
                       </button>
                     )}

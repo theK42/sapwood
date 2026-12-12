@@ -45,8 +45,8 @@ export type Validating = { validating: ValidationProgress };
 export interface Reads {
   /** A page of the issues, as the issues panel lists them. */
   issues(q: IssueRowsQuery): Promise<IssueRowsJson | Validating>;
-  /** Where an ID is defined and used, as the references panel lists them. */
-  refs(id: string): Promise<RefItemJson[] | Validating>;
+  /** Where an ID is defined and used, as the references panel lists them; of one type's entity if given (types may share an ID). */
+  refs(id: string, type?: string): Promise<RefItemJson[] | Validating>;
   /** What a cell, by position, defines and names: for go to definition and find references. */
   idsAt(sheet: SheetId, row: number, col: number): Promise<IdsAtJson>;
   /** Types, sheets and entities by name, best first, as the top bar's search lists them. */
@@ -101,8 +101,8 @@ export class LocalReads implements Reads {
   issues(q: IssueRowsQuery): Promise<IssueRowsJson | Validating> {
     return Promise.resolve(this.api().issueRows(q));
   }
-  refs(id: string): Promise<RefItemJson[] | Validating> {
-    return Promise.resolve(this.api().refs(id));
+  refs(id: string, type?: string): Promise<RefItemJson[] | Validating> {
+    return Promise.resolve(this.api().refs(id, type));
   }
   idsAt(sheet: SheetId, row: number, col: number): Promise<IdsAtJson> {
     return Promise.resolve(new Sapwood(this.project()).idsAt(sheet, row, col));

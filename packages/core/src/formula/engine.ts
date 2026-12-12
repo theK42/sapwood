@@ -339,7 +339,7 @@ interface EvalScope {
   collect: Collect | null;
 }
 
-/** The entity a rule is checked for: IDs are unique within a type, not across types (§5.2). */
+/** The entity a rule is checked for: types may share an ID (§5.2: idScope). */
 export interface RuleEntity {
   id: string;
   type: string;

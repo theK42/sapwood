@@ -6,7 +6,7 @@
 
 import { classify } from "../project/rows.ts";
 import type { Issue, Location, Project } from "../project/project.ts";
-import { findReferences, refsIn } from "../project/refs.ts";
+import { findReferences, refsWithTargets, refTargetType } from "../project/refs.ts";
 import { numberToCol } from "../formula/parse.ts";
 import { entityCounts, heldNewIn, longValidationDue, validate, validationProgress, type Validation, type ValidationProgress } from "../project/validate.ts";
 import { display, isErr } from "../formula/values.ts";
@@ -437,11 +437,13 @@ export function refItems(project: Project, id: string, type?: string): RefItemJs
 export interface IdsAtJson {
   defines: string | null;
   names: string[];
+  /** The type of each ID's entity where the cell says it (its row's, a ref's target, ENTITY(id, type)): types may share an ID (§5.2). */
+  types: Record<string, string>;
 }
 
 /** What a cell, by position, defines and names: for go to definition and find references. */
 export function idsAt(project: Project, sheet: SheetId, row: number, col: number): IdsAtJson {
-  const none: IdsAtJson = { defines: null, names: [] };
+  const none: IdsAtJson = { defines: null, names: [], types: {} };
   const s = project.wb.sheets.get(sheet);
   if (!s || row < 0 || col < 0 || row >= s.rows.length || col >= s.cols.length) return none;
   const rowId = s.rows.liveIds()[row] as RowId | undefined;
@@ -449,19 +451,30 @@ export function idsAt(project: Project, sheet: SheetId, row: number, col: number
   if (rowId === undefined || colId === undefined) return none;
   const v = project.rowView(sheet, rowId);
   const e = v?.entity ?? null;
-  if (e && col === 1) return { defines: e.id, names: [] };
+  if (e && col === 1) return { defines: e.id, names: [], types: e.id === null ? {} : { [e.id]: e.type } };
   const names = new Set<string>();
+  const types: Record<string, string> = {};
   const input = project.inputAt(sheet, rowId, colId);
-  // A formula naming an entity as text: ENTITY("Blaster").
-  if (input.startsWith("=")) for (const m of input.matchAll(/ENTITY\(\s*"((?:[^"]|"")+)"\s*\)/gi)) names.add(m[1]!.replace(/""/g, '"'));
+  // A formula naming an entity as text: ENTITY("Blaster"), or ENTITY("Blaster", "Weapon").
+  if (input.startsWith("="))
+    for (const m of input.matchAll(/ENTITY\(\s*"((?:[^"]|"")+)"\s*(?:,\s*"((?:[^"]|"")*)"\s*)?\)/gi)) {
+      const id = m[1]!.replace(/""/g, '"');
+      names.add(id);
+      const t = m[2]?.replace(/""/g, '"');
+      if (t && project.schema.types.has(t)) types[id] = t;
+    }
   const fieldsHere = e
-    ? [...e.fields.values()].filter((f) => f.cells.some((c) => c.col === colId)).map((f) => ({ value: f.value, split: f.cells.length > 1 }))
+    ? [...e.fields.values()].filter((f) => f.cells.some((c) => c.col === colId)).map((f) => ({ value: f.value, type: f.field.type, split: f.cells.length > 1 }))
     : v?.singleton
-      ? project.sheetSingletons(sheet).singletons.filter((x) => x.at.row === rowId).map((x) => ({ value: x.value, split: false }))
+      ? project.sheetSingletons(sheet).singletons.filter((x) => x.at.row === rowId).map((x) => ({ value: x.value, type: x.field.type, split: false }))
       : [];
   for (const f of fieldsHere)
-    for (const id of refsIn(f.value))
+    for (const { id, targets } of refsWithTargets(project.schema, f.value, f.type))
       // A split list's cell holds one element: only the IDs typed in it.
-      if (!f.split || input.toLowerCase().includes(id.toLowerCase())) names.add(id);
-  return { defines: null, names: [...names] };
+      if (!f.split || input.toLowerCase().includes(id.toLowerCase())) {
+        names.add(id);
+        const t = refTargetType(project, id, targets);
+        if (t) types[id] = t;
+      }
+  return { defines: null, names: [...names], types };
 }

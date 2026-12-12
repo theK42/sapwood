@@ -124,7 +124,7 @@ function branchFromPath(): string | null {
 /** What's beside the page: the issues, the references to an ID, or a cell's value as a form. */
 type Side =
   | { kind: "issues" }
-  | { kind: "refs"; id: string }
+  | { kind: "refs"; id: string; type?: string }
   | { kind: "value"; at: PanelCell }
   | { kind: "form"; at: FormRow }
   | { kind: "new"; type: string | null; pack: PackId | null; n: number }
@@ -419,7 +419,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     if (sh !== sheet) go(branch, { kind: "sheet", id: sh });
     setJump((j) => ({ sheet: sh, row, col, n: (j?.n ?? 0) + 1 }));
   };
-  const findRefs = (id: string) => setSide({ kind: "refs", id });
+  const findRefs = (id: string, type?: string) => setSide(type ? { kind: "refs", id, type } : { kind: "refs", id });
   /** A search hit: an entity or a type on the entity page, a sheet, a cell on its sheet; or the other way (`other`). */
   const openHit = (h: Hit | CellHit, other: boolean) => {
     if (h.kind === "cell") {
@@ -462,14 +462,14 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
       if (x?.kind === "form" && (x.at.sheet !== at.sheet || x.at.row !== at.row) && entity) return { kind: "form", at: { sheet: at.sheet, row: at.row } };
       return x;
     });
-  const goToDefinition = (id: string) => {
+  const goToDefinition = (id: string, type?: string) => {
     if (!source) return;
-    source.reads.refs(id).then(
+    source.reads.refs(id, type).then(
       (r) => {
         const defs = "validating" in r ? null : r.filter((x) => x.kind === "definition");
         if (defs?.length === 1) goTo(defs[0]!.sheet, defs[0]!.row, defs[0]!.col);
         else {
-          findRefs(id); // none, a duplicate, or not known yet: the panel says which
+          findRefs(id, type); // none, a duplicate, or not known yet: the panel says which
           if (defs?.length === 0) setNotice(`No entity has the ID “${id}”.`);
         }
       },
@@ -790,7 +790,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           close={() => setSide(null)}
         />
       )}
-      {side?.kind === "refs" && source && <RefsPanel key={side.id} source={source} id={side.id} close={() => setSide(null)} jump={(x) => goTo(x.sheet, x.row, x.col)} />}
+      {side?.kind === "refs" && source && <RefsPanel key={`${side.type ?? ""}|${side.id}`} source={source} id={side.id} {...(side.type ? { type: side.type } : {})} close={() => setSide(null)} jump={(x) => goTo(x.sheet, x.row, x.col)} />}
       </div>
     </div>
   );

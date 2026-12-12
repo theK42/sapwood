@@ -487,7 +487,7 @@ export function idClash(schema: ResolvedSchema, a: string, b: string): string | 
   if (a === b) return "";
   const ta = schema.types.get(a), tb = schema.types.get(b);
   if (!ta || !tb) return null;
-  // Universal by the settings, the old rule for every ID: nothing more to say.
+  // Universal by the settings or by default: the rule every ID follows, nothing more to say.
   let quiet = false;
   for (const t of [ta, tb]) {
     if (idScopeFor(schema.schema, t.def) !== "universal") continue;

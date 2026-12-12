@@ -88,8 +88,8 @@ export interface TypeDef {
    */
   split?: "sheets" | "packs";
   /**
-   * Where its IDs must be unique (§5.2): `type`, among its own entities (the default, unless the
-   * settings say otherwise), or `universal`, among every entity of every type.
+   * Where its IDs must be unique (§5.2): `universal`, among every entity of every type (the
+   * default, unless the settings say otherwise), or `type`, among its own entities.
    */
   idScope?: "type" | "universal";
 }
@@ -254,7 +254,7 @@ export interface SettingsDef {
   id: Id;
   /** What every type's IDs must match, unless the type says otherwise (§5.2). */
   idPattern?: string;
-  /** Where every type's IDs must be unique, unless the type says otherwise (§5.2): `type` (the default) or `universal`. */
+  /** Where every type's IDs must be unique, unless the type says otherwise (§5.2): `universal` (the default) or `type`. */
   idScope?: "type" | "universal";
 }
 
@@ -279,9 +279,9 @@ export function idPatternFor(s: Schema, type: TypeDef): string | undefined {
   return p === undefined || p === "any" ? undefined : p;
 }
 
-/** Where a type's IDs must be unique (§5.2): its own `idScope`, else the project's, else among its own entities. */
+/** Where a type's IDs must be unique (§5.2): its own `idScope`, else the project's, else among every entity. */
 export function idScopeFor(s: Schema, type: TypeDef): "type" | "universal" {
-  return type.idScope ?? settingsOf(s).idScope ?? "type";
+  return type.idScope ?? settingsOf(s).idScope ?? "universal";
 }
 
 // ------------------------------------------------------------ patterns

@@ -8,7 +8,7 @@
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import { idFormulasAmong, type Mention } from "../ops/rename.ts";
 import type { Entity, FieldEntry, Location, Project, SingletonEntry } from "./project.ts";
-import { idCandidates } from "./validate.ts";
+import { heldAnyCase, idCandidates } from "./validate.ts";
 import { Ref, type FieldValue } from "./values.ts";
 import type { FieldType } from "../schema/model.ts";
 import { refAccepts, type ResolvedSchema } from "../schema/resolve.ts";
@@ -127,6 +127,27 @@ function anyRefPaths(v: FieldValue | undefined, label: string, lower: string): s
   if (Array.isArray(v)) return v.flatMap((x, i) => anyRefPaths(x, `${label}[${i}]`, lower));
   if (v !== null && typeof v === "object") return Object.entries(v as Record<string, FieldValue>).flatMap(([k, x]) => anyRefPaths(x, `${label}.${k}`, lower));
   return [];
+}
+
+/** The refs in a value of type `t`, each with the types it may point at ("any" where the schema doesn't say). */
+export function refsWithTargets(schema: ResolvedSchema, v: FieldValue | undefined, t: FieldType | undefined): { id: string; targets: string[] | "any" }[] {
+  if (v instanceof Ref) return [{ id: v.id, targets: t?.kind === "ref" ? t.targets : "any" }];
+  if (Array.isArray(v)) return v.flatMap((x) => refsWithTargets(schema, x, t?.kind === "list" ? t.of : undefined));
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, FieldValue>;
+    const struct = t?.kind === "struct" ? t.name : t?.kind === "union" ? o[schema.unions.get(t.name)?.discriminator ?? ""] : undefined;
+    const fields = typeof struct === "string" ? schema.structs.get(struct)?.fields : undefined;
+    return Object.entries(o).flatMap(([k, x]) => refsWithTargets(schema, x, fields?.find((f) => f.name === k)?.type));
+  }
+  return [];
+}
+
+/** The type of the entity a ref to `id` means, if it's one: of the entities with the ID, those of a type it may point at (§5.2). */
+export function refTargetType(project: Project, id: string, targets: string[] | "any"): string | null {
+  const held = heldAnyCase(project, id);
+  const found = held ?? project.project().entities.filter((e) => e.id?.toLowerCase() === id.toLowerCase());
+  const kinds = new Set(found.filter((e) => e.id === id && refAccepts(project.schema, targets, e.type)).map((e) => e.type));
+  return kinds.size === 1 ? kinds.values().next().value! : null;
 }
 
 /** anyRefPaths, of the refs (of type `t`, as declared) that may point at an entity of type `of`. */

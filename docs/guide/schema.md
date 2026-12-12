@@ -28,8 +28,8 @@ shown in the web app's forms and headers.
 ## Types and IDs
 
 A **type** is a kind of entity: `Weapon`, `Enemy`, `Level`. Every entity has an **ID**,
-unique among its type's entities in every pack (regardless of case), and matched exactly, case
-and all. Two types may share an ID: an `Item` and a `Spell` can both be `fire` (see
+unique across the whole project (all types, all packs, regardless of case), and matched exactly,
+case and all. A project can let types share IDs instead (see
 [Where IDs must be unique](#where-ids-must-be-unique)).
 A game reads entities as `id → fields` maps, so there's no rebuilding of lookups at load.
 
@@ -59,23 +59,25 @@ types:
 
 ### Where IDs must be unique
 
-By default, within each type. Where a game looks entities up by ID alone, ask for more:
+By default, among every entity of every type. Where a game keeps each type's entities in a
+map of their own, IDs need only be unique within each type, and an `Item` and a `Spell` can both
+be `fire`:
 
 ```yaml
 settings:
-  idScope: universal      # every ID unique among every entity, of every type
+  idScope: type           # IDs unique within each type
 types:
-  Sound:
-    idScope: type         # but sounds keep to their own
-    fields: { file: string }
+  Achievement:
+    idScope: universal    # but these are unique among every entity
+    fields: { points: int }
 traits:
   Named:
     idScope: trait        # no two Named entities share an ID, whatever their types
     fields: { title: string }
 ```
 
-A type's own `idScope` (`type` or `universal`) replaces the settings'. A universal type's IDs
-can't be shared with any entity at all.
+A type's own `idScope` (`type` or `universal`) replaces the settings', so a single type can opt
+into `idScope: type` too. A universal type's IDs can't be shared with any entity at all.
 
 When types share an ID, Sapwood works out which entity is meant where it can, and asks where it
 can't:

@@ -225,11 +225,11 @@ function SettingsForm(p: Props) {
         </label>
         <label className="vf-row">
           <span className="vf-name">IDs unique</span>
-          <select disabled={ro} value={s.idScope ?? "type"} onChange={(e) => p.change(setSettings(p.schema, { idScope: e.target.value === "type" ? undefined : e.target.value }))}>
-            <option value="type">within each type</option>
+          <select disabled={ro} value={s.idScope ?? "universal"} onChange={(e) => p.change(setSettings(p.schema, { idScope: e.target.value === "universal" ? undefined : e.target.value }))}>
             <option value="universal">among every entity</option>
+            <option value="type">within each type</option>
           </select>
-          <span className="muted small">within each type, entities of two types may share an ID, and a ref finds the one of a type it may point at. A type or trait can say otherwise.</span>
+          <span className="muted small">within each type, entities of two types may share an ID, and a ref finds the one of a type it may point at. A type can say otherwise, and a trait can keep its entities' IDs apart.</span>
         </label>
       </div>
     </div>
@@ -288,7 +288,7 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
               <label className="vf-row">
                 <span className="vf-name">IDs unique</span>
                 <select disabled={ro} value={(def as TypeDef).idScope ?? ""} onChange={(e) => set({ idScope: e.target.value || undefined })}>
-                  <option value="">as the project says ({settingsOf(schema).idScope === "universal" ? "among every entity" : "within each type"})</option>
+                  <option value="">as the project says ({settingsOf(schema).idScope === "type" ? "within each type" : "among every entity"})</option>
                   <option value="type">within this type</option>
                   <option value="universal">among every entity</option>
                 </select>

@@ -20,12 +20,12 @@ describe("ids in cells", () => {
   it("knows what a cell defines or names", () => {
     const p = project();
     const w = p.sheetId("W");
-    expect(idsAt(p, w, 1, 1)).toEqual({ defines: "a", names: [] });
-    expect(idsAt(p, w, 1, 3).names).toEqual(["b"]);
+    expect(idsAt(p, w, 1, 1)).toEqual({ defines: "a", names: [], types: { a: "Weapon" } });
+    expect(idsAt(p, w, 1, 3)).toEqual({ defines: null, names: ["b"], types: { b: "Weapon" } }); // the type its ref means
     expect(idsAt(p, w, 1, 4).names).toEqual(["a", "b"]);
     expect(idsAt(p, w, 2, 2).names).toEqual(["a"]); // a formula's ENTITY("a")
     expect(idsAt(p, w, 3, 1).names).toEqual(["b"]); // a singleton's field
-    expect(idsAt(p, w, 0, 0)).toEqual({ defines: null, names: [] });
+    expect(idsAt(p, w, 0, 0)).toEqual({ defines: null, names: [], types: {} });
     const s = p.sheetId("S");
     expect(idsAt(p, s, 0, 2).names).toEqual(["a"]); // one element of a split list
     expect(idsAt(p, s, 0, 3).names).toEqual(["b"]);

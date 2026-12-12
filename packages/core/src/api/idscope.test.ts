@@ -1,12 +1,14 @@
-// Where IDs must be unique (DESIGN §5.2): within a type by default, so types may share an ID;
-// `idScope: universal` (in the settings, or on a type) across every type; `idScope: trait` on a
-// trait across its entities. A lookup by ID alone that finds several types asks which.
+// Where IDs must be unique (DESIGN §5.2): among every entity by default, as always; with
+// `idScope: type` (in the settings, or on a type) within a type, so types may share an ID;
+// `idScope: trait` on a trait across its entities. A lookup by ID alone that finds several types
+// asks which. Most of these tests share IDs, so their project says `idScope: type`.
 
 import { describe, expect, it } from "vitest";
 import { ApiError, Sapwood } from "./sapwood.ts";
 import { exportText, type ExportFile } from "../export/json.ts";
 
-const schema = (extra = "") => `${extra}
+const TYPE = "settings:\n  idScope: type";
+const schema = (extra = TYPE) => `${extra}
 traits:
   Named:
     fields:
@@ -34,7 +36,7 @@ const rows = [
   ["Spell", "fire", "Fireball", 9, 3],
   ["Shop", "s1", "fire", "", "", '["fire"]'],
 ];
-const load = (extra = "", more: unknown[][] = []) => Sapwood.load(schema(extra), { sheets: [{ name: "S", rows: [...rows, ...more] }] });
+const load = (extra = TYPE, more: unknown[][] = []) => Sapwood.load(schema(extra), { sheets: [{ name: "S", rows: [...rows, ...more] }] });
 
 const issues = (s: Sapwood, code?: string) => s.validate().issues.filter((i) => code === undefined || i.code === code);
 const messages = (s: Sapwood, code?: string) => issues(s, code).map((i) => i.message);
@@ -86,9 +88,13 @@ types:
     ]);
   });
 
-  it("by default, IDs are unique within a type, regardless of case, and types may share one", () => {
+  it("by default, IDs are unique among every entity, as they always were", () => {
+    expect(messages(load(""), "id.duplicate")).toEqual(['ID "fire" is also used by Spell on S', 'ID "fire" is also used by Item on S']);
+  });
+
+  it("type: IDs are unique within a type, regardless of case, and types may share one", () => {
     expect(messages(load())).toEqual([]);
-    const s = load("", [["Item", "FIRE", "Big fire jar", 6]]);
+    const s = load(TYPE, [["Item", "FIRE", "Big fire jar", 6]]);
     expect(messages(s, "id.duplicate")).toEqual([
       'ID "fire" is also used by Item on S (IDs are unique regardless of case)',
       'ID "FIRE" is also used by Item on S (IDs are unique regardless of case)',
@@ -104,7 +110,7 @@ types:
     ]);
     // Types can keep to their own, whatever the settings say; one that doesn't still can't share.
     const back = (types: string[]) =>
-      Sapwood.load(`settings:\n  idScope: universal\n${types.reduce((y, t) => y.replace(`  ${t}:\n`, `  ${t}:\n    idScope: type\n`), schema())}`, { sheets: [{ name: "S", rows }] });
+      Sapwood.load(types.reduce((y, t) => y.replace(`  ${t}:\n`, `  ${t}:\n    idScope: type\n`), schema("")), { sheets: [{ name: "S", rows }] });
     expect(messages(back(["Item", "Spell"]), "id.duplicate")).toEqual([]);
     expect(messages(back(["Spell"]), "id.duplicate")).toEqual(['ID "fire" is also used by Spell on S', 'ID "fire" is also used by Item on S']);
   });
@@ -210,5 +216,11 @@ types:
     s.set("s1", { named: "fire" });
     expect(refs()).toEqual(["definition Item fire", "definition Spell fire", "field Shop s1 item", "field Shop s1 named", "field Shop s1 spells[0]"]);
     expect(refs("Spell")).toEqual(["definition Spell fire", "field Shop s1 named", "field Shop s1 spells[0]"]);
+    // What a cell says the ID is: its row's type, or the type the ref means (none where it's ambiguous).
+    const sheet = s.project.sheetId("S");
+    expect(s.idsAt(sheet, 1, 1)).toEqual({ defines: "fire", names: [], types: { fire: "Spell" } });
+    expect(s.idsAt(sheet, 2, 2).types).toEqual({ fire: "Item" });
+    expect(s.idsAt(sheet, 2, 3).types).toEqual({});
+    expect(s.idsAt(sheet, 2, 5).types).toEqual({ fire: "Spell" });
   });
 });

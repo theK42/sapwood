@@ -260,7 +260,7 @@ describe("writes", () => {
     const c = s.set("BlasterBolt", { $id: "BlasterShot" });
     expect(s.get("Blaster").projectiles).toEqual(["BlasterShot"]);
     expect(c.formulas).toEqual([{ sheet: "Weapons", cell: "F2" }]);
-    fails("exists", () => s.create("Projectile", { $id: "blastershot" })); // IDs are unique within a type, regardless of case
+    fails("exists", () => s.set("BlasterShot", { $id: "Blaster" }));
   });
 
   it("comment out, uncomment and delete", () => {

@@ -258,7 +258,8 @@ export class Api {
     for (const [k, v] of Object.entries(q)) if (v !== undefined) p.set(k, String(v));
     return this.call<IssueRowsJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/issue-rows?${p}`);
   };
-  refs = (at: Place, id: string) => this.call<RefItemJson[] | { validating: ValidationProgress }>("GET", `${placePath(at)}/refs/${seg(id)}`);
+  refs = (at: Place, id: string, type?: string) =>
+    this.call<RefItemJson[] | { validating: ValidationProgress }>("GET", `${placePath(at)}/refs/${seg(id)}${type ? `?type=${encodeURIComponent(type)}` : ""}`);
   search = (at: Place, q: string) => this.call<SearchJson | { validating: ValidationProgress }>("GET", `${placePath(at)}/search?q=${encodeURIComponent(q)}`);
   searchCells = (at: Place, q: string) => this.call<CellSearchJson>("GET", `${placePath(at)}/search-cells?q=${encodeURIComponent(q)}`);
   form = (at: Place, sheet: string, row: string) => this.call<FormJson | null>("GET", `${placePath(at)}/sheets/${seg(sheet)}/rows/${seg(row)}/form`);
