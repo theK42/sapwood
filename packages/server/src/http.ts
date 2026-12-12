@@ -782,6 +782,13 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (wait) return (want(p), c.json(wait));
     return c.json(p.s.variants());
   });
+  /** The experiments (§15.6): each one's state, its arms and what they change, and their issues. */
+  app.get(`${prefix}/experiments`, (c) => {
+    const p = place(c);
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.experiments());
+  });
   /** What retiring a value would do: `?dimension=&value=`. */
   app.get(`${prefix}/variants/retire-preview`, (c) => {
     const p = place(c);
@@ -907,12 +914,15 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   });
   /**
    * An entity; `?locale=fr` as that locale sees it (DESIGN §15.5); `?variant=ios,1.4` as that
-   * variant does (§15.7); `?type=Item` when types share its ID (§5.2).
+   * variant does (§15.7); `?type=Item` when types share its ID (§5.2); `?arm=priceTest/cheap`
+   * as that experiment arm has it (§15.6).
    */
   app.get(`${prefix}/entities/:id`, (c) => {
     const locale = c.req.query("locale");
     const variant = c.req.query("variant");
     const type = c.req.query("type");
+    const arm = c.req.query("arm");
+    if (arm !== undefined) return c.json(place(c).s.getInArm(arm, c.req.param("id")!, type ? { type } : {}));
     return c.json(place(c).s.get(c.req.param("id")!, { ...(locale === undefined ? {} : { locale }), ...(variant === undefined ? {} : { variant }), ...(type ? { type } : {}) }));
   });
   /** A locale's text for translators (DESIGN §15.5): `?format=csv|xliff` (CSV by default), `&todo=1` for only what needs translating. */

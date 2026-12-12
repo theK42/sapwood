@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   exportFileOf, issuesSearch, parseSchema, resolveSchema,
-  type EntityJson, type ExportFile, type EntityName, type MoveReport, type RetireReport, type VariantsJson, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
+  type EntityJson, type ExportFile, type EntityName, type MoveReport, type RetireReport, type VariantsJson, type ExperimentsJson, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
 } from "@thek42/sapwood-core";
 import type { Backend, GetArgs, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
@@ -210,7 +210,7 @@ export class RemoteBackend implements Backend {
 
   async get(id: string, opts: GetArgs = {}): Promise<Readable> {
     const p = await this.readPlace();
-    const q = (["locale", "type", "variant"] as const).filter((k) => opts[k] !== undefined).map((k) => `${k}=${enc(opts[k]!)}`);
+    const q = (["locale", "type", "variant", "arm"] as const).filter((k) => opts[k] !== undefined).map((k) => `${k}=${enc(opts[k]!)}`);
     try {
       return await this.client.json<EntityJson>("GET", `${p}/entities/${enc(id)}${q.length ? `?${q.join("&")}` : ""}`);
     } catch (e) {
@@ -286,6 +286,10 @@ export class RemoteBackend implements Backend {
 
   async variants(): Promise<VariantsJson> {
     return this.client.json("GET", `${await this.readPlace()}/variants?wait=1`);
+  }
+
+  async experiments(): Promise<ExperimentsJson> {
+    return this.client.json("GET", `${await this.readPlace()}/experiments?wait=1`);
   }
 
   async previewRetire(dimension: string, value: string): Promise<RetireReport> {

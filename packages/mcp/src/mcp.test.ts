@@ -123,7 +123,7 @@ describe("the MCP server, on a local project file", () => {
 
   it("reads, edits all or nothing, and says what to fix", async () => {
     const { file, call, json, tools, instructions } = await local();
-    expect(await tools()).toEqual(["apply_schema", "get", "move_preview", "patch", "query", "refs", "schema", "suggest_moves", "validate", "variants", "variants_preview", "wizard_guide", "wizard_preview"]);
+    expect(await tools()).toEqual(["apply_schema", "experiments", "get", "move_preview", "patch", "query", "refs", "schema", "suggest_moves", "validate", "variants", "variants_preview", "wizard_guide", "wizard_preview"]);
     expect(instructions).toContain(`This connection works on the project file ${file}.`);
     expect(await json("get", { id: "w2" })).toMatchObject({ $type: "Weapon", $id: "w2", damage: { $value: 20, $formula: "=C1*2" } });
     expect(await json("get", { id: "Config" })).toMatchObject({ $type: "Config", lives: 3 });
@@ -281,7 +281,7 @@ describe("the MCP server, on a server", () => {
     const { call, json, tools, instructions } = await llm({}, io);
     // No tools to land, merge or discard.
     expect(await tools()).toEqual([
-      "apply_schema", "branch_create", "branch_list", "branch_switch", "get", "log", "move_preview", "patch", "query", "redo", "refs", "schema",
+      "apply_schema", "branch_create", "branch_list", "branch_switch", "experiments", "get", "log", "move_preview", "patch", "query", "redo", "refs", "schema",
       "suggest_moves", "task_list", "task_name", "task_new", "task_status", "task_switch", "undo", "validate", "variants", "variants_preview", "wizard_guide", "wizard_preview",
     ]);
     expect(instructions).toContain(`This connection works on the Sapwood server ${URL}.`);

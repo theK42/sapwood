@@ -316,6 +316,26 @@ wizards:
     expect((await sw("variants", "retire", "platform", "android")).err).toContain("would leave platform with one value, switch");
   });
 
+  it("experiments: made, filled, made live, exported and promoted", async () => {
+    const { dir, sw, json } = await setup();
+    expect((await sw("experiments")).out).toBe("No experiments: make one with sapwood experiments new <name> <arm>…");
+    expect((await sw("experiments", "new", "t", "b")).out).toBe("Made experiment t, a draft, with arms b.");
+    expect((await sw("set", "w1", "damage=5", "--arm", "t/b")).code).toBe(0);
+    expect((await sw("create", "Ammo", "a3", "speed=1", "--arm", "t/b")).out).toBe("Created Ammo a3 in t/b.");
+    expect((await sw("delete", "a2", "--arm", "t/b")).out).toBe("Removed a2 in t/b.");
+    expect((await json("get", "w1", "--arm", "t/b"))).toMatchObject({ damage: 5, $changed: ["damage"] });
+    expect((await json("get", "w1")).damage).toBe(10);
+    expect((await sw("experiments")).out).toBe("t (draft)\n  b: 1 changed, 1 added, 1 removed");
+    expect((await sw("experiments", "live", "t")).out).toBe("t is live: its arms are exported.");
+    expect((await sw("export", "--out", "out")).code).toBe(0);
+    const delta = JSON.parse(readFileSync(join(dir, "out", "experiments", "t", "b.json"), "utf8"));
+    expect(delta).toMatchObject({ types: { Weapon: { w1: { damage: 5 } }, Ammo: { a3: { speed: 1 } } }, removed: { Ammo: ["a2"] } });
+    expect((await sw("experiments", "promote", "t/b")).out).toBe("Promoted t/b into the base.");
+    expect((await json("get", "w1")).damage).toBe(5);
+    expect((await sw("get", "a2")).code).toBe(1);
+    expect((await sw("experiments")).out).toBe("No experiments: make one with sapwood experiments new <name> <arm>…");
+  });
+
   it("export runs the schema's export plugins, from the project's folder", async () => {
     const { dir, sw } = await setup();
     mkdirSync(join(dir, "plugins"));
