@@ -5,8 +5,11 @@ import type { ResolvedSchema } from "../schema/resolve.ts";
 export type RowClass =
   | { kind: "scratch" }
   | { kind: "comment" }
-  /** A row of an entity type. Inactive when commented out (`#Weapon`). */
-  | { kind: "entity"; type: string; active: boolean }
+  /**
+   * A row of an entity type. Inactive when commented out (`#Weapon`). `removed`: `-Weapon`, an
+   * experiment arm's row removing the entity in that arm (§15.6).
+   */
+  | { kind: "entity"; type: string; active: boolean; removed?: true }
   /** A singleton block header (`GameConfig`, `#GameConfig`). */
   | { kind: "header"; type: string; active: boolean }
   /**
@@ -22,6 +25,13 @@ const PATH = /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/;
 export function classify(schema: ResolvedSchema, a: string): RowClass {
   const text = a.trim();
   if (text === "") return { kind: "scratch" };
+  if (text.startsWith("-")) {
+    // `-Weapon`: removed in an experiment's arm (§15.6).
+    const name = text.slice(1);
+    const t = schema.types.get(name);
+    if (t && !t.def.singleton) return { kind: "entity", type: name, active: true, removed: true };
+    return { kind: "error", message: t ? `${name} is a singleton: an arm can't remove it` : `"${text}": -${name} removes an entity in an experiment's arm, and ${unknownType(schema, name).replace(/^Unknown/, "there's no")}` };
+  }
   const active = !text.startsWith("#");
   // `#Weapon` is a commented-out row; `# Weapon …` (with a space) is a comment.
   const body = active ? text : text.slice(1);

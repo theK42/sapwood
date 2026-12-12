@@ -65,6 +65,8 @@ export interface Entity {
   id: string | null;
   /** On an override row, its condition as written after the @ (`clientVersion>=1.4`): the row is a layer of its entity, not one of its own. */
   cond?: string;
+  /** An experiment arm's `-Weapon` row (§15.6): the entity is removed in that arm. */
+  removed?: true;
   pack: PackId;
   at: Location;
   active: boolean;
@@ -1449,6 +1451,27 @@ export class Project {
     }
   }
 
+  /**
+   * The rows of an experiment's arm (§15.6), each read as an entity row is: `entity.removed` for
+   * `-Weapon`. Commented-out and blank rows are left out; issues found reading them are kept.
+   */
+  armRows(arm: string): { entity: Entity | null; issues: readonly Issue[] }[] {
+    const out: { entity: Entity | null; issues: readonly Issue[] }[] = [];
+    this.refreshReads(); // rows whose cells changed are read again
+    for (const d of this.doc.sheets.values()) {
+      if (d.kind !== "arm" || d.pack !== arm) continue;
+      const s = this.wb.sheet(d.id);
+      if (s.cols.length < 1) continue;
+      for (const row of s.rows.liveIds()) {
+        const r = this.readCached(d.id, row);
+        if (r.kind === "entity") out.push({ entity: r.entity, issues: r.issues });
+        else if (r.kind === "issue") out.push({ entity: null, issues: [r.issue] });
+        else if (r.kind === "header" || r.kind === "field") out.push({ entity: null, issues: [{ level: "error", code: "arm.singleton", message: "An experiment's arm changes entities, not singletons", at: { sheet: d.id, row } }] });
+      }
+    }
+    return out;
+  }
+
   /** A sheet's singleton entries and the issues found placing them, read by walking its rows. */
   sheetSingletons(sheet: SheetId): { singletons: SingletonEntry[]; issues: Issue[] } {
     const out: Projection = { entities: [], singletons: [], issues: [] };
@@ -1568,8 +1591,11 @@ export class Project {
       case "header":
         return { kind: "header", type: rc.type, active: rc.active };
       case "entity": {
+        if (rc.removed && this.wb.sheet(sheet).kind !== "arm")
+          return { kind: "issue", issue: { level: "error", code: "row.removed", message: `${text} removes an entity in an experiment's arm (§15.6): only an arm's sheets can have it. Write ${rc.type}, or #${rc.type} to comment it out`, at } };
         const issues: Issue[] = [];
         const entity = this.readEntity(sheet, row, colB, rc.type, rc.active, layoutOf(rc.type), issues);
+        if (rc.removed) entity.removed = true;
         return { kind: "entity", entity, issues: issues.length ? issues : NO_ISSUES };
       }
       case "field":

@@ -1,0 +1,124 @@
+// Experiments through the API (DESIGN §15.6): arms that change, add and remove entities,
+// checked over the base; live ones apart; promoted or discarded.
+
+import { describe, expect, it } from "vitest";
+import { Sapwood } from "./sapwood.ts";
+
+const SCHEMA = `
+dimensions:
+  platform: { values: [ios, android] }
+types:
+  Weapon:
+    fields:
+      damage: int
+      name: { type: string, required: true }
+      ammo: ref<Ammo>
+  Ammo:
+    fields:
+      size: int
+`;
+
+const load = () =>
+  Sapwood.load(SCHEMA, {
+    sheets: [
+      { name: "Weapons", layouts: { Weapon: ["damage", "name", "ammo"] }, rows: [["Weapon", "w1", 10, "Sword", ""], ["Weapon", "w2", 20, "Axe", "a1"]] },
+      { name: "Ammo", layouts: { Ammo: ["size"] }, rows: [["Ammo", "a1", 1], ["Ammo", "a2", 2]] },
+    ],
+  });
+const codes = (s: Sapwood) => s.validate().issues.map((i) => `${i.code} ${i.message}`);
+
+describe("experiments", () => {
+  it("are made as drafts, changed in an arm, and read as the arm has them; the base is untouched", () => {
+    const s = load();
+    s.createExperiment("priceTest", ["cheap", "pricey"]);
+    s.setInArm("priceTest/cheap", "w1", { damage: 5 });
+    s.setInArm("priceTest/cheap", "w1", { "damage@ios": 4 });
+    expect(s.get("w1").damage).toBe(10);
+    const j = s.getInArm("priceTest/cheap", "w1");
+    expect(j).toMatchObject({ damage: 5, "damage@ios": 4, name: "Sword", $arm: "priceTest/cheap" });
+    expect(j.$changed).toEqual(["damage", "damage@ios"]);
+    expect(s.getInArm("priceTest/pricey", "w1").damage).toBe(10);
+    expect(s.experiments().experiments).toEqual([
+      { name: "priceTest", state: "draft", arms: [{ name: "cheap", changed: 1, added: 0, removed: 0, sheets: ["Weapons"] }, { name: "pricey", changed: 0, added: 0, removed: 0, sheets: [] }], errors: 0, warnings: 0 },
+    ]);
+    expect(codes(s)).toEqual([]);
+    // null takes a change back.
+    s.setInArm("priceTest/cheap", "w1", { damage: null });
+    expect(s.getInArm("priceTest/cheap", "w1").damage).toBe(10);
+  });
+
+  it("adds entities in the root pack, removes them, and checks both", () => {
+    const s = load();
+    s.createExperiment("t", ["b"]);
+    s.createInArm("t/b", "Weapon", { $id: "w9", damage: 1 });
+    expect(codes(s)).toEqual(["field.required name is required"]);
+    s.setInArm("t/b", "w9", { name: "Bow", ammo: "a2" });
+    expect(codes(s)).toEqual([]);
+    expect(s.getInArm("t/b", "w9")).toMatchObject({ $id: "w9", name: "Bow", $new: true, $pack: "root" });
+    expect(() => s.get("w9")).toThrow(/No entity/);
+    // Removing a2 in the arm breaks the arm's own ref to it; removing a1 breaks the base's.
+    s.removeInArm("t/b", "a2");
+    expect(codes(s)).toEqual(['ref.removed ammo: t/b removes "a2"']);
+    s.removeInArm("t/b", "a1");
+    expect(codes(s)).toContain("arm.removed-referred t/b removes a1, but w2 refers to it in the base");
+    expect(() => s.getInArm("t/b", "a1")).toThrow(/removes "a1"/);
+    // An ID new in an arm is new everywhere: the base can't give it to another entity, nor can another arm.
+    s.create("Ammo", { $id: "w9" });
+    expect(codes(s)).toContain('id.duplicate t/b adds Weapon "w9", but the base has a Ammo "w9"');
+    s.createExperiment("u", ["c"]);
+    s.createInArm("u/c", "Weapon", { $id: "w8", name: "x" });
+    s.createInArm("t/b", "Weapon", { $id: "w8", name: "y" });
+    expect(codes(s).filter((c) => c.includes('"w8" is added by'))).toHaveLength(2);
+  });
+
+  it("refuses two live experiments changing one field where both can hold", () => {
+    const s = load();
+    s.createExperiment("a", ["x"]);
+    s.createExperiment("b", ["y"]);
+    s.setInArm("a/x", "w1", { "damage@ios": 1 });
+    s.setInArm("b/y", "w1", { "damage@android": 2 });
+    s.setExperiment("a", { state: "live" });
+    s.setExperiment("b", { state: "live" });
+    expect(codes(s)).toEqual([]); // ios and android never both hold
+    s.setInArm("b/y", "w1", { damage: 3 });
+    expect(codes(s).filter((c) => c.startsWith("experiment.overlap"))).toHaveLength(2);
+    s.setExperiment("b", { state: "draft" });
+    expect(codes(s)).toEqual([]);
+  });
+
+  it("promotes an arm into the base as one change, or discards it", () => {
+    const s = load();
+    s.createExperiment("t", ["b", "c"]);
+    s.setInArm("t/b", "w1", { damage: 5, "damage@ios": 4 });
+    s.createInArm("t/b", "Ammo", { $id: "a3", size: 3 });
+    s.setInArm("t/b", "w1", { ammo: "a3" });
+    s.removeInArm("t/b", "a2");
+    s.setInArm("t/c", "w2", { damage: 1 });
+    s.promoteArm("t", "b");
+    expect(s.get("w1")).toMatchObject({ damage: 5, "damage@ios": 4, ammo: "a3" });
+    expect(s.get("a3").$pack).toBe("root");
+    expect(() => s.get("a2")).toThrow(/No entity/);
+    expect(s.get("w2").damage).toBe(20); // the other arm went
+    expect(s.experiments().experiments).toEqual([]);
+    expect(codes(s)).toEqual([]);
+    s.undo();
+    expect(s.get("w1").damage).toBe(10);
+    expect(s.experiments().experiments).toHaveLength(1);
+    s.discardExperiment("t");
+    expect(s.experiments().experiments).toEqual([]);
+    expect(s.get("w1").damage).toBe(10);
+  });
+
+  it("names arms with their experiment, and says what's wrong", () => {
+    const s = load();
+    s.createExperiment("t", ["b"]);
+    expect(() => s.setInArm("t", "w1", { damage: 1 })).toThrow(/as priceTest\/cheap/);
+    expect(() => s.setInArm("t/control", "w1", { damage: 1 })).toThrow(/control is the base/);
+    expect(() => s.setInArm("u/b", "w1", { damage: 1 })).toThrow(/No experiment called u: there's t/);
+    expect(() => s.setInArm("t/b", "nope", { damage: 1 })).toThrow(/add one to the arm with create/);
+    expect(() => s.createExperiment("t", ["x"])).toThrow(/already an experiment called t/);
+    // A -Weapon row outside an arm is an error.
+    s.apply([{ op: "sheet", sheet: "Weapons", edit: { kind: "cells", cells: [{ row: 0, col: 0, input: "-Weapon" }] } }]);
+    expect(codes(s)[0]).toMatch(/^row.removed -Weapon removes an entity in an experiment's arm/);
+  });
+});

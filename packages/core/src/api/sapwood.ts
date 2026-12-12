@@ -16,7 +16,7 @@ import { variantsJson, type VariantsJson } from "./variants.ts";
 import { retireOps, RetireError, type RetirePlan } from "./retire.ts";
 import type { TransformLoader } from "../export/plugins.ts";
 import type { Doc } from "../ops/doc.ts";
-import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
+import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey, type ArmDoc, type ExperimentDoc } from "../ops/doc.ts";
 import type { Expr } from "../formula/bind.ts";
 import type { SavedValue } from "../formula/engine.ts";
 import { entitiesWithId, followMove, moveReach, readsMoved, type Moved, type ReachBreak } from "./move.ts";
@@ -38,7 +38,7 @@ import { classify, type RowClass } from "../project/rows.ts";
 import { checkRuleSteps as checkRuleOn, drain, heldAnyCase, heldTypeRows, heldWithId, longValidationDue, keepValidation, putBackValidation, releaseValidation, validate, validationProgress, validationSlice, type HeldRow, type ValidationProgress } from "../project/validate.ts";
 import { parseCell, parseJson } from "../project/values.ts";
 import { basisOf, isStale, localizedFields, resolveText, rowTranslations, sourceText, translationValue, withBasis } from "../project/translations.ts";
-import { entityOverrides, isStaleOverride, mainRow, overridden, overrideRowLayers, rowCondition, rowOverrides, rowsWhere, staleMessage, valueBasis, type Override } from "../project/overrides.ts";
+import { entityOverrides, isStaleOverride, mainRow, overridden, overrideRowLayers, rowCondition, rowOverrides, rowsWhere, sameRowCondition, staleMessage, valueBasis, type Override } from "../project/overrides.ts";
 import { contains, formatCondition, intersect, isEverywhere, parseCondition, sameCondition, type Condition } from "../schema/condition.ts";
 import { linesToCsv, linesToXliff, returnedLines, translationLines, type TranslationLine, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { SheetEditor, type SheetEdit } from "./sheetedit.ts";
@@ -102,6 +102,19 @@ export class ApiError extends Error {
   }
 }
 
+/** The experiments (§15.6), as `experiments` reads them. */
+export interface ExperimentsJson {
+  experiments: {
+    name: string;
+    state: "draft" | "live";
+    /** Each arm besides control: how many entities it changes, adds and removes, and its sheets. */
+    arms: { name: string; changed: number; added: number; removed: number; sheets: string[] }[];
+    /** Issues on its arms' sheets, overlaps with other live experiments among them. */
+    errors: number;
+    warnings: number;
+  }[];
+}
+
 /** One line of a patch file (`sapwood apply patch.jsonl`). */
 /**
  * An entity named in a patch's list, or as where another goes: its ID, or its ID and type when
@@ -111,9 +124,11 @@ export type EntityName = string | { id: string; type: string };
 
 export type Patch =
   /** `type`, on those naming an entity by ID: which type's, when types share the ID (§5.2). */
-  | { op: "set"; id: string; type?: string; fields: Record<string, JsonValue>; force?: boolean }
-  | { op: "create"; type: string; fields: Record<string, JsonValue>; sheet?: string; pack?: string; after?: EntityName }
-  | { op: "commentOut" | "uncomment" | "delete"; id: string; type?: string }
+  /** `arm` (`priceTest/cheap`, §15.6): into that experiment arm rather than the base. */
+  | { op: "set"; id: string; type?: string; fields: Record<string, JsonValue>; force?: boolean; arm?: string }
+  | { op: "create"; type: string; fields: Record<string, JsonValue>; sheet?: string; pack?: string; after?: EntityName; arm?: string }
+  | { op: "commentOut" | "uncomment"; id: string; type?: string }
+  | { op: "delete"; id: string; type?: string; arm?: string }
   | { op: "setSingleton"; type: string; fields: Record<string, JsonValue>; force?: boolean }
   | { op: "createPack"; name: string; parent?: string }
   | { op: "createSheet"; name: string; pack?: string; kind?: SheetKind }
@@ -136,7 +151,15 @@ export type Patch =
   /** Deprecate a value, with an optional retire-after date (YYYY-MM-DD), or make it active again (§15.8). A Developer's. */
   | { op: "setVariantState"; dimension: string; value: string; state: "active" | "deprecated"; retireAfter?: string | null }
   /** Retire a value (§15.8): what holds only there goes; a client version must be the oldest. A Developer's. */
-  | { op: "retireVariantValue"; dimension: string; value: string };
+  | { op: "retireVariantValue"; dimension: string; value: string }
+  /** A new experiment (§15.6), a draft, with its arms besides control. */
+  | { op: "createExperiment"; name: string; arms: string[] }
+  /** Change an experiment: its state, name, or arms (the whole list: a new name adds an arm, one left out goes with its changes). */
+  | { op: "setExperiment"; experiment: string; state?: "draft" | "live"; name?: string; arms?: string[] }
+  /** Write an arm into the base and end its experiment (§15.6). */
+  | { op: "promoteArm"; experiment: string; arm: string }
+  /** End an experiment, dropping its arms. */
+  | { op: "discardExperiment"; experiment: string };
 
 /** What importing a translator's file did (§15.5). Lists are of the first 200. */
 export interface TranslationImport {
@@ -1262,6 +1285,299 @@ export class Sapwood {
     }
   }
 
+  // ------------------------------------------------------------ experiments (§15.6)
+
+  /** The experiments, each with its state and arms, and what each arm changes. */
+  experiments(): ExperimentsJson {
+    const issues = this.project.doc.experiments.size ? validate(this.project).issues : [];
+    return {
+      experiments: [...this.project.doc.experiments.values()].map((x) => {
+        const sheets = new Set<SheetId>();
+        const arms = x.arms.map((a) => {
+          const kinds = { changed: new Set<string>(), added: new Set<string>(), removed: new Set<string>() };
+          for (const { entity: e } of this.project.armRows(a.id)) {
+            if (!e?.active || e.id === null) continue;
+            const k = `${e.type}|${e.id}`;
+            if (e.removed) kinds.removed.add(k);
+            else if (this.baseRows(e.id, e.type).length) kinds.changed.add(k);
+            else kinds.added.add(k);
+          }
+          const counts = { changed: kinds.changed.size, added: kinds.added.size, removed: kinds.removed.size };
+          const mine = [...this.project.doc.sheets.values()].filter((s) => s.kind === "arm" && s.pack === a.id);
+          for (const s of mine) sheets.add(s.id);
+          return { name: a.name, ...counts, sheets: mine.map((s) => s.name) };
+        });
+        const own = issues.filter((i) => i.at && sheets.has(i.at.sheet));
+        const errors = own.filter((i) => i.level === "error").length;
+        return { name: x.name, state: x.state, arms, errors, warnings: own.length - errors };
+      }),
+    };
+  }
+
+  /** A new experiment, a draft, with these arms besides control. */
+  createExperiment(name: string, arms: string[]): Change {
+    return this.write(() => {
+      if (!Array.isArray(arms) || !arms.every((a) => typeof a === "string")) throw new ApiError("bad-value", "arms is a list of names");
+      const ids = this.freshArmIds(arms.length);
+      let id = "x1";
+      for (let i = 1; this.project.doc.experiments.has(id); i++) id = `x${this.project.wb.idSalt}${i}`;
+      return { ops: [{ kind: "createExperiment", experiment: id, name: String(name).trim(), state: "draft", arms: arms.map((a, i) => ({ id: ids[i]!, name: a.trim() })) }] };
+    });
+  }
+
+  /**
+   * Change an experiment: its state (draft or live), name, or arms. `arms` is the whole list:
+   * a name it doesn't have yet adds an arm; one it leaves out is taken away with its changes.
+   */
+  setExperiment(name: string, opts: { state?: "draft" | "live"; name?: string; arms?: string[] }): Change {
+    return this.write(() => {
+      const x = this.experimentNamed(name);
+      if (opts.state !== undefined && opts.state !== "draft" && opts.state !== "live") throw new ApiError("bad-value", 'state is "draft" or "live"; ending one is promoteArm or discardExperiment');
+      const op: Op = { kind: "setExperiment", experiment: x.id };
+      if (opts.state !== undefined) op.state = opts.state;
+      if (opts.name !== undefined) op.name = String(opts.name).trim();
+      const ops: Op[] = [];
+      if (opts.arms !== undefined) {
+        if (!Array.isArray(opts.arms) || !opts.arms.every((a) => typeof a === "string")) throw new ApiError("bad-value", "arms is a list of names");
+        const fresh = this.freshArmIds(opts.arms.length);
+        op.arms = opts.arms.map((n, i) => x.arms.find((a) => a.name.toLowerCase() === n.trim().toLowerCase()) ?? { id: fresh[i]!, name: n.trim() });
+        for (const a of x.arms) if (!op.arms.some((b) => b.id === a.id)) ops.push(...this.armSheetsGone(a.id));
+      }
+      return { ops: [...ops, op] };
+    });
+  }
+
+  /** Discard an experiment (§15.6): its arms and their changes go; history keeps them. */
+  discardExperiment(name: string): Change {
+    return this.write(() => {
+      const x = this.experimentNamed(name);
+      return { ops: [...x.arms.flatMap((a) => this.armSheetsGone(a.id)), { kind: "removeExperiment", experiment: x.id }] };
+    });
+  }
+
+  /**
+   * Promote an arm (§15.6): its changes written into the base, its removals deleted, its new
+   * entities made in the root pack, then the experiment ended, all as one change. Refused while
+   * validation finds errors in the arm, so what lands is what was checked.
+   */
+  promoteArm(experiment: string, arm: string): Change {
+    const { x, arm: a } = this.armNamed(`${experiment}/${arm}`);
+    const rows = this.project.armRows(a.id);
+    const bad = validate(this.project).issues.filter((i) => i.level === "error" && i.at && this.project.doc.sheets.get(i.at.sheet)?.pack === a.id);
+    if (bad.length) throw new ApiError("bad-value", `${x.name}/${a.name} has ${bad.length} error${bad.length === 1 ? "" : "s"} (${bad[0]!.message}): fix ${bad.length === 1 ? "it" : "them"} before promoting it`);
+    return this.write(() => {
+      const plans: (() => Planned)[] = [];
+      for (const { entity: e } of rows) {
+        if (!e?.active || e.id === null) continue;
+        const id = e.id, type = e.type;
+        if (e.removed) {
+          plans.push(() => this.deleteOpsOf(id, type));
+          continue;
+        }
+        const fields = this.armFields(e);
+        if (this.baseRows(id, type).length) {
+          const spec = e.cond === undefined ? fields : Object.fromEntries(Object.entries(fields).map(([k, v]) => [`${k}@${e.cond}`, v]));
+          plans.push(() => this.setOps(id, spec, true, type));
+        } else plans.push(() => this.createOps(type, { $id: id, ...(e.cond === undefined ? {} : { $where: e.cond }), ...fields }, {}));
+      }
+      for (const plan of plans) for (const op of plan().ops) this.stage(op);
+      return { ops: [...x.arms.flatMap((b) => this.armSheetsGone(b.id)), { kind: "removeExperiment", experiment: x.id }] };
+    });
+  }
+
+  /** Set fields of an entity in an arm (§15.6): `field@ios` in its `@ios` row; null takes a change back. */
+  setInArm(spec: string, id: string, fields: Record<string, JsonValue>, opts: { force?: boolean; type?: string } = {}): Change {
+    return this.write(() => {
+      const { arm } = this.armNamed(spec);
+      for (const k of Object.keys(fields)) if (k.startsWith("$")) throw new ApiError("bad-value", `${k} can't be set in an arm: an arm changes fields, adds entities (create) and removes them (delete)`);
+      const known = this.armEntity(arm, id, opts.type);
+      const ops: Op[] = [];
+      const byCond = new Map<string | undefined, Record<string, JsonValue>>();
+      for (const [name, value] of Object.entries(fields)) {
+        const at = name.indexOf("@");
+        const field = at < 0 ? name : name.slice(0, at);
+        const def = this.schema.types.get(known.type)?.fieldByName.get(field)?.def;
+        const cond = at < 0 || (def && isLocaleSpec(this.schema, def, name.slice(at + 1))) ? undefined : name.slice(at + 1).trim();
+        const k = cond === undefined ? name : field;
+        (byCond.get(cond) ?? byCond.set(cond, {}).get(cond)!)[k] = value;
+      }
+      for (const [cond, f] of byCond) {
+        const e = this.armRowFor(arm, known.id!, known.type, cond, known.sheetName);
+        for (const [name, value] of Object.entries(f)) ops.push(...(name.includes("@") ? this.overlayOps(e, name, value, f, opts.force ?? false) : this.fieldOps(e, name, value, opts.force ?? false)));
+      }
+      return { ops };
+    }, false, true);
+  }
+
+  /** A new entity in an arm (§15.6): it exists only there, in the root pack. */
+  createInArm(spec: string, type: string, fields: Record<string, JsonValue>): Change {
+    return this.write(() => {
+      const { arm } = this.armNamed(spec);
+      const t = this.schema.types.get(type);
+      if (!t) throw new ApiError("unknown-type", `No type called ${type}`);
+      if (t.def.singleton || t.def.ids === "auto") throw new ApiError("bad-value", `An arm adds entities with IDs; ${type} ${t.def.singleton ? "is a singleton" : "has automatic IDs"}`);
+      for (const k of Object.keys(fields)) if (k.startsWith("$") && k !== "$id") throw new ApiError("bad-value", `${k} can't be given in an arm`);
+      const id = this.newId(fields.$id, type);
+      if (this.armRows(arm, id, type).length) throw new ApiError("exists", `${spec} already has ${type} "${id}"`);
+      const e = this.armRowFor(arm, id, type, undefined, type);
+      const ops: Op[] = [];
+      for (const [name, value] of Object.entries(fields)) if (name !== "$id" && value !== null) ops.push(...(name.includes("@") ? this.overlayOps(e, name, value, fields, false) : this.fieldOps(e, name, value, false)));
+      return { ops };
+    }, false, true);
+  }
+
+  /** Remove an entity in an arm (§15.6): its `-Weapon` row. Its changes there go; an entity new in the arm just goes. */
+  removeInArm(spec: string, id: string, opts: { type?: string } = {}): Change {
+    return this.write(() => {
+      const { arm } = this.armNamed(spec);
+      const mine = this.armRows(arm, id, opts.type);
+      const base = this.baseRows(id, opts.type);
+      const ops: Op[] = [];
+      const bySheet = new Map<SheetId, RowId[]>();
+      for (const r of mine) (bySheet.get(r.at.sheet) ?? bySheet.set(r.at.sheet, []).get(r.at.sheet)!).push(r.at.row);
+      for (const [sheet, ids] of bySheet) ops.push({ kind: "delete", sheet, axis: "row", ids });
+      if (!base.length) {
+        if (!mine.length) throw new ApiError("not-found", `No entity "${id}" in the base or in ${spec}`);
+        return { ops };
+      }
+      for (const op of ops) this.stage(op);
+      const e = mainRow(this.schema, base)!;
+      this.armRowFor(arm, id, e.type, undefined, this.project.wb.sheet(e.at.sheet).name, true);
+      return { ops: [] };
+    });
+  }
+
+  /** An entity as an arm has it (§15.6): the base's, with the arm's changes; `$arm` says which, `$changed` what. */
+  getInArm(spec: string, id: string, opts: { type?: string } = {}): EntityJson {
+    const { x, arm } = this.armNamed(spec);
+    const mine = this.armRows(arm, id, opts.type).filter((r) => r.active);
+    const base = this.baseRows(id, opts.type);
+    const label = `${x.name}/${arm.name}`;
+    if (mine.some((r) => r.removed)) throw new ApiError("not-found", `${label} removes "${id}"`);
+    const plain = mine.find((r) => r.cond === undefined);
+    if (!base.length) {
+      if (!plain) throw new ApiError("not-found", `No entity "${id}" in the base or in ${label}`);
+      const j = this.entityJson(plain);
+      return { ...j, $pack: this.project.wb.packName(this.project.wb.root), $arm: label, $new: true };
+    }
+    const j: EntityJson = { ...this.get(id, opts.type === undefined ? {} : { type: opts.type }) };
+    const changed: string[] = [];
+    for (const r of mine) {
+      const f = this.armFields(r);
+      for (const [k, v] of Object.entries(f)) {
+        const key = r.cond === undefined ? k : `${k}@${r.cond}`;
+        (j as Record<string, JsonValue>)[key] = v;
+        changed.push(key);
+      }
+    }
+    return { ...j, $arm: label, $changed: changed };
+  }
+
+  /** The base's rows of an ID (and type), active. */
+  private baseRows(id: string, type?: string): Entity[] {
+    return [...ofTypes(this.schema, entitiesWithId(this.project, id), type)].filter((e) => e.active);
+  }
+
+  /** An arm's rows of an ID (and type). */
+  private armRows(arm: ArmDoc, id: string, type?: string): Entity[] {
+    const out: Entity[] = [];
+    for (const { entity: e } of this.project.armRows(arm.id)) if (e && e.id === id && (type === undefined || e.type === type)) out.push(e);
+    return out;
+  }
+
+  /** What an arm's row fills in, as `set` takes it: values, or `{ $formula }` for a formula. */
+  private armFields(e: Entity): Record<string, JsonValue> {
+    const j = this.entityJson(e) as Record<string, JsonValue>;
+    const out: Record<string, JsonValue> = {};
+    for (const [k, v] of Object.entries(j)) if (!k.startsWith("$") && v !== null && v !== undefined) out[k] = v;
+    return out;
+  }
+
+  /** The entity a set in an arm changes: the base's, or one new in the arm. */
+  private armEntity(arm: ArmDoc, id: string, type?: string): { id: string; type: string; sheetName: string } {
+    const base = this.baseRows(id, type);
+    if (base.length) {
+      const kinds = new Set(base.map((e) => e.type));
+      if (kinds.size > 1) throw new ApiError("ambiguous", `"${id}" is the ID of a ${[...kinds].sort().join(" and a ")}: say which type`);
+      const e = mainRow(this.schema, base)!;
+      return { id, type: e.type, sheetName: this.project.wb.sheet(e.at.sheet).name };
+    }
+    const mine = this.armRows(arm, id, type).find((r) => !r.removed);
+    if (mine) return { id, type: mine.type, sheetName: this.project.wb.sheet(mine.at.sheet).name };
+    throw new ApiError("not-found", `No entity "${id}" in the base or in the arm: add one to the arm with create`);
+  }
+
+  /**
+   * An arm's row for an entity, where it holds (`cond`): the one it has, or a new one at the end
+   * of the arm's sheet named `sheetName` (made if it isn't there). `removed`: a `-Weapon` row.
+   */
+  private armRowFor(arm: ArmDoc, id: string, type: string, cond: string | undefined, sheetName: string, removed = false): Entity {
+    if (!removed) {
+      const has = this.armRows(arm, id, type).find((r) => !r.removed && (cond === undefined ? r.cond === undefined : r.cond !== undefined && sameRowCondition(this.schema, r.cond, cond)));
+      if (has) return has;
+    }
+    let sheet = [...this.project.doc.sheets.values()].find((s) => s.kind === "arm" && s.pack === arm.id && s.name.toLowerCase() === sheetName.toLowerCase())?.id;
+    if (sheet === undefined) {
+      sheet = this.project.wb.freshSheetId();
+      this.stage({ kind: "createSheet", sheet, name: sheetName, pack: arm.id, sheetKind: "arm" });
+    }
+    // Room for the type's fields as its default layout has them, so a new entity's missing ones show as blank cells.
+    if (!this.project.doc.sheets.get(sheet)!.layouts.has(type)) this.growColumns(sheet, 2 + (this.schema.types.get(type)?.fields.length ?? 0));
+    const row = this.project.wb.sheet(sheet).rows.freshIds(1)[0]!;
+    this.stage({ kind: "insert", sheet, axis: "row", after: this.lastUsedRow(sheet), ids: [row] });
+    this.stage(this.cellOp(sheet, row, this.colAt(sheet, 1), { v: removed ? `-${type}` : type }));
+    this.stage(this.cellOp(sheet, row, this.colAt(sheet, 2), { v: cond === undefined ? id : `${id}@${cond}` }));
+    const e: Entity = { type, id, pack: arm.id, at: { sheet, row }, active: true, fields: new Map() };
+    if (cond !== undefined) e.cond = cond;
+    return e;
+  }
+
+  /** Ops removing an arm's sheets, for an arm going away. */
+  private armSheetsGone(arm: string): Op[] {
+    return [...this.project.doc.sheets.values()].filter((s) => s.kind === "arm" && s.pack === arm).map((s): Op => ({ kind: "removeSheet", sheet: s.id }));
+  }
+
+  private experimentNamed(name: string): ExperimentDoc {
+    const n = String(name).trim().toLowerCase();
+    const x = [...this.project.doc.experiments.values()].find((e) => e.name.toLowerCase() === n);
+    if (!x) {
+      const all = [...this.project.doc.experiments.values()].map((e) => e.name);
+      throw new ApiError("not-found", `No experiment called ${name}${all.length ? `: there's ${all.join(", ")}` : ""}`);
+    }
+    return x;
+  }
+
+  /** An experiment's arm, named `priceTest/cheap`. */
+  private armNamed(spec: string): { x: ExperimentDoc; arm: ArmDoc } {
+    const cut = typeof spec === "string" ? spec.indexOf("/") : -1;
+    if (cut < 0) throw new ApiError("bad-value", `An arm is named with its experiment, as priceTest/cheap: not ${JSON.stringify(spec)}`);
+    const x = this.experimentNamed(spec.slice(0, cut));
+    const n = spec.slice(cut + 1).trim();
+    const arm = x.arms.find((a) => a.name.toLowerCase() === n.toLowerCase());
+    if (!arm) throw new ApiError("not-found", n.toLowerCase() === "control" ? `control is the base: edit the base itself` : `${x.name} has no arm ${n}: it has ${x.arms.map((a) => a.name).join(", ")}`);
+    return { x, arm };
+  }
+
+  /** Arm IDs no pack or arm has. */
+  private freshArmIds(n: number): string[] {
+    const taken = new Set<string>([...this.project.doc.packs.keys()]);
+    for (const x of this.project.doc.experiments.values()) for (const a of x.arms) taken.add(a.id);
+    const out: string[] = [];
+    for (let i = 1; out.length < n; i++) {
+      const id = `arm${this.project.wb.idSalt}${i}`;
+      if (!taken.has(id)) out.push(id), taken.add(id);
+    }
+    return out;
+  }
+
+  /** The ops deleting an entity and its override rows (delete's). */
+  private deleteOpsOf(id: string, type: string): Planned {
+    const e = this.find(id, type);
+    const bySheet = new Map<SheetId, RowId[]>();
+    for (const r of [e, ...this.overrideRows(e)]) (bySheet.get(r.at.sheet) ?? bySheet.set(r.at.sheet, []).get(r.at.sheet)!).push(r.at.row);
+    return { ops: [...bySheet].map(([sheet, ids]): Op => ({ kind: "delete", sheet, axis: "row", ids })) };
+  }
+
   commentOut(id: string, opts: { type?: string } = {}): Change {
     return this.set(id, { $active: false }, opts);
   }
@@ -2035,8 +2351,23 @@ export class Sapwood {
   private applyOne(p: Patch): Change {
     switch (p.op) {
       case "set":
+        if (p.arm !== undefined) return this.setInArm(p.arm, p.id, p.fields, { force: p.force ?? false, ...(p.type === undefined ? {} : { type: p.type }) });
         return this.set(p.id, p.fields, { force: p.force ?? false, ...(p.type === undefined ? {} : { type: p.type }) });
+      case "createExperiment":
+        return this.createExperiment(p.name, p.arms);
+      case "setExperiment": {
+        const o: { state?: "draft" | "live"; name?: string; arms?: string[] } = {};
+        if (p.state !== undefined) o.state = p.state;
+        if (p.name !== undefined) o.name = p.name;
+        if (p.arms !== undefined) o.arms = p.arms;
+        return this.setExperiment(p.experiment, o);
+      }
+      case "promoteArm":
+        return this.promoteArm(p.experiment, p.arm);
+      case "discardExperiment":
+        return this.discardExperiment(p.experiment);
       case "create": {
+        if (p.arm !== undefined) return this.createInArm(p.arm, p.type, p.fields);
         const where: Placement = {};
         if (p.sheet !== undefined) where.sheet = p.sheet;
         if (p.pack !== undefined) where.pack = p.pack;
@@ -2048,6 +2379,7 @@ export class Sapwood {
       case "uncomment":
         return this.uncomment(p.id, p.type === undefined ? {} : { type: p.type });
       case "delete":
+        if (p.arm !== undefined) return this.removeInArm(p.arm, p.id, p.type === undefined ? {} : { type: p.type });
         return this.delete(p.id, p.type === undefined ? {} : { type: p.type });
       case "setSingleton":
         return this.setSingleton(p.type, p.fields, { force: p.force ?? false });
