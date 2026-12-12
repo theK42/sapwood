@@ -2,6 +2,11 @@
 // pack's localized fields go in a file per locale instead, `<pack>.<locale>.json`, in the same
 // `types → id → fields` shape, each text already resolved through the locale's fallbacks.
 //
+// With dimensions other than locale (§15.7), each pack is written for each variant (variants.ts),
+// its overrides applied and only the entities that exist there: files named by their content's
+// hash under packs/, so variants that see the same pack share its file, and a manifest for
+// each variant under variants/ naming its files.
+//
 // Deterministic: the same project state gives byte-identical files. Types and entity
 // IDs are sorted, fields follow schema order, and nothing depends on the clock (the
 // caller supplies `exportedAt`). Only active entities and computed values are exported;
@@ -16,8 +21,9 @@ import type { Entity, Project } from "../project/project.ts";
 import { validate, type Validation } from "../project/validate.ts";
 import { localizedFields, resolveText, rowTranslations, sourceText, translationValue } from "../project/translations.ts";
 import { Sha256 } from "./sha256.ts";
-import { layerRows } from "../project/overrides.ts";
-import { deepFreeze, ExportNeedsPlugins, ExportPluginError, notJson, type JsonMap, type RowAt, type TransformLoader } from "./plugins.ts";
+import { layerRows, rowOverrides } from "../project/overrides.ts";
+import { existsIn, layered, valueIn, variantsOf, type Layered, type Variant } from "./variants.ts";
+import { deepFreeze, ExportNeedsPlugins, ExportPluginError, notJson, type ExportTransform, type JsonMap, type RowAt, type TransformLoader } from "./plugins.ts";
 
 export interface ExportOptions {
   branch?: string;
@@ -187,13 +193,24 @@ interface PackDoc {
   doc: { [k: string]: JsonOut };
 }
 
+/** A pack's files for a variant: its own, then each locale's, in the locale's order. */
+interface PackFiles {
+  own: PackDoc;
+  locales: PackDoc[];
+}
+
 interface Built {
   opts: ExportOptions;
   v: Validation;
   locale: ResolvedSchema["locale"];
   project: Project;
-  /** Packs in tree order, each with its own file then its locale files. */
-  docs: PackDoc[];
+  /** The variants (§15.7), or null: no dimensions other than locale, one file per pack. */
+  variants: Variant[] | null;
+  /**
+   * For each variant (or the one export, without variants), each pack's files, packs in tree
+   * order. Variants that see a pack the same share its PackDocs.
+   */
+  files: PackFiles[][];
   /** The plugins that ran, in order. */
   ran: string[];
 }
@@ -227,30 +244,74 @@ function buildExport(project: Project, opts: ExportOptions): Built {
   const texts = new Map<string, Map<PackId, Map<string, Map<string, JsonOut>>>>();
   for (const p of project.wb.packs.keys()) packs.set(p, new Map());
   for (const l of locale?.values ?? []) texts.set(l, new Map([...project.wb.packs.keys()].map((p) => [p, new Map()])));
-  const layers = layerRows(schema, v.projection.entities); // override rows (§15.3): exported per variant, not yet
+  // Override rows (§15.3) are layers of their entity's main row, not entities of their own.
+  const layers = layerRows(schema, v.projection.entities);
+  const variants = variantsOf(schema);
+  // With variants, each entity's rows, for those with override rows.
+  const rowsOf = new Map<string, Entity[]>();
+  if (variants)
+    for (const e of v.projection.entities)
+      if (e.active && e.id !== null && e.cond !== undefined) rowsOf.set(`${e.type}|${e.id}`, []);
+  if (rowsOf.size) for (const e of v.projection.entities) if (e.active && e.id !== null) rowsOf.get(`${e.type}|${e.id}`)?.push(e);
+  /** An entity whose rows or override columns make it differ between variants. */
+  interface Varying {
+    e: Entity;
+    /** Its distinct JSON, and for each variant which it has there, -1 where it doesn't exist. */
+    versions: JsonOut[];
+    pick: number[];
+    /** Its localized texts, by locale: the same wherever it exists. */
+    texts: Map<string, JsonOut>;
+  }
+  const varying = new Map<PackId, Varying[]>();
   // An ids: auto type's entities (§5.2) export as an array, in sheet order then row order.
   const sheetPos = new Map([...project.wb.sheets.keys()].map((s, i) => [s, i]));
   const place = new Map<string, number[]>();
   for (const e of v.projection.entities) {
     if (!e.active || e.id === null || layers.has(e)) continue;
     if (schema.types.get(e.type)!.def.ids === "auto") place.set(e.id, [sheetPos.get(e.at.sheet) ?? 0, project.wb.sheet(e.at.sheet).rows.posOf(e.at.row) ?? 0]);
+    const hasText = locale !== null && schema.types.get(e.type)!.fields.some((f) => localized(e.type, f.def));
+    if (variants) {
+      const rows = rowsOf.get(`${e.type}|${e.id}`);
+      const l = rows || rowOverrides(project, e.at.sheet, e.at.row, e.type).length ? layered(project, rows ?? [e]) : null;
+      if (l?.varies) {
+        const versions: JsonOut[] = [];
+        const seen = new Map<string, number>();
+        const pick = variants.map((x) => {
+          if (!existsIn(l, x.ctx)) return -1;
+          const j = entityJson(e, l, x);
+          const k = JSON.stringify(j);
+          let i = seen.get(k);
+          if (i === undefined) seen.set(k, (i = versions.push(j) - 1));
+          return i;
+        });
+        (varying.get(e.pack) ?? varying.set(e.pack, []).get(e.pack)!).push({ e, versions, pick, texts: hasText ? localize(e) : new Map() });
+        continue;
+      }
+    }
     const byType = packs.get(e.pack)!;
     if (!byType.has(e.type)) byType.set(e.type, new Map());
     byType.get(e.type)!.set(e.id, entityJson(e));
-    if (locale && schema.types.get(e.type)!.fields.some((f) => localized(e.type, f.def))) localize(e);
+    if (hasText)
+      for (const [l, res] of localize(e)) {
+        const byType = texts.get(l)!.get(e.pack)!;
+        if (!byType.has(e.type)) byType.set(e.type, new Map());
+        byType.get(e.type)!.set(e.id, res);
+      }
   }
-  function entityJson(e: Entity): JsonOut {
+  /** An entity's fields but its localized ones: from its row, or as its layers make it in a variant. */
+  function entityJson(e: Entity, l?: Layered, x?: Variant): JsonOut {
     const t = schema.types.get(e.type)!;
     const res: { [k: string]: JsonOut } = {};
     for (const f of t.fields) {
       if (localized(e.type, f.def)) continue;
-      const val = e.fields.get(f.def.name)?.value ?? defaultOf(f.def);
+      const val = (l ? valueIn(l, f.def, x!.ctx) : e.fields.get(f.def.name)?.value) ?? defaultOf(f.def);
       if (val !== undefined) res[f.def.name] = out(f.def.type, val);
     }
     return res;
   }
-  /** An entity's localized fields into each locale's file, through the fallbacks. */
-  function localize(e: Entity): void {
+  /** An entity's localized fields for each locale's file, through the fallbacks; a locale with none left out. */
+  function localize(e: Entity): Map<string, JsonOut> {
+    const got = new Map<string, JsonOut>();
     const t = schema.types.get(e.type)!;
     const byField = new Map<string, Map<string, string | string[]>>();
     for (const tr of rowTranslations(project, e.at.sheet, e.at.row, e.type)) {
@@ -266,11 +327,9 @@ function buildExport(project: Project, opts: ExportOptions): Built {
         const text = resolveText<string | string[]>(schema, l, base, byField.get(f.def.name) ?? new Map());
         if (text !== null) res[f.def.name] = text;
       }
-      if (!Object.keys(res).length) continue;
-      const byType = texts.get(l)!.get(e.pack)!;
-      if (!byType.has(e.type)) byType.set(e.type, new Map());
-      byType.get(e.type)!.set(e.id!, res);
+      if (Object.keys(res).length) got.set(l, res);
     }
+    return got;
   }
 
   // ---- singletons, into their pack; a singleton with no entries is omitted (§10.1)
@@ -303,42 +362,98 @@ function buildExport(project: Project, opts: ExportOptions): Built {
       return x[0]! - y[0]! || x[1]! - y[1]!;
     });
   // ---- files' contents, packs in tree order (parents first, siblings by name)
-  const docs: PackDoc[] = [];
-  for (const pack of treeOrder(project)) {
+  /** A pack's files, with these of its varying entities' versions added (`pick[i]`, -1: not there). */
+  const packFiles = (pack: PackId, extra: readonly Varying[], at: number): PackFiles => {
     const p = project.wb.packs.get(pack)!;
+    let own = packs.get(pack)!;
+    let ownTexts = new Map((locale?.values ?? []).map((l) => [l, texts.get(l)!.get(pack)!]));
+    if (extra.length) {
+      // Copies, with the varying entities that exist in this variant.
+      const copy = <V>(m: Map<string, Map<string, V>>) => new Map([...m].map(([t, byId]) => [t, new Map(byId)]));
+      own = copy(own);
+      ownTexts = new Map([...ownTexts].map(([l, m]) => [l, copy(m)]));
+      for (const x of extra) {
+        const i = x.pick[at]!;
+        if (i < 0) continue;
+        (own.get(x.e.type) ?? own.set(x.e.type, new Map()).get(x.e.type)!).set(x.e.id!, x.versions[i]!);
+        for (const [l, res] of x.texts) {
+          const m = ownTexts.get(l)!;
+          (m.get(x.e.type) ?? m.set(x.e.type, new Map()).get(x.e.type)!).set(x.e.id!, res);
+        }
+      }
+    }
     const doc: { [k: string]: JsonOut } = { pack: p.name, parent: p.parent };
     if (opts.commit !== undefined) doc.commit = opts.commit;
-    doc.types = sorted(packs.get(pack)!, (byId, type) => (isAuto(type) ? inOrder(byId).map((id) => byId.get(id)!) : sorted(byId, (x) => x)));
+    doc.types = sorted(own, (byId, type) => (isAuto(type) ? inOrder(byId).map((id) => byId.get(id)!) : sorted(byId, (x) => x)));
     const s = singletons.get(pack);
     if (s) doc.singletons = sorted(s, (x) => x);
-    docs.push({ pack, name: p.name, parent: p.parent, locale: null, doc });
+    const locales: PackDoc[] = [];
     for (const l of locale?.values ?? []) {
       const ld: { [k: string]: JsonOut } = { pack: p.name, locale: l };
       if (opts.commit !== undefined) ld.commit = opts.commit;
       // An array's locale file has an element for each of the pack file's, {} for one with no text, so they line up.
-      ld.types = sorted(texts.get(l)!.get(pack)!, (byId, type) => (isAuto(type) ? inOrder(packs.get(pack)!.get(type)!).map((id) => byId.get(id) ?? {}) : sorted(byId, (x) => x)));
-      docs.push({ pack, name: p.name, parent: p.parent, locale: l, doc: ld });
+      const byType = ownTexts.get(l)!;
+      ld.types = sorted(byType, (byId, type) => (isAuto(type) ? inOrder(own.get(type)!).map((id) => byId.get(id) ?? {}) : sorted(byId, (x) => x)));
+      locales.push({ pack, name: p.name, parent: p.parent, locale: l, doc: ld });
     }
+    return { own: { pack, name: p.name, parent: p.parent, locale: null, doc }, locales };
+  };
+  const order = treeOrder(project);
+  const files: PackFiles[][] = (variants ?? [null]).map(() => []);
+  for (const pack of order) {
+    const extra = varying.get(pack) ?? [];
+    // Variants that see the pack the same share its files: built once.
+    const built = new Map<string, PackFiles>();
+    (variants ?? [null]).forEach((_, at) => {
+      const key = extra.map((x) => x.pick[at]).join(",");
+      let f = built.get(key);
+      if (!f) built.set(key, (f = packFiles(pack, extra, at)));
+      files[at]!.push(f);
+    });
   }
-  return { project, opts, v, locale, docs, ran: [] };
+  return { project, opts, v, locale, variants, files, ran: [] };
 }
 
-/** The files: each pack's, its locale files, and the manifest first. */
+/** Characters of a file's SHA-256 in its name, with variants (§15.7). */
+const HASHED = 16;
+
+/**
+ * The files, the manifest first. Without variants: each pack's, then its locale files. With
+ * them: each distinct pack file once, named by its hash under packs/, then each variant's
+ * manifest under variants/, naming its files.
+ */
 function writeExport(b: Built): ExportFile[] {
   const { opts, v, locale } = b;
   const files: ExportFile[] = [];
-  const listed: { name: string; parent: string | null; file: string; sha256: string; locales?: { [l: string]: JsonOut } }[] = [];
-  for (const d of b.docs) {
-    if (d.locale === null) {
-      const f = fileOf(`${d.name}.json`, prettyParts(d.doc));
-      files.push(f);
-      listed.push({ name: d.name, parent: d.parent, file: f.path, sha256: f.sha256, ...(locale ? { locales: {} } : {}) });
-    } else {
-      const lf = fileOf(`${d.name}.${d.locale}.json`, prettyParts(d.doc));
-      files.push(lf);
-      listed.at(-1)!.locales![d.locale] = { file: lf.path, sha256: lf.sha256 };
+  const written = new Map<PackDoc, ExportFile>();
+  const paths = new Set<string>();
+  const write = (d: PackDoc): ExportFile => {
+    let f = written.get(d);
+    if (f) return f;
+    const tail = d.locale === null ? "" : `.${d.locale}`;
+    if (!b.variants) f = fileOf(`${d.name}${tail}.json`, prettyParts(d.doc));
+    else {
+      const h = fileOf("", prettyParts(d.doc));
+      f = { ...h, path: `packs/${d.name}${tail}.${h.sha256.slice(0, HASHED)}.json` };
     }
-  }
+    written.set(d, f);
+    if (!paths.has(f.path)) (paths.add(f.path), files.push(f));
+    return f;
+  };
+  type Listed = { name: string; parent: string | null; file: string; sha256: string; locales?: { [l: string]: JsonOut } };
+  const list = (packs: readonly PackFiles[]): Listed[] =>
+    packs.map((p) => {
+      const f = write(p.own);
+      const out: Listed = { name: p.own.name, parent: p.own.parent, file: f.path, sha256: f.sha256 };
+      if (locale) {
+        out.locales = {};
+        for (const d of p.locales) {
+          const lf = write(d);
+          out.locales[d.locale!] = { file: lf.path, sha256: lf.sha256 };
+        }
+      }
+      return out;
+    });
   const manifest: { [k: string]: JsonOut } = {};
   if (opts.branch !== undefined) manifest.branch = opts.branch;
   if (opts.commit !== undefined) manifest.commit = opts.commit;
@@ -347,7 +462,21 @@ function writeExport(b: Built): ExportFile[] {
   if (v.errors > 0) manifest.invalid = { errors: v.errors };
   if (locale) manifest.locales = { base: locale.base, values: locale.values };
   if (b.ran.length) manifest.plugins = b.ran;
-  manifest.packs = listed;
+  if (!b.variants) manifest.packs = list(b.files[0]!);
+  else {
+    const schema = b.project.schema;
+    manifest.dimensions = schema.dimensions.map((d) => ({ name: d.name, values: d.values, ...(d.ordered ? { ordered: true } : {}) }));
+    const manifests: ExportFile[] = [];
+    manifest.variants = b.variants.map((x, at) => {
+      const vm: { [k: string]: JsonOut } = { variant: x.values };
+      if (opts.commit !== undefined) vm.commit = opts.commit;
+      vm.packs = list(b.files[at]!);
+      const f = exportFile(`variants/${x.name}.json`, JSON.stringify(vm, null, 2) + "\n");
+      manifests.push(f);
+      return { name: x.name, values: x.values, file: f.path, sha256: f.sha256 };
+    });
+    files.push(...manifests);
+  }
   files.unshift(exportFile("manifest.json", JSON.stringify(manifest, null, 2) + "\n"));
   return files;
 }
@@ -360,7 +489,7 @@ function writeExport(b: Built): ExportFile[] {
 async function runTransforms(project: Project, b: Built, load: TransformLoader): Promise<void> {
   const defs = exportsOf(project.schema.schema);
   if (!defs.length) return;
-  const loaded = [];
+  const loaded: { def: (typeof defs)[number]; t: ExportTransform }[] = [];
   for (const def of defs) {
     try {
       loaded.push({ def, t: await load(def) });
@@ -370,8 +499,10 @@ async function runTransforms(project: Project, b: Built, load: TransformLoader):
   }
   const wb = project.wb;
   // As Sapwood wrote them, read-only: what ancestors are read as.
-  const raw = new Map<string, JsonMap>();
-  for (const d of b.docs) raw.set(`${d.pack}|${d.locale ?? ""}`, deepFreeze(structuredClone(d.doc)) as JsonMap);
+  const raw = new Map<PackDoc, JsonMap>();
+  const rawOf = (d: PackDoc): JsonMap => raw.get(d) ?? raw.set(d, deepFreeze(structuredClone(d.doc)) as JsonMap).get(d)!;
+  const ids = new Map<PackDoc, number>();
+  const idOf = (d: PackDoc) => ids.get(d) ?? ids.set(d, ids.size).get(d)!;
   const chain = (pack: PackId): PackId[] => {
     const out: PackId[] = [];
     for (let p = wb.packs.get(pack)!.parent; p !== null; p = wb.packs.get(p)!.parent) out.push(p);
@@ -379,13 +510,42 @@ async function runTransforms(project: Project, b: Built, load: TransformLoader):
   };
   const rowsOf = rowIndex(project, b.v);
   const schema = deepFreeze(structuredClone(project.schema.schema));
-  for (const d of b.docs) {
-    const up = chain(d.pack);
+  const rowsFor = new Map<PackId, { rows: { [type: string]: { [id: string]: RowAt } }; arrays: { [type: string]: RowAt[] } }>();
+  const rowsAt = (pack: PackId) => {
+    let r = rowsFor.get(pack);
+    if (r) return r;
     const rows: { [type: string]: { [id: string]: RowAt } } = {};
-    for (const p of [d.pack, ...up]) for (const [type, ids] of rowsOf.rows.get(p) ?? []) Object.assign((rows[type] ??= {}), ids);
-    deepFreeze(rows);
-    const arrays = deepFreeze(rowsOf.arrays.get(d.pack) ?? {});
-    let file = raw.get(`${d.pack}|${d.locale ?? ""}`)!;
+    for (const p of [pack, ...chain(pack)]) for (const [type, ids] of rowsOf.rows.get(p) ?? []) Object.assign((rows[type] ??= {}), ids);
+    rowsFor.set(pack, (r = { rows: deepFreeze(rows), arrays: deepFreeze(rowsOf.arrays.get(pack) ?? {}) }));
+    return r;
+  };
+  // Each file is transformed once for each set of ancestors' files it's seen with: with
+  // variants, most packs' files are shared, and so are their results.
+  const done = new Map<string, PackDoc>();
+  const raws = b.files.map((packs) => packs.map((p) => p));
+  for (let at = 0; at < b.files.length; at++) {
+    const packs = b.files[at]!;
+    const byPack = new Map(raws[at]!.map((p) => [p.own.pack, p]));
+    for (let k = 0; k < packs.length; k++) {
+      const p = raws[at]![k]!;
+      const up = chain(p.own.pack);
+      const transformOne = async (d: PackDoc, li: number): Promise<PackDoc> => {
+        const anc = up.map((q) => (li < 0 ? byPack.get(q)!.own : byPack.get(q)!.locales[li]!));
+        const key = [d, ...anc].map(idOf).join(",");
+        const hit = done.get(key);
+        if (hit) return hit;
+        const r = await transformDoc(d, anc);
+        done.set(key, r);
+        return r;
+      };
+      packs[k] = { own: await transformOne(p.own, -1), locales: await Promise.all(p.locales.map((d, li) => transformOne(d, li))) };
+    }
+  }
+  b.ran = defs.map((d) => d.name);
+
+  async function transformDoc(d: PackDoc, anc: PackDoc[]): Promise<PackDoc> {
+    const { rows, arrays } = rowsAt(d.pack);
+    let file = rawOf(d);
     let first = true;
     for (const { def, t } of loaded) {
       const input = {
@@ -393,7 +553,7 @@ async function runTransforms(project: Project, b: Built, load: TransformLoader):
         parent: wb.packs.get(d.pack)!.parent === null ? null : wb.packs.get(wb.packs.get(d.pack)!.parent!)!.name,
         locale: d.locale,
         file: first ? structuredClone(file) : file,
-        ancestors: up.map((p) => ({ pack: wb.packs.get(p)!.name, file: raw.get(`${p}|${d.locale ?? ""}`)! })),
+        ancestors: anc.map((a) => ({ pack: a.name, file: rawOf(a) })),
         rows,
         arrays,
         schema,
@@ -412,9 +572,8 @@ async function runTransforms(project: Project, b: Built, load: TransformLoader):
       if (why) throw new ExportPluginError(def.name, `returned what isn't JSON for ${d.name}${d.locale ? `.${d.locale}` : ""}.json: ${why}`);
       file = out as JsonMap;
     }
-    d.doc = file as { [k: string]: JsonOut };
+    return { ...d, doc: file as { [k: string]: JsonOut } };
   }
-  b.ran = defs.map((d) => d.name);
 }
 
 /** Where each exported entity's row is, by pack, then type, then ID. */

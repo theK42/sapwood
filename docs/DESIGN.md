@@ -1150,7 +1150,7 @@ From the variants proposal (§15):
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says); the rest is not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, and export per variant (§15.7) are built; reading as a variant, the variants page and the stale note are not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1178,7 +1178,7 @@ dimensions:
 - **Ordered** dimensions (`clientVersion`) compare their values. An override on an ordered dimension means "from this value on", not "at exactly this value", so a change that ships in 1.4 is entered once rather than once per later version.
 - **Audiences** are other player states the project selects data by, such as whether the player has finished the tutorial. They are unordered dimensions like any other.
 - **Adding a value is a schema change.** Removing one first shows the overrides that would go with it.
-- **As built** (2026-12-09): any identifier names a dimension. `locale` is the only one with a base and fallbacks. Any number of dimensions may be ordered (since 2026-12-12; at first only one could be, and its bounds went unnamed, `>=1.4`). An ordered dimension's values are quoted in YAML so `1.10` stays `1.10`. A value of an unordered dimension may be in only one dimension, and not be a locale too, since a condition (§15.2) names a value alone. Conditions are read, written, compared for containment and intersected; nothing varies by them yet.
+- **As built** (2026-12-09): any identifier names a dimension. `locale` is the only one with a base and fallbacks. Any number of dimensions may be ordered (since 2026-12-12; at first only one could be, and its bounds went unnamed, `>=1.4`). An ordered dimension's values are quoted in YAML so `1.10` stays `1.10`. A value of an unordered dimension may be in only one dimension, and not be a locale too, since a condition (§15.2) names a value alone. Conditions are read, written, compared for containment and intersected; overrides, override rows and export per variant (§15.7) use them.
 
 ### 15.2 Fields that vary
 
@@ -1350,6 +1350,14 @@ The client applies the overlay on top of the base it loaded. Experiments don't m
   If locale were a dimension of the variant, every data file would be repeated once per locale, and the copies would differ only in their text. Kept apart, the numbers and refs are stored once per platform × version, only the text is multiplied by locale, and a translation change never changes a data file's hash.
 - **Locale files are resolved per variant too,** because a string exists only where its entity does: an entity that exists only on iOS has no strings in the Android locale files. Most variants come out the same, and hashing turns those into one shared file. In practice a pack has about one locale file per language, plus a few where platform or version changes what exists.
 - **The number of files** is what the variants page shows (§15.8): for each pack, how many distinct files it resolves to. Experiments are overlays (§15.6), so they don't multiply anything. What's left to multiply is platform × version, which is small, and hashing removes most of the duplicates. The files come to about packs × distinct platform-version files, plus packs × locales, not a product of all three.
+
+**As built (2026-12-12).**
+
+- **Values are exhaustive** (decided 2026-12-12): a player has one listed value of every dimension, so the variants are every combination of them, in the schema's order of dimensions (`ios+1.4`). A yes/no audience lists both sides (`tutorial: [tutorialPending, tutorialDone]`); a dimension of one value is allowed, and its overrides then hold in every variant. Until the variants page (§15.8) gives values states, every value ships.
+- **Only with dimensions other than locale.** A project with none exports as before: `<pack>.json`, its locale files, and `manifest.json` listing the packs.
+- **Files.** Each pack's file and locale files for a variant are written under `packs/`, named by the first 16 hex digits of their SHA-256 (`packs/root.3fa2c1d09b7e4a55.json`, `packs/root.fr.….json`), so variants that see a pack the same share its file. `variants/<variant>.json` names a variant's files, in the shape the old manifest's `packs` had, with `variant` giving its values. `manifest.json` lists the `dimensions` and the `variants`, each with its manifest's path and hash, and no packs.
+- **What's resolved.** An entity exists in a variant where any of its rows' conditions holds. Each field's value is its most specific layer that holds there: a row's cell (holding where the row's condition does) or an override column (where both the row's and the column's do), else the field's default. Where two hold with neither inside the other, which validation reports, the first is used. Localized text comes from the entity's main row and is the same wherever the entity exists, so an override of a localized field's text isn't exported yet. Formulas, refs and singletons are as computed in the base context (§15.2).
+- **Cost.** Entities without override rows or override columns are built once and shared; only the others are worked out per variant, and a pack's files are built once for each set of variants whose entities in it agree. Export plugins run on each distinct file once for each set of ancestor files it's seen with, and aren't told the variant: a file's transform depends only on its content and ancestors.
 
 ### 15.8 The variants page
 

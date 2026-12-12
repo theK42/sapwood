@@ -284,6 +284,17 @@ wizards:
     expect((await sw("export", "--out", "out2", "--allow-invalid")).code).toBe(0);
   });
 
+  it("exports each variant, its packs' files named by hash", async () => {
+    const { dir, sw, json } = await setup(true, `dimensions:\n  platform: { values: [ios, android] }\n${SCHEMA}`);
+    expect((await sw("set", "w1", "damage@ios=12")).code).toBe(0);
+    expect((await sw("export", "--out", "out")).out).toContain("Exported 5 files"); // manifest, two root files, two variants
+    expect(readdirSync(join(dir, "out")).sort()).toEqual(["manifest.json", "packs", "variants"]);
+    expect(readdirSync(join(dir, "out", "variants")).sort()).toEqual(["android.json", "ios.json"]);
+    const root = (v: string) => JSON.parse(readFileSync(join(dir, "out", JSON.parse(readFileSync(join(dir, "out", "variants", `${v}.json`), "utf8")).packs[0].file), "utf8"));
+    expect([root("ios").types.Weapon.w1.damage, root("android").types.Weapon.w1.damage]).toEqual([12, 10]);
+    expect((await json("get", "w1"))["damage@ios"]).toBe(12);
+  });
+
   it("export runs the schema's export plugins, from the project's folder", async () => {
     const { dir, sw } = await setup();
     mkdirSync(join(dir, "plugins"));

@@ -131,13 +131,29 @@ describe("override rows elsewhere", () => {
     expect(list.items.map((x) => [x.id, x.rowPos, x.errors])).toEqual([["s1", 0, 0], ["s2", 1, 0], ["s3", 2, 1], ["s4", 4, 0]]);
   });
 
-  it("are exported once, as their entity", () => {
-    const s = load(base);
-    const text = exportJson(s.project).map((f) => f.parts.join("")).join("");
-    expect(text.match(/"s3"/g)?.length).toBe(2); // its key, and s2's ref to it: once each, not twice
-    expect(text).toContain('"s4"');
-    expect(text).toContain('"Done"'); // s3 is its plain row, not its override row
-    expect(text).not.toContain("@");
+  it("are exported per variant, as their entity where each holds", () => {
+    const s = load([...base, ["Step", "s1@switch", "", "", 9]]);
+    const files = new Map(exportJson(s.project).map((f) => [f.path, JSON.parse(f.parts.join(""))]));
+    const manifest = files.get("manifest.json");
+    expect(manifest.dimensions).toEqual([{ name: "platform", values: ["ios", "android", "switch"] }, { name: "clientVersion", values: ["1.0", "1.4", "2.0"], ordered: true }]);
+    expect(manifest.variants.map((x: { name: string }) => x.name)).toEqual(["ios+1.0", "ios+1.4", "ios+2.0", "android+1.0", "android+1.4", "android+2.0", "switch+1.0", "switch+1.4", "switch+2.0"]);
+    expect(manifest.variants[1]).toMatchObject({ values: { platform: "ios", clientVersion: "1.4" }, file: "variants/ios+1.4.json" });
+    const steps = (variant: string) => {
+      const vm = files.get(`variants/${variant}.json`);
+      expect(vm.variant).toEqual(manifest.variants.find((x: { name: string }) => x.name === variant).values);
+      return files.get(vm.packs[0].file).types.Step;
+    };
+    // Before 1.4: s3 ends it, and s4 doesn't exist.
+    expect(steps("ios+1.0")).toEqual({ s1: { label: "Open", next: { type: "Step", id: "s2" }, cost: 1 }, s2: { label: "Fill", next: { type: "Step", id: "s3" }, cost: 2 }, s3: { label: "Done", cost: 3 } });
+    // From 1.4: s3 goes on to s4, its override row filling in only next.
+    expect(steps("android+2.0")).toMatchObject({ s3: { label: "Done", next: { type: "Step", id: "s4" }, cost: 3 }, s4: { label: "Review", cost: 4 } });
+    expect(steps("switch+1.0").s1.cost).toBe(9);
+    // Files are named by their hash, and variants that see the pack the same share one: 1.0, 1.4+, and switch's two.
+    const packFiles = [...files.keys()].filter((p) => p.startsWith("packs/"));
+    expect(packFiles).toHaveLength(4);
+    for (const p of packFiles) expect(p).toMatch(/^packs\/root\.[0-9a-f]{16}\.json$/);
+    expect(files.get("variants/ios+1.4.json").packs[0].file).toBe(files.get("variants/android+2.0.json").packs[0].file);
+    expect([...files.keys()].join(" ")).not.toContain("@");
   });
 
   it("are checked the same kept, after edits, and restored from saved checks", () => {

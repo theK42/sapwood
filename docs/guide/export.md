@@ -91,6 +91,28 @@ says `"invalid": { "errors": 3 }`.
 the schema's order, nothing depends on the clock, and formulas have no `NOW` or true
 randomness. So `sha256` tells a game, a CDN or a build cache whether a pack changed.
 
+## Variants: platform, version and other dimensions
+
+With dimensions other than locale in the schema (a platform, a client version, an audience),
+each pack is written once for each **variant**: one value of each dimension, such as iOS on
+1.4. A variant's files have its overrides applied and hold only the entities that exist there.
+
+```
+build/data/
+  manifest.json                         # the dimensions, and each variant's manifest
+  variants/ios+1.4.json                 # ios on 1.4: its files for each pack
+  variants/android+1.4.json
+  packs/root.3fa2c1d09b7e4a55.json      # named by hash: shared by the variants that see it the same
+  packs/root.fr.9c0e17a2b4f86d31.json
+```
+
+A dimension's values are exhaustive: every player has one of each, so a yes/no audience lists
+both sides (`tutorial: [tutorialPending, tutorialDone]`). A game reads its variant's manifest,
+`variants/<value>+<value>.json`, which lists its packs as the manifest above does, then loads
+those files. Files are named by their content, so a variant whose pack is unchanged downloads
+nothing new. Translations stay in their own files (`packs/root.fr.….json`), so they aren't
+repeated for each variant.
+
 ## Export plugins: reshaping the files
 
 Sapwood keeps every type as a map by ID. When a game wants something else (an array, children
@@ -180,7 +202,8 @@ with the error and warning counts (a plugin that fails or isn't installed answer
 
 ## Reading it in a game
 
-1. Read `manifest.json`. Load the packs you need, parents first (the manifest's order).
+1. Read `manifest.json` (with variants, your variant's manifest under `variants/`). Load the
+   packs you need, parents first (the manifest's order).
 2. For each type, merge each pack's `types.<Type>` into one map by ID.
 3. Follow a ref with its `type` and `id`: `data.Weapon[ref.id]`.
 4. Compare `sha256` (or the ETag) with what you have, to skip what hasn't changed.

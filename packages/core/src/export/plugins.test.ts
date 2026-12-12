@@ -115,6 +115,38 @@ describe("export plugins", () => {
     expect(dlc.options).toEqual({});
   });
 
+  it("run on each variant's files, with that variant's ancestors (§15.7)", async () => {
+    const s = Sapwood.load(SCHEMA.replace("  locale: { values: [en, fr], base: en }", "  locale: { values: [en, fr], base: en }\n  platform: { values: [ios, android] }"), {
+      packs: [{ name: "dlc" }],
+      sheets: [
+        { name: "Songs", rows: [["Song", "intro", "Intro", 30], ["Song", "intro@ios", "", 31], ["Song", "outro", "Outro", 40]] },
+        { name: "Steps", rows: [["Step", "s_10", "intro", 1]] },
+        { name: "More songs", pack: "dlc", rows: [["Song", "bonus@ios", "Bonus", 50]] },
+        { name: "More steps", pack: "dlc", rows: [["Step", "d_b", "outro", 3]] },
+      ],
+    });
+    seen.length = 0;
+    const files = await s.exportWith(loader());
+    const manifest = json(files, "manifest.json");
+    expect(manifest.plugins).toEqual(["steps", "stamp"]);
+    const packs = (v: string) => json(files, `variants/${v}.json`).packs as { name: string; file: string; locales: { fr: { file: string } } }[];
+    const [rootIos, dlcIos] = packs("ios");
+    const [rootAndroid, dlcAndroid] = packs("android");
+    expect(json(files, rootIos!.file).types.Song.intro).toEqual({ length: 31 });
+    expect(json(files, rootAndroid!.file).types.Song.intro).toEqual({ length: 30 });
+    // Transformed, and stamped with the variant's own ancestors.
+    expect(json(files, dlcIos!.file)).toMatchObject({ steps: [{ id: "d_b", sheet: "More steps" }], stamped: ["root"] });
+    expect(json(files, dlcIos!.file).types.Song).toEqual({ bonus: { length: 50 } });
+    expect(json(files, dlcAndroid!.file).types.Song).toBeUndefined();
+    // A song only on iOS has its text only in iOS's locale files.
+    expect(json(files, dlcIos!.locales.fr.file).types.Song).toEqual({ bonus: { title: "Bonus" } });
+    expect(json(files, dlcAndroid!.locales.fr.file).types).toEqual({});
+    const dlcSeen = seen.filter((i) => i.pack === "dlc" && i.locale === null);
+    expect(dlcSeen.map((i) => (i.ancestors[0]!.file.types as { Song: { intro: { length: number } } }).Song.intro.length).sort()).toEqual([30, 31]);
+    // The root's French file is the same for both: written once.
+    expect(rootIos!.locales.fr.file).toBe(rootAndroid!.locales.fr.file);
+  });
+
   it("are needed: a plain export refuses, unless told to skip them", async () => {
     const s = load();
     expect(() => s.export()).toThrow(ExportNeedsPlugins);

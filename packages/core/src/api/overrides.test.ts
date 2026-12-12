@@ -85,6 +85,19 @@ describe("override columns", () => {
     expect(() => s.set("sword", { "damage@>=2": 1 })).toThrow(/name the dimension it bounds, as in contentVersion>=2/);
   });
 
+  it("are applied per variant in the export, the most specific winning", () => {
+    const s = load();
+    s.set("sword", { "damage@clientVersion>=1.4": 15, "damage@ios clientVersion>=1.4": 18, "damage@switch": { $formula: "=BLANK()" } });
+    const files = new Map(s.export({ allowInvalid: true }).map((f) => [f.path, JSON.parse(f.parts.join(""))]));
+    const sword = (v: string) => files.get(files.get(`variants/${v}.json`).packs[0].file).types.Weapon.sword;
+    expect(sword("android+1.0").damage).toBe(10);
+    expect(sword("ios+1.0").damage).toBe(12);
+    expect(sword("android+1.4").damage).toBe(15);
+    expect(sword("ios+2.0").damage).toBe(18);
+    expect(sword("switch+1.0")).not.toHaveProperty("damage"); // taken away (switch from 1.4 on is unsettled: an error, hence allowInvalid)
+    expect(files.get("variants/ios+1.0.json").packs[0].locales.fr.file).toMatch(/^packs\/root\.fr\.[0-9a-f]{16}\.json$/);
+  });
+
   it("read as field@condition, apart from the field's own value", () => {
     const s = load();
     expect(s.get("sword")).toMatchObject({ damage: 10, "damage@ios": 12 });
