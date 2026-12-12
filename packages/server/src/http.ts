@@ -803,6 +803,8 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if ("validating" in r) want(p);
     return c.json(r);
   });
+  /** What experiment arms change on a sheet (§15.6): the grid outlines it. */
+  app.get(`${prefix}/sheets/:sheet/arm-marks`, (c) => c.json(place(c).s.armMarks(c.req.param("sheet")!)));
   /** What a cell defines and names: `?row=&col=`, 0-based. */
   app.get(`${prefix}/sheets/:sheet/ids-at`, (c) => {
     const row = Number(c.req.query("row")), col = Number(c.req.query("col"));

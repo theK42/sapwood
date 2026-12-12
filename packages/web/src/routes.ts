@@ -12,6 +12,8 @@ export type Route =
   | { kind: "schema" }
   /** The variants page (DESIGN §15.8): dimensions' values and their states. */
   | { kind: "variants" }
+  /** The experiments page (DESIGN §15.6). */
+  | { kind: "experiments" }
   | { kind: "commit"; id: string }
   | { kind: "changes"; task: number }
   /** People, tokens, branches and activity: an Admin's. */
@@ -33,6 +35,7 @@ export function routeFromPath(path = location.pathname): Route {
   if (a === "history" && !x) return { kind: "history" };
   if (a === "schema" && !x) return { kind: "schema" };
   if (a === "variants" && !x) return { kind: "variants" };
+  if (a === "experiments" && !x) return { kind: "experiments" };
   if (a === "commits" && x) return { kind: "commit", id: x };
   if (a === "tasks" && /^\d+$/.test(x) && c === "changes") return { kind: "changes", task: Number(x) };
   if (a === "admin") return { kind: "admin", section: (ADMIN_SECTIONS as string[]).includes(x) ? (x as AdminSection) : "people" };
@@ -45,12 +48,12 @@ export function routePath(branch: string, r: Route): string {
   if (r.kind === "admin") return `/branches/${e(branch)}/admin${r.section === "people" ? "" : `/${r.section}`}`;
   if (r.kind === "account") return `/branches/${e(branch)}/account`;
   if (r.kind === "entities") return `/branches/${e(branch)}/entities${r.type === null ? "" : `/${e(r.type)}${r.id === null ? "" : `/${e(r.id)}`}`}`;
-  const rest = { home: "", sheet: `/sheets/${e((r as { id: string }).id)}`, type: `/types/${e((r as { name: string }).name)}`, history: "/history", schema: "/schema", variants: "/variants", commit: `/commits/${e((r as { id: string }).id)}`, changes: `/tasks/${(r as { task: number }).task}/changes` }[r.kind];
+  const rest = { home: "", sheet: `/sheets/${e((r as { id: string }).id)}`, type: `/types/${e((r as { name: string }).name)}`, history: "/history", schema: "/schema", variants: "/variants", experiments: "/experiments", commit: `/commits/${e((r as { id: string }).id)}`, changes: `/tasks/${(r as { task: number }).task}/changes` }[r.kind];
   return `/branches/${e(branch)}${rest}`;
 }
 
 /** The app's tabs (top bar): each page belongs to one. */
-export type Tab = "sheets" | "entities" | "schema" | "variants" | "history" | "admin" | "account";
+export type Tab = "sheets" | "entities" | "schema" | "variants" | "experiments" | "history" | "admin" | "account";
 
 export const TABS: { tab: Tab; label: string; home: Route }[] = [
   { tab: "sheets", label: "Sheets", home: { kind: "home" } },
@@ -58,6 +61,7 @@ export const TABS: { tab: Tab; label: string; home: Route }[] = [
   { tab: "schema", label: "Schema", home: { kind: "schema" } },
   /** Shown when the schema has dimensions. */
   { tab: "variants", label: "Variants", home: { kind: "variants" } },
+  { tab: "experiments", label: "Experiments", home: { kind: "experiments" } },
   { tab: "history", label: "History", home: { kind: "history" } },
   /** Shown to Admins only. */
   { tab: "admin", label: "Admin", home: { kind: "admin", section: "people" } },
@@ -71,6 +75,8 @@ export function tabOf(r: Route): Tab {
       return "schema";
     case "variants":
       return "variants";
+    case "experiments":
+      return "experiments";
     case "history":
     case "commit":
     case "changes":

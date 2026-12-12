@@ -39,7 +39,7 @@ describe("experiments", () => {
     expect(j.$changed).toEqual(["damage", "damage@ios"]);
     expect(s.getInArm("priceTest/pricey", "w1").damage).toBe(10);
     expect(s.experiments().experiments).toEqual([
-      { name: "priceTest", state: "draft", arms: [{ name: "cheap", changed: 1, added: 0, removed: 0, sheets: ["Weapons"] }, { name: "pricey", changed: 0, added: 0, removed: 0, sheets: [] }], errors: 0, warnings: 0 },
+      { name: "priceTest", state: "draft", arms: [{ name: "cheap", changed: 1, added: 0, removed: 0, sheets: [{ id: expect.any(String), name: "Weapons" }] }, { name: "pricey", changed: 0, added: 0, removed: 0, sheets: [] }], errors: 0, warnings: 0 },
     ]);
     expect(codes(s)).toEqual([]);
     // null takes a change back.
@@ -183,5 +183,31 @@ describe("stale arm changes", () => {
     s.setInArm("t/b", "w1", { damage: 6 });
     expect(codes(s)).toEqual([]);
     expect(() => s.setInArm("t/b", "w1", { $confirmed: ["damage@ios"] })).toThrow(/doesn't change damage@ios/);
+  });
+});
+
+describe("arm marks", () => {
+  it("say which base cells an arm changes, and which rows it removes", () => {
+    const s = load();
+    s.createExperiment("t", ["b"]);
+    s.setInArm("t/b", "w1", { damage: 5 });
+    s.removeInArm("t/b", "a1");
+    const weapons = [...s.project.wb.sheets.values()].find((x) => x.name === "Weapons")!;
+    const ammo = [...s.project.wb.sheets.values()].find((x) => x.name === "Ammo")!;
+    const [m] = s.armMarks(weapons.id);
+    expect(m).toMatchObject({ row: weapons.rows.idAt(1), col: weapons.cols.idAt(3), arms: [{ experiment: "t", arm: "b", state: "draft" }] });
+    expect(s.armMarks(ammo.id)).toMatchObject([{ col: ammo.cols.idAt(2), arms: [{ removed: true }] }]);
+  });
+});
+
+describe("copying a field into an arm", () => {
+  it("starts the arm's row with the base's value, or the row alone for a blank field", () => {
+    const s = load();
+    s.createExperiment("t", ["b"]);
+    s.apply([{ op: "copyToArm", arm: "t/b", id: "w1", field: "damage" }]);
+    expect(s.getInArm("t/b", "w1")).toMatchObject({ damage: 10, $changed: ["damage"] });
+    s.apply([{ op: "copyToArm", arm: "t/b", id: "w1", field: "ammo" }]);
+    expect(s.getInArm("t/b", "w1")).toMatchObject({ $changed: ["damage"] }); // blank: the row is there, ammo not changed
+    expect(() => s.apply([{ op: "copyToArm", arm: "t/b", id: "w1", field: "nope" }])).toThrow(/no field nope/);
   });
 });

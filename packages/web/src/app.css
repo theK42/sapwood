@@ -522,6 +522,13 @@ button.link.muted:hover { text-decoration: underline; }
 .variants-values tr.deprecated td { color: var(--muted); }
 .variants-values tr.deprecated td strong { font-weight: 500; }
 .variants-values meter { width: 90px; vertical-align: middle; }
+.experiments-new { padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; }
+.experiments-new h2 { flex-basis: 100%; }
+.experiments-new label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.experiment-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.experiment-arm-actions { white-space: nowrap; text-align: right; }
+.experiment-arm-actions .button + .button { margin-left: 6px; }
+.tag.arm-tag { color: #7c4dbf; border-color: #7c4dbf; background: none; cursor: pointer; }
 .variants-values input[type="date"] { font: inherit; font-size: 12px; }
 .variants-actions { text-align: right; white-space: nowrap; }
 .variants-timeline { list-style: none; display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 12px; padding: 0; }

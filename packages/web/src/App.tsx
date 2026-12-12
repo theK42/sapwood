@@ -2,7 +2,7 @@
 // The branch is in the address (/branches/<name>), so a link or a reload keeps it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type EntityName, type OutlineSentJson, type PackId, type Patch, type Project, type WizardCursor } from "@thek42/sapwood-core";
+import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type EntityName, type OutlineSentJson, type PackId, type Patch, type Project, type RowId, type SheetId, type WizardCursor } from "@thek42/sapwood-core";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";
 import { HeadView, type Source } from "./head.ts";
@@ -22,6 +22,7 @@ import { MovePanel } from "./MovePanel.tsx";
 import { SuggestPanel } from "./SuggestPanel.tsx";
 import { SchemaPage } from "./SchemaPage.tsx";
 import { VariantsPage } from "./Variants.tsx";
+import { ExperimentsPage } from "./Experiments.tsx";
 import { HistoryPanel, type HistoryOf } from "./HistoryPanel.tsx";
 import { WizardPanel } from "./WizardPanel.tsx";
 import { TypeView } from "./TypeView.tsx";
@@ -435,6 +436,8 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     if (sh !== sheet) go(branch, { kind: "sheet", id: sh });
     setJump((j) => ({ sheet: sh, row, col, n: (j?.n ?? 0) + 1 }));
   };
+  /** An experiment arm's row (§15.6), on its sheet. */
+  const openArm = (sh: SheetId, row: RowId) => void source?.reads.rowPos(sh, row).then((pos) => pos !== null && goTo(sh, pos, null));
   const findRefs = (id: string, type?: string) => setSide(type ? { kind: "refs", id, type } : { kind: "refs", id });
   /** A search hit: an entity or a type on the entity page, a sheet, a cell on its sheet; or the other way (`other`). */
   const openHit = (h: Hit | CellHit, other: boolean) => {
@@ -620,6 +623,16 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           moveEntities={moveEntities}
           history={showHistory}
           runWizard={runWizard}
+          openArm={openArm}
+          changeInArm={(sh, row, patch) =>
+            void apply([patch]).then(async (why) => {
+              if (why) return setNotice(why);
+              const arm = (patch as { arm: string }).arm;
+              const m = (await source.reads.armMarks(sh)).filter((x) => x.row === row).flatMap((x) => x.arms).find((a) => `${a.experiment}/${a.arm}` === arm);
+              if (m) openArm(m.sheet, m.row);
+            })
+          }
+          openExperiments={() => go(branch, { kind: "experiments" })}
         />
       ) : route.kind === "type" && source ? (
         <TypeView
@@ -679,6 +692,8 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
         />
       ) : route.kind === "variants" ? (
         <VariantsPage source={source} canEdit={editHere && (me.role === "developer" || me.role === "admin")} apply={applyOnServer} back={() => go(branch)} openSchema={() => go(branch, { kind: "schema" })} />
+      ) : route.kind === "experiments" ? (
+        <ExperimentsPage source={source} canEdit={editHere} apply={apply} back={() => go(branch)} openSheet={(id) => go(branch, { kind: "sheet", id })} />
       ) : route.kind === "admin" ? (
         <AdminPage api={api} me={me} branch={branch} changed={countAsking} section={route.section} go={(section) => go(branch, { kind: "admin", section })} href={(section) => routePath(branch, { kind: "admin", section })} back={() => go(branch)} />
       ) : route.kind === "account" ? (

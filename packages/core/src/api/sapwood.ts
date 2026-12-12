@@ -108,11 +108,21 @@ export interface ExperimentsJson {
     name: string;
     state: "draft" | "live";
     /** Each arm besides control: how many entities it changes, adds and removes, and its sheets. */
-    arms: { name: string; changed: number; added: number; removed: number; sheets: string[] }[];
+    arms: { name: string; changed: number; added: number; removed: number; sheets: { id: SheetId; name: string }[] }[];
     /** Issues on its arms' sheets, overlaps with other live experiments among them. */
     errors: number;
     warnings: number;
   }[];
+}
+
+/**
+ * A base cell an experiment arm changes, or the ID cell of an entity an arm removes (§15.6): the
+ * grid outlines it, and its menu opens the arm's row.
+ */
+export interface ArmMarkJson {
+  row: RowId;
+  col: ColId;
+  arms: { experiment: string; arm: string; state: "draft" | "live"; removed?: true; sheet: SheetId; row: RowId }[];
 }
 
 /** One line of a patch file (`sapwood apply patch.jsonl`). */
@@ -159,7 +169,9 @@ export type Patch =
   /** Write an arm into the base and end its experiment (§15.6). */
   | { op: "promoteArm"; experiment: string; arm: string }
   /** End an experiment, dropping its arms. */
-  | { op: "discardExperiment"; experiment: string };
+  | { op: "discardExperiment"; experiment: string }
+  /** Start changing a base field in an arm: its row there, with the field as the base has it (`damage`, or an override, `damage@ios`). */
+  | { op: "copyToArm"; arm: string; id: string; type?: string; field: string };
 
 /** What importing a translator's file did (§15.5). Lists are of the first 200. */
 export interface TranslationImport {
@@ -1328,7 +1340,7 @@ export class Sapwood {
           const counts = { changed: kinds.changed.size, added: kinds.added.size, removed: kinds.removed.size };
           const mine = [...this.project.doc.sheets.values()].filter((s) => s.kind === "arm" && s.pack === a.id);
           for (const s of mine) sheets.add(s.id);
-          return { name: a.name, ...counts, sheets: mine.map((s) => s.name) };
+          return { name: a.name, ...counts, sheets: mine.map((s) => ({ id: s.id, name: s.name })) };
         });
         const own = issues.filter((i) => i.at && sheets.has(i.at.sheet));
         const errors = own.filter((i) => i.level === "error").length;
@@ -1447,6 +1459,28 @@ export class Sapwood {
     }, false, true);
   }
 
+  /**
+   * Start changing a base field in an arm (§15.6): the entity's row there, with the field as the
+   * base has it, to edit in the arm's sheet. A blank field gives the row alone.
+   */
+  copyToArm(spec: string, id: string, field: string, opts: { type?: string } = {}): Change {
+    const { arm } = this.armNamed(spec);
+    const known = this.armEntity(arm, id, opts.type);
+    const main = mainRow(this.schema, this.baseRows(known.id, known.type));
+    if (!main) throw new ApiError("not-found", `${known.id} is new in ${spec}: change it on the arm's sheet`);
+    const v = (this.entityJson(main) as Record<string, JsonValue>)[field];
+    const value = v !== null && typeof v === "object" && !Array.isArray(v) && "$formula" in v ? { $formula: v.$formula } : v;
+    if (value !== undefined && value !== null) return this.setInArm(spec, known.id, { [field]: value }, { type: known.type });
+    const at = field.indexOf("@");
+    const def = this.schema.types.get(known.type)?.fieldByName.get(at < 0 ? field : field.slice(0, at))?.def;
+    if (!def) throw new ApiError("not-found", `${known.type} has no field ${field}`);
+    const cond = at < 0 || isLocaleSpec(this.schema, def, field.slice(at + 1)) ? undefined : field.slice(at + 1).trim();
+    return this.write(() => {
+      this.armRowFor(arm, known.id, known.type, cond, known.sheetName);
+      return { ops: [] };
+    }, false, true);
+  }
+
   /** A new entity in an arm (§15.6): it exists only there, in the root pack. */
   createInArm(spec: string, type: string, fields: Record<string, JsonValue>): Change {
     return this.write(() => {
@@ -1514,6 +1548,36 @@ export class Sapwood {
   /** The base's rows of an ID (and type), active. */
   private baseRows(id: string, type?: string): Entity[] {
     return [...ofTypes(this.schema, entitiesWithId(this.project, id), type)].filter((e) => e.active);
+  }
+
+  /** What experiment arms change on a base sheet (§15.6), cell by cell. */
+  armMarks(sheet: SheetId): ArmMarkJson[] {
+    const marks = new Map<string, ArmMarkJson>();
+    if (!this.project.doc.experiments.size) return [];
+    const s = this.project.wb.sheet(sheet);
+    for (const x of this.project.doc.experiments.values())
+      for (const a of x.arms)
+        for (const { entity: e } of this.project.armRows(a.id)) {
+          if (!e?.active || e.id === null) continue;
+          const main = mainRow(this.schema, this.baseRows(e.id, e.type));
+          if (!main || main.at.sheet !== sheet) continue;
+          const add = (col: ColId, removed: boolean) => {
+            const k = `${main.at.row}|${col}`;
+            const m = marks.get(k) ?? marks.set(k, { row: main.at.row, col, arms: [] }).get(k)!;
+            if (m.arms.some((y) => y.experiment === x.name && y.arm === a.name)) return;
+            m.arms.push({ experiment: x.name, arm: a.name, state: x.state, ...(removed ? { removed: true as const } : {}), sheet: e.at.sheet, row: e.at.row });
+          };
+          if (e.removed) {
+            if (s.cols.length > 1) add(s.cols.idAt(2), true); // its ID cell
+            continue;
+          }
+          for (const [name, entry] of e.fields) {
+            if (entry.value === undefined && !entry.formula) continue;
+            const c = main.fields.get(name)?.cells[0];
+            if (c?.col) add(c.col, false);
+          }
+        }
+    return [...marks.values()];
   }
 
   /** An arm's rows of an ID (and type). */
@@ -2404,6 +2468,8 @@ export class Sapwood {
         return this.promoteArm(p.experiment, p.arm);
       case "discardExperiment":
         return this.discardExperiment(p.experiment);
+      case "copyToArm":
+        return this.copyToArm(p.arm, p.id, p.field, p.type === undefined ? {} : { type: p.type });
       case "create": {
         if (p.arm !== undefined) return this.createInArm(p.arm, p.type, p.fields);
         const where: Placement = {};
