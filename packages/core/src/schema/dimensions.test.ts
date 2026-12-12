@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveSchema } from "./resolve.ts";
 import { formatSchema, parseSchema } from "./yaml.ts";
-import { contains, EVERYWHERE, formatCondition, intersect, isEverywhere, parseCondition, sameCondition, type Condition } from "./condition.ts";
+import { contains, EVERYWHERE, formatCondition, intersect, isEverywhere, parseCondition, sameCondition, uncovered, type Condition } from "./condition.ts";
 
 const YAML = `
 dimensions:
@@ -109,7 +109,7 @@ describe("platform, clientVersion and other dimensions", () => {
     expect(parseSchema(text).schema).toEqual(schema);
     const r = rs();
     expect(r.dimensions.map((d) => d.name)).toEqual(["platform", "clientVersion", "tutorial"]);
-    expect(r.ordered?.name).toBe("clientVersion");
+    expect(r.dimensions.filter((d) => d.ordered).map((d) => d.name)).toEqual(["clientVersion"]);
     expect(r.dimensionOf.get("ios")?.name).toBe("platform");
     expect(r.dimensionOf.get("tutorialDone")?.name).toBe("tutorial");
   });
@@ -129,14 +129,14 @@ dimensions:
     expect(p).toContainEqual("dimensions.platform.fallback: Only locale falls back: where platform has no override, the base value holds");
     expect(p).toContainEqual('dimensions.store.values: "ios" is a value of platform too: a condition names a value alone, so each may be in only one dimension');
     expect(p).toContainEqual('dimensions.platform.values: "fr" is a locale too: in name@fr, it has to be one or the other');
-    expect(p).toContainEqual("dimensions.build.ordered: Only one dimension can be ordered, and clientVersion already is: >=1.4 has to say which it bounds");
+    expect(p.filter((x) => x.startsWith("dimensions.build"))).toEqual([]); // several may be ordered: a bound names its own
     expect(problems("dimensions: { v: { ordered: true, values: [1.0, 1.4] } }")).toContainEqual('dimensions.v.values: Quote versions, so 1.10 stays 1.10: ["1.0", "1.4"]');
   });
 
   it("can be declared by a field of any type, but not the ordered one", () => {
     expect(problems(VARIANTS.replace("x: int", "x: { type: int, varies: [platform] }"))).toEqual([]);
     expect(problems(VARIANTS.replace("x: int", "x: { type: int, varies: [platform, clientVersion] }"))).toEqual([
-      "types.A.fields.x.varies: clientVersion is ordered: its overrides are ranges, added as columns such as x@>=2.0, not declared",
+      "types.A.fields.x.varies: clientVersion is ordered: its overrides are ranges, added as columns such as x@clientVersion>=2.0, not declared",
     ]);
   });
 
@@ -147,21 +147,28 @@ dimensions:
       return "error" in c ? c.error : formatCondition(r, c.condition);
     };
     expect(read("ios")).toBe("ios");
-    expect(read(">=1.4")).toBe(">=1.4");
-    expect(read("  ≥1.4   ios ")).toBe("ios >=1.4");
-    expect(read("<2.0 >=1.0 tutorialDone android")).toBe("android tutorialDone >=1.0 <2.0");
+    expect(read("clientVersion>=1.4")).toBe("clientVersion>=1.4");
+    expect(read("  clientVersion≥1.4   ios ")).toBe("ios clientVersion>=1.4");
+    expect(read("clientVersion<2.0 clientVersion>=1.0 tutorialDone android")).toBe("android tutorialDone clientVersion>=1.0 clientVersion<2.0");
     expect(read("")).toBe("");
     expect(read("ios android")).toBe("ios and android are both platforms: a condition holds for one of each");
-    expect(read("1.4")).toBe("1.4: say >=1.4 for from 1.4 on, or <1.4 for before it");
-    expect(read(">=1.5")).toBe('"1.5" isn\'t a clientVersion: it\'s one of 1.0, 1.4, 2.0');
-    expect(read(">=")).toBe(">=: name a clientVersion, as in >=2.0");
-    expect(read(">1.4")).toBe(">1.4: a bound is >= (from a version on) or < (before it)");
-    expect(read(">=1.0 >=1.4")).toBe(">=1.4: there's already a >= bound");
-    expect(read(">=2.0 <1.4")).toBe(">=2.0 <1.4 is never: the range is empty");
+    expect(read("1.4")).toBe("1.4: say clientVersion>=1.4 for from 1.4 on, or clientVersion<1.4 for before it");
+    expect(read("clientVersion>=1.5")).toBe('"1.5" isn\'t a clientVersion: it\'s one of 1.0, 1.4, 2.0');
+    expect(read("clientVersion>=")).toBe("clientVersion>=: name a clientVersion, as in clientVersion>=2.0");
+    // The dimension is named, even when it's the only ordered one.
+    expect(read(">=1.4")).toBe(">=1.4: name the dimension it bounds, as in clientVersion>=1.4");
+    expect(read("<2.0 ios")).toBe("<2.0: name the dimension it bounds, as in clientVersion<2.0");
+    expect(read("clientVersion >=1.4")).toBe("clientVersion: give it a bound, with no spaces, as in clientVersion>=2.0");
+    expect(read("platform>=ios")).toBe("platform>=ios: platform isn't ordered, so it has no ranges: name one of its values, as in ios");
+    expect(read("build>=1.4")).toBe("build>=1.4: the schema has no build dimension: its ordered one is clientVersion");
+    expect(read("platform")).toBe("platform is a dimension: name one of its values, as in ios");
+    expect(read("clientVersion>1.4")).toBe("clientVersion>1.4: a bound is >= (from a value on) or < (before it), after the dimension's name, with no spaces: clientVersion>=2.0");
+    expect(read("clientVersion>=1.0 clientVersion>=1.4")).toBe("clientVersion>=1.4: there's already a clientVersion>= bound");
+    expect(read("clientVersion>=2.0 clientVersion<1.4")).toBe("clientVersion>=2.0 clientVersion<1.4 is never: the range is empty");
     expect(read("fr")).toBe("fr is a locale: a translation is a column, as in displayName@fr");
     expect(read("xbox")).toBe('"xbox" isn\'t a value of any dimension: try ios, android, switch, tutorialDone, or a locale, such as fr');
     const noOrder = resolveSchema(parseSchema("dimensions: { platform: { values: [ios] } }").schema);
-    expect(parseCondition(noOrder, ">=1.4")).toEqual({ error: ">=1.4: the schema has no ordered dimension, such as clientVersion, for it to bound" });
+    expect(parseCondition(noOrder, "clientVersion>=1.4")).toEqual({ error: "clientVersion>=1.4: the schema has no clientVersion dimension" });
   });
 
   it("compares conditions: containment and overlap", () => {
@@ -172,18 +179,59 @@ dimensions:
       return x.condition;
     };
     const fmt = (x: Condition | null) => (x ? formatCondition(r, x) : null);
-    expect(contains(EVERYWHERE, c("ios >=1.4"))).toBe(true);
-    expect(contains(c("ios"), c("ios >=1.4"))).toBe(true);
-    expect(contains(c("ios >=1.4"), c("ios"))).toBe(false);
-    expect(contains(c(">=1.0"), c(">=1.4 <2.0"))).toBe(true);
-    expect(contains(c(">=1.4"), c(">=1.0"))).toBe(false);
-    expect(contains(c("<2.0"), c("<1.4"))).toBe(true);
-    expect(contains(c("<1.4"), c(">=1.0"))).toBe(false);
-    expect(fmt(intersect(c("ios"), c(">=1.4")))).toBe("ios >=1.4");
-    expect(fmt(intersect(c(">=1.0 <2.0"), c(">=1.4")))).toBe(">=1.4 <2.0");
+    expect(contains(EVERYWHERE, c("ios clientVersion>=1.4"))).toBe(true);
+    expect(contains(c("ios"), c("ios clientVersion>=1.4"))).toBe(true);
+    expect(contains(c("ios clientVersion>=1.4"), c("ios"))).toBe(false);
+    expect(contains(c("clientVersion>=1.0"), c("clientVersion>=1.4 clientVersion<2.0"))).toBe(true);
+    expect(contains(c("clientVersion>=1.4"), c("clientVersion>=1.0"))).toBe(false);
+    expect(contains(c("clientVersion<2.0"), c("clientVersion<1.4"))).toBe(true);
+    expect(contains(c("clientVersion<1.4"), c("clientVersion>=1.0"))).toBe(false);
+    expect(fmt(intersect(c("ios"), c("clientVersion>=1.4")))).toBe("ios clientVersion>=1.4");
+    expect(fmt(intersect(c("clientVersion>=1.0 clientVersion<2.0"), c("clientVersion>=1.4")))).toBe("clientVersion>=1.4 clientVersion<2.0");
     expect(fmt(intersect(c("ios"), c("android")))).toBeNull();
-    expect(fmt(intersect(c("<1.4"), c(">=1.4")))).toBeNull();
+    expect(fmt(intersect(c("clientVersion<1.4"), c("clientVersion>=1.4")))).toBeNull();
     expect(isEverywhere(c(""))).toBe(true);
-    expect(sameCondition(c("ios >=1.4"), c(">=1.4 ios"))).toBe(true);
+    expect(sameCondition(c("ios clientVersion>=1.4"), c("clientVersion>=1.4 ios"))).toBe(true);
+  });
+
+  describe("with two ordered dimensions", () => {
+    const two = resolveSchema(parseSchema(`
+dimensions:
+  platform: { values: [ios, android] }
+  clientVersion: { ordered: true, values: ["1.0", "1.4", "2.0"] }
+  contentVersion: { ordered: true, values: ["1", "2", "3"] }
+`).schema);
+    const c = (text: string) => {
+      const x = parseCondition(two, text);
+      if ("error" in x) throw new Error(x.error);
+      return x.condition;
+    };
+    const fmt = (x: Condition | null) => (x ? formatCondition(two, x) : null);
+
+    it("resolves both, and bounds each by name", () => {
+      expect(two.issues).toEqual([]);
+      expect(fmt(c("contentVersion>=2 ios clientVersion<2.0"))).toBe("ios clientVersion<2.0 contentVersion>=2");
+      expect(c("clientVersion>=1.4 contentVersion<3")).toEqual({ is: {}, ranges: { clientVersion: { from: 1 }, contentVersion: { until: 2 } } });
+      const err = (t: string) => (parseCondition(two, t) as { error: string }).error;
+      expect(err(">=2")).toBe(">=2: name the dimension it bounds, as in contentVersion>=2");
+      expect(err("1.4")).toBe("1.4: say clientVersion>=1.4 for from 1.4 on, or clientVersion<1.4 for before it");
+      expect(err("contentVersion>=1.4")).toBe('"1.4" isn\'t a contentVersion: it\'s one of 1, 2, 3');
+      expect(err("build>=1")).toBe("build>=1: the schema has no build dimension: its ordered ones are clientVersion, contentVersion");
+    });
+
+    it("compares ranges of each apart", () => {
+      expect(contains(c("clientVersion>=1.4"), c("clientVersion>=1.4 contentVersion>=2"))).toBe(true);
+      expect(contains(c("contentVersion>=2"), c("clientVersion>=1.4"))).toBe(false);
+      expect(fmt(intersect(c("clientVersion>=1.4"), c("contentVersion<3")))).toBe("clientVersion>=1.4 contentVersion<3");
+      expect(fmt(intersect(c("contentVersion>=3"), c("contentVersion<3")))).toBeNull();
+      expect(sameCondition(c("clientVersion>=1.4 contentVersion>=2"), c("contentVersion>=2 clientVersion>=1.4"))).toBe(true);
+      expect(isEverywhere(c("contentVersion>=1"))).toBe(false);
+    });
+
+    it("finds what overrides of each leave uncovered", () => {
+      expect(uncovered(two, EVERYWHERE, [c("clientVersion>=1.4"), c("clientVersion<1.4")])).toBeNull();
+      expect(fmt(uncovered(two, EVERYWHERE, [c("clientVersion>=1.4"), c("contentVersion<3")]))).toBe("clientVersion<1.4 contentVersion>=3");
+      expect(uncovered(two, c("ios"), [c("ios contentVersion<2"), c("contentVersion>=2")])).toBeNull();
+    });
   });
 });

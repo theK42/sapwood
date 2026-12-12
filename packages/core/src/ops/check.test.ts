@@ -47,7 +47,7 @@ describe("checkOps", () => {
     const layout = [
       { col: "c3", field: "f1", path: [] },
       { col: "c4", field: "f1", path: [], locale: "fr" },
-      { col: "c5", field: "f2", path: [], condition: "ios >=1.4" },
+      { col: "c5", field: "f2", path: [], condition: "ios clientVersion>=1.4" },
     ];
     expect(checkOps([{ kind: "setLayout", sheet: "s1", type: "Weapon", layout }])).toEqual([{ kind: "setLayout", sheet: "s1", type: "Weapon", layout }]);
     refused([{ kind: "setLayout", sheet: "s1", type: "Weapon", layout: [{ col: "c5", field: "f2", path: [], condition: 3 }] }], /layout\[0\]\.condition: expected text/);

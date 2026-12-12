@@ -389,14 +389,14 @@ types:
 `).schema);
 
   it("split at the = that isn't a condition's, keep a version's dots, and read the field's type", () => {
-    expect(assignments(schema, "Weapon", ["damage@>=1.4=6", "damage@ios >=1.4=7", "damage@switch==BLANK()", "label@fr=Épée", "damage@ios="])).toEqual({
-      "damage@>=1.4": 6,
-      "damage@ios >=1.4": 7,
+    expect(assignments(schema, "Weapon", ["damage@clientVersion>=1.4=6", "damage@ios clientVersion>=1.4=7", "damage@switch==BLANK()", "label@fr=Épée", "damage@ios="])).toEqual({
+      "damage@clientVersion>=1.4": 6,
+      "damage@ios clientVersion>=1.4": 7,
       "damage@switch": { $formula: "=BLANK()" },
       "label@fr": "Épée",
       "damage@ios": null,
     });
-    expect(assignments(schema, "Weapon", ["$where=>=1.4"])).toEqual({ $where: ">=1.4" });
+    expect(assignments(schema, "Weapon", ["$where=clientVersion>=1.4"])).toEqual({ $where: "clientVersion>=1.4" });
     expect(assignments(schema, "Weapon", ["$where="])).toEqual({ $where: "" });
   });
 });

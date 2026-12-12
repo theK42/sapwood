@@ -173,7 +173,7 @@ export function FormPanel(p: Props) {
                 </label>
                 {!readOnly && (
                   <p className="muted small vf-hint">
-                    {(e.where?.length ?? 0) > 1 ? "It exists in several places, a row for each: change them in the sheet." : "Where it exists, such as >=1.4 or ios; blank for everywhere."}
+                    {(e.where?.length ?? 0) > 1 ? "It exists in several places, a row for each: change them in the sheet." : "Where it exists, such as clientVersion>=1.4 or ios; blank for everywhere."}
                   </p>
                 )}
               </div>
@@ -289,7 +289,7 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
 }
 
 /**
- * A field's overrides (DESIGN §15.2): its value where a condition holds (`ios`, `>=1.4`), each
+ * A field's overrides (DESIGN §15.2): its value where a condition holds (`ios`, `clientVersion>=1.4`), each
  * written as `name@condition`. One written =BLANK() takes the value away there. Add makes one
  * from the field's value as it is, to change from there.
  */
@@ -335,7 +335,7 @@ function Overrides(p: { schema: ResolvedSchema; def: FieldDef; base: unknown; li
             value={adding}
             spellCheck={false}
             aria-label={`Add an override of ${def.name}: where it holds`}
-            placeholder={`where: ${p.schema.dimensions.map((d) => (d.ordered ? `>=${d.values[d.values.length - 1]}` : d.values[0])).join(" or ")}`}
+            placeholder={`where: ${p.schema.dimensions.map((d) => (d.ordered ? `${d.name}>=${d.values[d.values.length - 1]}` : d.values[0])).join(" or ")}`}
             onChange={(e) => setAdding(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && add()}
           />

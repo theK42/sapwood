@@ -871,7 +871,7 @@ export class Sapwood {
 
   /**
    * Add a translation or override column for a field of a type on a sheet (§15.2, §15.5):
-   * `displayName@fr`, `price@ios`, `price@>=1.4`, placed just after the field's columns. Its
+   * `displayName@fr`, `price@ios`, `price@clientVersion>=1.4`, placed just after the field's columns. Its
    * cells start blank, which is no translation and no override. Refused if the sheet has it.
    */
   addVariantColumn(sheet: string, type: string, spec: string, where: { pack?: string } = {}): Change {
@@ -2224,7 +2224,7 @@ export class Sapwood {
     return ops;
   }
 
-  /** `field@x`: a translation (`displayName@fr`) or an override (`damage@ios >=1.4`). */
+  /** `field@x`: a translation (`displayName@fr`) or an override (`damage@ios clientVersion>=1.4`). */
   private overlayOps(e: Entity, spec: string, value: JsonValue, fields: Record<string, JsonValue>, force: boolean): Op[] {
     const at = spec.indexOf("@");
     const def = this.schema.types.get(e.type)!.fieldByName.get(spec.slice(0, at))?.def;
@@ -2524,7 +2524,7 @@ export class Sapwood {
    */
   private whereOf(v: JsonValue): Condition | null {
     const list = v === null ? [] : typeof v === "string" ? [v] : Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null;
-    if (list === null) throw new ApiError("bad-value", '$where is where the entity exists: a condition, such as ">=1.4" or "ios", or null for everywhere');
+    if (list === null) throw new ApiError("bad-value", '$where is where the entity exists: a condition, such as "clientVersion>=1.4" or "ios", or null for everywhere');
     const texts = list.map((x) => x.trim()).filter((x) => x !== "");
     if (texts.length > 1) throw new ApiError("bad-value", `$where is one condition: an entity in several places (${texts.join(", ")}) is a row for each, written in the sheet`);
     if (!texts.length) return null;

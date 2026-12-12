@@ -71,7 +71,7 @@ Data (on a server: reads show your current task, writes go into it)
                                   $id=… renames, $active=false comments out,
                                   name@fr=… is a translation, and
                                   $confirmed=name@fr,… says ones still stand;
-                                  damage@ios=…, "damage@ios >=1.4=…" an override,
+                                  damage@ios=…, "damage@ios clientVersion>=1.4=…" an override,
                                   =BLANK() one taking the value away;
                                   "$where=>=1.4" where it exists ($where= everywhere)
   create <type> <id> [<field>=<value>…] [--sheet <s>] [--pack <p>] [--after <id> [--after-type <t>]]

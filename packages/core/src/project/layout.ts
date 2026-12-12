@@ -6,7 +6,7 @@
 //  - one sub-field of a flattened struct (`price.amount`);
 //  - one element of a list spread over repeated columns (`projectiles[0]`);
 //  - a localized field's text in one locale other than the base (`displayName@fr`, §15.5);
-//  - a field's override where a condition holds (`damage@ios`, `next@>=1.4`, §15.2).
+//  - a field's override where a condition holds (`damage@ios`, `next@clientVersion>=1.4`, §15.2).
 //
 // Translation and override columns are read apart: `sheetLayout` leaves them out, so
 // everything that reads a field's value (entities, formulas, validation) reads its base.
@@ -30,7 +30,7 @@ export interface LayoutColumn {
   index?: number;
   /** A translation: the field's text in this locale (never the base). */
   locale?: string;
-  /** An override: the field's value where this condition holds, as written (`ios >=1.4`). */
+  /** An override: the field's value where this condition holds, as written (`ios clientVersion>=1.4`). */
   condition?: string;
 }
 
@@ -155,13 +155,13 @@ export function isLocaleSpec(schema: ResolvedSchema, def: FieldDef, x: string): 
   return isTranslatable(def.type) && schema.locale !== null && schema.dimensions.length === 0 && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x);
 }
 
-/** An override's condition for a field, as it's written (`ios >=1.4`), or why it's no condition. */
+/** An override's condition for a field, as it's written (`ios clientVersion>=1.4`), or why it's no condition. */
 export function readOverride(schema: ResolvedSchema, def: FieldDef, text: string): { text: string; condition: Condition } | { error: string } {
   const r = parseCondition(schema, text);
   if ("error" in r) return r;
   if (isEverywhere(r.condition)) {
     const d = schema.dimensions[0];
-    return { error: `name where it holds, as in ${def.name}@${d ? (d.ordered ? `>=${d.values.at(-1)}` : d.values[0]) : "ios"}` };
+    return { error: `name where it holds, as in ${def.name}@${d ? (d.ordered ? `${d.name}>=${d.values.at(-1)}` : d.values[0]) : "ios"}` };
   }
   return { text: formatCondition(schema, r.condition), condition: r.condition };
 }
@@ -256,7 +256,7 @@ export function translationColumns(schema: ResolvedSchema, sheet: Pick<SheetDoc,
 export interface OverrideColumn {
   col: ColId;
   field: string;
-  /** As written: `ios >=1.4`. */
+  /** As written: `ios clientVersion>=1.4`. */
   text: string;
   condition: Condition;
 }

@@ -847,7 +847,7 @@ function SheetMenu(p: {
   const variantItems = !vdef ? [] : (() => {
     const have = new Set(Array.from({ length: Math.max(0, g.liveCols - 2) }, (_, i) => g.columnName(p.columnType, i + 2)));
     const missing = schema.locale && isTranslatable(vdef.type) ? schema.locale.others.filter((l) => !have.has(`${vdef.name}@${l}`)) : [];
-    const example = schema.dimensions.map((d) => (d.ordered ? `>=${d.values.at(-1)}` : d.values[0])).join(" or ");
+    const example = schema.dimensions.map((d) => (d.ordered ? `${d.name}>=${d.values.at(-1)}` : d.values[0])).join(" or ");
     return [
       ...(schema.dimensions.length ? [<AddOverride key="override" field={vdef.name} placeholder={example} run={(w) => addColumn(`${vdef.name}@${w}`)} />] : []),
       ...(missing.length ? [<AddTranslation key="translation" field={vdef.name} locales={missing} run={(l) => addColumn(`${vdef.name}@${l}`)} />] : []),

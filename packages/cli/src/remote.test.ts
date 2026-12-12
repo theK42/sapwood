@@ -331,12 +331,12 @@ describe("the sapwood command, on a server", () => {
     expect(varying).toContain("varies: [platform] }");
     writeFileSync(join(ada.dir, "edited.yaml"), varying);
     expect((await ada.sw("schema", "apply", "edited.yaml")).out).toBe("Schema updated (task 1).");
-    const r = await ada.sw("set", "a1", "speed@ios=700", "speed@>=1.4=800");
+    const r = await ada.sw("set", "a1", "speed@ios=700", "speed@clientVersion>=1.4=800");
     expect(r.err).toBe("");
-    expect(r.out).toBe("Set speed@ios, speed@>=1.4 on a1 (task 1).");
-    expect(await ada.json("get", "a1")).toMatchObject({ "speed@ios": 700, "speed@>=1.4": 800 });
-    expect((await ada.sw("validate")).out).toContain("speed@ios and speed@>=1.4 both hold for ios >=1.4");
-    expect((await ada.sw("set", "a1", "speed@ios >=1.4=750")).code).toBe(0);
+    expect(r.out).toBe("Set speed@ios, speed@clientVersion>=1.4 on a1 (task 1).");
+    expect(await ada.json("get", "a1")).toMatchObject({ "speed@ios": 700, "speed@clientVersion>=1.4": 800 });
+    expect((await ada.sw("validate")).out).toContain("speed@ios and speed@clientVersion>=1.4 both hold for ios clientVersion>=1.4");
+    expect((await ada.sw("set", "a1", "speed@ios clientVersion>=1.4=750")).code).toBe(0);
     // Damage declares nothing: its override is a number all the same.
     expect((await ada.sw("set", "w1", "damage@switch=12.5")).out).toBe("Set damage@switch on w1 (task 1).");
     expect((await ada.json("get", "w1"))["damage@switch"]).toBe(12.5);

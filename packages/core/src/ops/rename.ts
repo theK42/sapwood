@@ -230,7 +230,7 @@ function hitAt(schema: ResolvedSchema, type: FieldType, value: unknown, sp: Span
 export function renameIdWrites(doc: Doc, from: string, to: string, type?: string): CellWrite[] {
   const schema = resolvedSchema(doc);
   return rewriteCells(doc, (slot) => {
-    // Its override rows (`s3@>=1.4`, §15.3) go with it.
+    // Its override rows (`s3@clientVersion>=1.4`, §15.3) go with it.
     if (slot.at === "id") return type !== undefined && slot.type !== type ? null : slot.text === from ? to : slot.text.startsWith(`${from}@`) ? to + slot.text.slice(from.length) : null;
     if (slot.at === "value") return rewriteRefs(schema, slot.type, slot.text, from, to, type);
     return null;

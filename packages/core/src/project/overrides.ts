@@ -1,14 +1,14 @@
 // Override columns (DESIGN §15.2): a field's value where a condition holds, each in a column of
-// its own on the entity's sheet (`damage@ios`, `next@>=1.4`, layout.ts).
+// its own on the entity's sheet (`damage@ios`, `next@clientVersion>=1.4`, layout.ts).
 //
 // A blank cell is no override: the base holds there. An override that takes the value away is
 // written =BLANK(), a formula, so it's visible and deliberate. Where several overrides of a
-// field hold, the most specific wins: `ios >=1.4` beats `ios`. Two that overlap with neither
+// field hold, the most specific wins: `ios clientVersion>=1.4` beats `ios`. Two that overlap with neither
 // inside the other leave the overlap unsettled until an override for it is added; validation
 // reports that (validate.ts), and `valueIn` says so rather than pick one.
 
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
-import { contains, formatCondition, intersect, parseCondition, sameCondition, type Condition } from "../schema/condition.ts";
+import { contains, formatCondition, intersect, parseCondition, rangesOf, sameCondition, type Condition } from "../schema/condition.ts";
 import type { FieldDef } from "../schema/model.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
 import { overrideColumns } from "./layout.ts";
@@ -17,7 +17,7 @@ import { parseCell, type FieldValue } from "./values.ts";
 
 export interface Override {
   field: FieldDef;
-  /** As written: `ios >=1.4`. */
+  /** As written: `ios clientVersion>=1.4`. */
   text: string;
   condition: Condition;
   col: ColId;
@@ -59,18 +59,22 @@ export function rowOverrides(project: Project, sheet: SheetId, row: RowId, type:
 
 /**
  * Where a player is: a value of each unordered dimension (`{ platform: "ios" }`), and a place
- * in the ordered one's values. A dimension left out matches only overrides that don't name it.
+ * in each ordered one's values (`{ clientVersion: 1 }`). A dimension left out matches only
+ * overrides that don't name it.
  */
 export interface Context {
   is: Record<string, string>;
-  version?: number;
+  at?: Record<string, number>;
 }
 
 /** Whether a condition holds for a player in `ctx`. */
 export function holds(c: Condition, ctx: Context): boolean {
   for (const [d, v] of Object.entries(c.is)) if (ctx.is[d] !== v) return false;
-  if (c.from !== undefined && (ctx.version === undefined || ctx.version < c.from)) return false;
-  if (c.until !== undefined && (ctx.version === undefined || ctx.version >= c.until)) return false;
+  for (const [d, r] of Object.entries(rangesOf(c))) {
+    const at = ctx.at?.[d];
+    if (r.from !== undefined && (at === undefined || at < r.from)) return false;
+    if (r.until !== undefined && (at === undefined || at >= r.until)) return false;
+  }
   return true;
 }
 
@@ -107,13 +111,13 @@ export function unsettled(overrides: readonly Override[]): { a: Override; b: Ove
 
 const rowConditions = new WeakMap<ResolvedSchema, Map<string, { condition: Condition } | { error: string }>>();
 
-/** An override row's condition (`s3@>=1.4`'s `>=1.4`), read, or what's wrong with it. */
+/** An override row's condition (`s3@clientVersion>=1.4`'s `clientVersion>=1.4`), read, or what's wrong with it. */
 export function rowCondition(schema: ResolvedSchema, text: string): { condition: Condition } | { error: string } {
   let m = rowConditions.get(schema);
   if (!m) rowConditions.set(schema, (m = new Map()));
   let r = m.get(text);
   if (!r) {
-    if (text === "") r = { error: "write where the row holds after the @, as in s3@>=1.4" };
+    if (text === "") r = { error: "write where the row holds after the @, as in s3@clientVersion>=1.4" };
     else if (!schema.dimensions.length) r = { error: "the schema has no dimensions, so an ID can't have an @ condition" };
     else r = parseCondition(schema, text);
     m.set(text, r);

@@ -47,10 +47,8 @@ export interface ResolvedSchema {
   schema: Schema;
   /** The locales, if the schema declares them. */
   locale: ResolvedLocale | null;
-  /** The other dimensions, in the schema's order: what a condition (`ios >=1.4`) is written in. */
+  /** The other dimensions, in the schema's order: what a condition (`ios clientVersion>=1.4`) is written in. */
   dimensions: ResolvedDimension[];
-  /** The ordered dimension, if there is one: what `>=1.4` and `<2.0` bound. */
-  ordered: ResolvedDimension | null;
   /** Each unordered dimension's values, to the dimension: a condition names `ios`, not `platform=ios`. */
   dimensionOf: Map<string, ResolvedDimension>;
   types: Map<string, ResolvedType>;
@@ -75,7 +73,6 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     enums: new Map(),
     locale: null,
     dimensions: [],
-    ordered: null,
     dimensionOf: new Map(),
     issues,
   };
@@ -128,11 +125,7 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       if (d.fallback !== undefined) issue(`${p}.fallback`, `Only locale falls back: where ${d.name} has no override, the base value holds`);
       const dim: ResolvedDimension = { name: d.name, values: [...values], ordered: !!d.ordered, index: new Map([...values].map((v, i) => [v, i])) };
       out.dimensions.push(dim);
-      if (d.ordered) {
-        if (out.ordered) issue(`${p}.ordered`, `Only one dimension can be ordered, and ${out.ordered.name} already is: >=1.4 has to say which it bounds`);
-        else out.ordered = dim;
-        continue;
-      }
+      if (d.ordered) continue; // bounds name it: clientVersion>=1.4
       for (const v of values) {
         const other = out.dimensionOf.get(v);
         if (other) issue(`${p}.values`, `"${v}" is a value of ${other.name} too: a condition names a value alone, so each may be in only one dimension`);
@@ -204,7 +197,7 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
       seen.add(d);
       if (!dimNames.has(d)) issue(`${p}.varies`, `The schema declares no ${d} dimension: add it under dimensions`);
       else if (schema.dimensions.find((x) => x.name === d)?.ordered)
-        issue(`${p}.varies`, `${d} is ordered: its overrides are ranges, added as columns such as ${f.name}@>=${schema.dimensions.find((x) => x.name === d)!.values.at(-1) ?? "1.4"}, not declared`);
+        issue(`${p}.varies`, `${d} is ordered: its overrides are ranges, added as columns such as ${f.name}@${d}>=${schema.dimensions.find((x) => x.name === d)!.values.at(-1) ?? "1.4"}, not declared`);
       if (d === "locale" && !isTranslatable(f.type)) issue(`${p}.varies`, `Only string and list<string> fields can be localized, not ${formatType(f.type)}`);
     }
   };

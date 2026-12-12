@@ -44,7 +44,7 @@ export interface FormFieldJson {
 }
 
 export interface FormOverrideJson {
-  /** Where it holds, as written: `ios >=1.4`. */
+  /** Where it holds, as written: `ios clientVersion>=1.4`. */
   condition: string;
   /** Its value; none where it's taken away (=BLANK()) or can't be read. */
   value?: JsonOut;

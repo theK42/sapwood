@@ -61,9 +61,9 @@ export interface FieldEntry {
 
 export interface Entity {
   type: string;
-  /** null when column B is blank or isn't text. On an override row (`s3@>=1.4`, §15.3), the part before the @. */
+  /** null when column B is blank or isn't text. On an override row (`s3@clientVersion>=1.4`, §15.3), the part before the @. */
   id: string | null;
-  /** On an override row, its condition as written after the @ (`>=1.4`): the row is a layer of its entity, not one of its own. */
+  /** On an override row, its condition as written after the @ (`clientVersion>=1.4`): the row is a layer of its entity, not one of its own. */
   cond?: string;
   pack: PackId;
   at: Location;

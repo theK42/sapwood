@@ -350,7 +350,7 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
 /**
  * A dimension (DESIGN §15.1): its values, and what kind it is. `locale` has a base (the language
  * fields' cells are written in) and fallbacks; another may be ordered, its values versions from
- * oldest to newest, which overrides bound (`>=1.4`). The fields that declare it are listed: each
+ * oldest to newest, which overrides bound (`clientVersion>=1.4`). The fields that declare it are listed: each
  * gets a column per value on its type's sheets when applied.
  */
 function DimensionForm(p: Props & { d: DimensionDef }) {
@@ -359,7 +359,6 @@ function DimensionForm(p: Props & { d: DimensionDef }) {
   const locale = d.name === "locale";
   const set = (patch: DimensionPatch) => p.change(setDimension(schema, d.id, patch));
   const valid = d.ordered ? isOrderedValue : isDimensionValue;
-  const otherOrdered = schema.dimensions.find((x) => x.ordered && x.id !== d.id);
   const [adding, setAdding] = useState("");
   const add = () => {
     const v = adding.trim();
@@ -394,9 +393,9 @@ function DimensionForm(p: Props & { d: DimensionDef }) {
         {!locale && (
           <label className="vf-row">
             <span className="vf-name">Ordered</span>
-            <input type="checkbox" disabled={ro || (!d.ordered && !!otherOrdered)} checked={!!d.ordered} onChange={(e) => set({ ordered: e.target.checked || undefined })} />
+            <input type="checkbox" disabled={ro} checked={!!d.ordered} onChange={(e) => set({ ordered: e.target.checked || undefined })} />
             <span className="muted small">
-              {otherOrdered && !d.ordered ? `only one can be, and ${otherOrdered.name} is` : "versions: overrides hold from one on (>=1.4) or before it (<2.0)"}
+              {`versions: overrides hold from one on (${d.name}>=${d.values.at(-1) ?? "1.4"}) or before it (${d.name}<${d.values.at(-1) ?? "2.0"})`}
             </span>
           </label>
         )}
@@ -404,7 +403,7 @@ function DimensionForm(p: Props & { d: DimensionDef }) {
           {locale
             ? "The languages players see. Fields' cells hold the base locale's text; each other locale's is a column of its own (displayName@fr)."
             : d.ordered
-              ? "Override columns name a range: price@>=1.4, price@<2.0, price@ios >=1.4."
+              ? `Override columns name a range of ${d.name}, by name: price@${d.name}>=${d.values.at(-1) ?? "1.4"}, price@${d.name}<${d.values.at(-1) ?? "2.0"}.`
               : `Override columns name a value: price@${d.values[0] ?? "ios"}. A field declared to vary by ${d.name} gets one for each.`}
         </p>
       </div>

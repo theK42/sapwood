@@ -65,7 +65,7 @@ function assignmentAt(arg: string): number {
  * are now `current`. `field.sub=value` sets one field of a struct and keeps the others.
  * `$id=…` renames, `$active=false` comments out, `$keepHere=true` marks it "don't suggest moving".
  * `name@fr=…` writes a translation (§15.5), and `$confirmed=name@fr,name@de` confirms ones
- * still stand after their source text changed. `damage@ios=…` and `damage@>=1.4=…` write an
+ * still stand after their source text changed. `damage@ios=…` and `damage@clientVersion>=1.4=…` write an
  * override (§15.2): the `=` of `>=` is the condition's, not the assignment's.
  */
 export function assignments(schema: ResolvedSchema, type: string, args: readonly string[], current: Record<string, JsonValue> = {}): Record<string, JsonValue> {
@@ -76,7 +76,7 @@ export function assignments(schema: ResolvedSchema, type: string, args: readonly
     if (eq <= 0) throw new UsageError(`Expected field=value, got ${arg}`);
     const name = arg.slice(0, eq);
     const text = arg.slice(eq + 1);
-    // `damage@>=1.4`: the condition's dots aren't a struct's parts.
+    // `damage@clientVersion>=1.4`: the condition's dots aren't a struct's parts.
     const at = name.indexOf("@");
     const path = at < 0 ? name.split(".") : [...name.slice(0, at).split(".").slice(0, -1), name.slice(name.lastIndexOf(".", at) + 1)];
     const top = path[0]!;
