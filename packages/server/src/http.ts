@@ -777,7 +777,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   /** Where an ID is defined and used, for the references panel. */
   app.get(`${prefix}/refs/:id`, (c) => {
     const p = place(c), s = p.s;
-    const r = s.refs(c.req.param("id")!, c.req.query("type") || undefined);
+    const r = s.refs(c.req.param("id")!, c.req.query("type") || undefined, { wait: c.req.query("wait") === "1" });
     if ("validating" in r) want(p);
     return c.json(r);
   });

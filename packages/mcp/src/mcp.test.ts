@@ -98,7 +98,7 @@ describe("the MCP server, on a local project file", () => {
 
   it("reads, edits all or nothing, and says what to fix", async () => {
     const { file, call, json, tools, instructions } = await local();
-    expect(await tools()).toEqual(["apply_schema", "get", "move_preview", "patch", "query", "schema", "validate", "wizard_guide", "wizard_preview"]);
+    expect(await tools()).toEqual(["apply_schema", "get", "move_preview", "patch", "query", "refs", "schema", "suggest_moves", "validate", "wizard_guide", "wizard_preview"]);
     expect(instructions).toContain(`This connection works on the project file ${file}.`);
     expect(await json("get", { id: "w2" })).toMatchObject({ $type: "Weapon", $id: "w2", damage: { $value: 20, $formula: "=C1*2" } });
     expect(await json("get", { id: "Config" })).toMatchObject({ $type: "Config", lives: 3 });
@@ -151,6 +151,22 @@ describe("the MCP server, on a local project file", () => {
     // w2 (root) has =C1*2, w1's damage, which root can't read in dlc: an error to mend, not a refusal.
     expect((await call("patch", { patches: [{ op: "moveEntities", ids: ["a1", { id: "w1", type: "Weapon" }], pack: "dlc" }] })).text).toBe("Applied 1 patch.\nValidation now: 1 error, 0 warnings.");
     expect([(await json("get", { id: "a1" })).$pack, (await json("get", { id: "w1" })).$pack]).toEqual(["dlc", "dlc"]);
+  });
+
+  it("finds references, suggests moves, and renames and moves packs and sheets", async () => {
+    const { call, json } = await local();
+    const refs = await json("refs", { id: "a1" });
+    expect(refs.map((r: { kind: string; owner: string | null; field: string | null }) => [r.kind, r.owner, r.field])).toEqual([["definition", "Ammo a1", null], ["field", "Weapon w1", "shots[0]"]]);
+    expect(await json("refs", { id: "a1", type: "Weapon" })).toEqual([]);
+    const ok = (patches: unknown[]) => call("patch", { patches }).then((r) => (expect(r.error, r.text).toBe(false), r));
+    await ok([{ op: "createPack", name: "dlc" }, { op: "createSheet", name: "More", pack: "dlc" }, { op: "create", type: "Weapon", fields: { $id: "w3", shots: ["a2"] }, sheet: "More", pack: "dlc" }]);
+    // a2 is used only from dlc now: it could go down.
+    expect(await json("suggest_moves")).toMatchObject([{ id: "a2", type: "Ammo", to: "dlc" }]);
+    expect(await json("suggest_moves", { pack: "dlc" })).toEqual([]);
+    await ok([{ op: "renamePack", name: "dlc", to: "dlc1" }, { op: "renameSheet", name: "More", to: "Extra", pack: "dlc1" }]);
+    expect(await json("get", { id: "w3" })).toMatchObject({ $pack: "dlc1", $sheet: "Extra" });
+    await ok([{ op: "createPack", name: "base" }, { op: "movePack", name: "dlc1", parent: "base" }, { op: "moveSheet", name: "Ammo", to: "base" }]);
+    expect(await json("get", { id: "a2" })).toMatchObject({ $pack: "base", $sheet: "Ammo" });
   });
 
   it("reports validation, and changes the schema", async () => {
@@ -240,8 +256,8 @@ describe("the MCP server, on a server", () => {
     const { call, json, tools, instructions } = await llm({}, io);
     // No tools to land, merge or discard.
     expect(await tools()).toEqual([
-      "apply_schema", "branch_create", "branch_list", "branch_switch", "get", "log", "move_preview", "patch", "query", "redo", "schema",
-      "task_list", "task_name", "task_new", "task_status", "task_switch", "undo", "validate", "wizard_guide", "wizard_preview",
+      "apply_schema", "branch_create", "branch_list", "branch_switch", "get", "log", "move_preview", "patch", "query", "redo", "refs", "schema",
+      "suggest_moves", "task_list", "task_name", "task_new", "task_status", "task_switch", "undo", "validate", "wizard_guide", "wizard_preview",
     ]);
     expect(instructions).toContain(`This connection works on the Sapwood server ${URL}.`);
     expect((await call("task_status")).text).toBe("There's no current task on main yet: the first edit starts one.");
@@ -253,6 +269,8 @@ describe("the MCP server, on a server", () => {
     expect((await sw("get", "a1")).out).toContain('"speed": 950');
     // A move previewed through the server, an entity named with its type.
     expect(await json("move_preview", { ids: [{ id: "a1", type: "Ammo" }, "w1"], pack: "root" })).toMatchObject({ breaks: [], needs: [] });
+    expect((await json("refs", { id: "a1" })).map((r: { owner: string }) => r.owner)).toEqual(["Ammo a1", "Weapon w1"]);
+    expect(await json("suggest_moves")).toEqual([]);
     expect(await json("task_status")).toMatchObject({ task: { id: 1, changes: 2, owner: "bob" }, behind: 0, conflicts: [], validation: { errors: 0 } });
 
     expect((await call("undo")).text).toBe("Undid a change in task 1: 1 change now.");

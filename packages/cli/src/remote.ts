@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   exportFileOf, issuesSearch, parseSchema, resolveSchema,
-  type EntityJson, type ExportFile, type EntityName, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
+  type EntityJson, type ExportFile, type EntityName, type MoveReport, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
 } from "@thek42/sapwood-core";
 import type { Backend, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
@@ -281,6 +281,10 @@ export class RemoteBackend implements Backend {
       if (cursor.pack !== undefined) q.set("pack", cursor.pack);
     }
     return this.client.json("GET", `${await this.readPlace()}/wizard-preview?${q}`);
+  }
+
+  async refs(id: string, type?: string): Promise<RefItemJson[]> {
+    return this.client.json("GET", `${await this.readPlace()}/refs/${enc(id)}?wait=1${type === undefined ? "" : `&type=${enc(type)}`}`);
   }
 
   async suggestMoves(pack?: string): Promise<MoveSuggestion[]> {

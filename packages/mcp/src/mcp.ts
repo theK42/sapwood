@@ -141,6 +141,16 @@ const PATCH = z.discriminatedUnion("op", [
     text: z.string().describe("A translator's file, as the CLI's translations export wrote it, translated"),
     format: z.enum(["csv", "xliff"]).optional().describe("csv or xliff (default: from the text)"),
   }).describe("Write a translator's file back in: what still matches its source text is written; the rest is listed, not applied"),
+  z.object({ op: z.literal("renamePack"), name: z.string(), to: z.string().describe("Its new name") }).describe("Rename a pack. Needs a Developer's token."),
+  z.object({ op: z.literal("movePack"), name: z.string(), parent: z.string().describe("The pack it goes in") }).describe(
+    "Move a pack, with its sheets and packs, into another pack. Its entities may then refer to the new parent's and those above it; refs that won't reach are validation errors. Needs a Developer's token.",
+  ),
+  z.object({ op: z.literal("renameSheet"), name: z.string(), to: z.string().describe("Its new name, unique in its pack"), pack: z.string().optional().describe("The pack it's in, if several have a sheet of that name") }).describe(
+    "Rename a sheet; formulas naming it follow.",
+  ),
+  z.object({ op: z.literal("moveSheet"), name: z.string(), to: z.string().describe("The pack it goes to"), pack: z.string().optional().describe("The pack it's in now, if several have a sheet of that name") }).describe(
+    "Move a sheet, with its entities, to another pack. Refs that won't reach are validation errors.",
+  ),
   z.object({ op: z.literal("orderPack"), name: z.string(), after: z.string().nullable().describe("The pack with the same parent it goes after; null: first") }),
   z.object({
     op: z.literal("moveEntities"),
@@ -215,7 +225,8 @@ const INSTRUCTIONS = `Sapwood holds a game's data: entities of types the schema 
 - IDs are unique among every entity, unless the schema's idScope says within a type: then two types may share one. When they do, get and patches naming the entity by ID need its "type", and ENTITY("fire", "Item") says which in a formula.
 - Types with ids: auto (array tables) have no IDs to give: create them without $id; each has a hidden $id ("~…") to get or set it by, which can't be renamed, and nothing may refer to it.
 - Packs: entities in a pack may refer to entities in it and in the packs above it, not below. To add content in a new pack (a DLC), make the pack and a sheet in it (createPack, createSheet), then create entities with that sheet and pack. Making a pack needs a Developer's token.
-- Moving entities to another pack (patch's moveEntities): see first what it would break with move_preview, and move along what it says the moved ones need, or what needs them.
+- Before renaming, deleting or moving an entity, refs says where it's used.
+- Moving entities to another pack (patch's moveEntities): see first what it would break with move_preview, and move along what it says the moved ones need, or what needs them. suggest_moves lists entities used only from a pack below theirs.
 - Wizards (the schema's wizards section) make several entities, sheets or packs at once from a few parameters. Run one with patch's runWizard, after wizard_preview shows what it makes. To write or change one, read wizard_guide, then apply_schema.
 - Errors come with a code in brackets ([not-found], [bad-value], [formula], …) and a message saying what to fix.
 - After editing, check validate: a change with validation errors can't land.
@@ -356,7 +367,7 @@ export function createServer(conn: Connection): McpServer {
     {
       title: "Edit entities",
       description:
-        "Apply patches, all or nothing, as one change: set fields, create, comment out, uncomment, delete or move entities, set a singleton's fields, make packs and sheets, and run wizards. Values are checked as the cells would be read; a bad one refuses the whole call.",
+        "Apply patches, all or nothing, as one change: set fields, create, comment out, uncomment, delete or move entities, set a singleton's fields, make, rename, move, order and delete packs and sheets, and run wizards. Values are checked as the cells would be read; a bad one refuses the whole call.",
       inputSchema: { patches: z.array(PATCH).min(1) },
       annotations: EDIT,
     },
@@ -405,6 +416,30 @@ export function createServer(conn: Connection): McpServer {
       annotations: READ,
     },
     guard(async ({ ids, pack, sheet }) => json(await conn.backend().previewMove(ids, pack, sheet))),
+  );
+
+  server.registerTool(
+    "refs",
+    {
+      title: "Find references",
+      description:
+        "Where an entity is defined and everywhere it's used: refs in other entities' fields (owner and field) and formulas that read it, each with its sheet and cell. Check it before renaming, deleting or moving an entity.",
+      inputSchema: { id: z.string(), type: z.string().optional().describe("The entity's type, when entities of several types share the ID") },
+      annotations: READ,
+    },
+    guard(async ({ id, type }) => json(await conn.backend().refs(id, type))),
+  );
+
+  server.registerTool(
+    "suggest_moves",
+    {
+      title: "Suggest moves down the tree",
+      description:
+        "Entities used only from a pack below theirs, which could move down to it (an entity marked $keepHere is left out). Move one with patch's moveEntities, after move_preview.",
+      inputSchema: { pack: z.string().optional().describe("Only entities in this pack and the packs below it") },
+      annotations: READ,
+    },
+    guard(async ({ pack }) => json(await conn.backend().suggestMoves(pack))),
   );
 
   server.registerTool(

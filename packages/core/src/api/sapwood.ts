@@ -637,9 +637,11 @@ export class Sapwood {
 
   /**
    * Where an ID is defined and used, as the references panel lists them (`refItems`). While a
-   * long validation is due, how far it has got instead: the rows to read come from it.
+   * long validation is due, how far it has got instead: the rows to read come from it; with
+   * `wait`, the validation is run through first (the CLI and MCP, which can't come back for it).
    */
-  refs(id: string, type?: string): RefItemJson[] | { validating: ValidationProgress } {
+  refs(id: string, type?: string, opts: { wait?: boolean } = {}): RefItemJson[] | { validating: ValidationProgress } {
+    if (opts.wait) while (validationSlice(this.project, 1000) !== null);
     if (longValidationDue(this.project)) return { validating: validationProgress(this.project) ?? { done: 0, total: 0 } };
     return refItems(this.project, id, type);
   }

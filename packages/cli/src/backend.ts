@@ -3,7 +3,7 @@
 
 import {
   Sapwood, whereFilter,
-  type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type EntityName, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
+  type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type EntityName, type MoveReport, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import { transformLoader } from "@thek42/sapwood-core/node";
 import { dirname } from "node:path";
@@ -52,6 +52,8 @@ export interface Backend {
   previewMove(ids: EntityName[], pack: string, sheet?: string): Promise<MoveReport>;
   /** Entities that could move down the pack tree (in a pack and below, if named). */
   suggestMoves(pack?: string): Promise<MoveSuggestion[]>;
+  /** Where an entity is defined and used (find references). */
+  refs(id: string, type?: string): Promise<RefItemJson[]>;
   /** What running a wizard would make, changing nothing. */
   previewWizard(name: string, params: Record<string, unknown>, cursor?: WizardCursor): Promise<WizardReport>;
 }
@@ -109,6 +111,10 @@ export class LocalBackend implements Backend {
 
   async suggestMoves(pack?: string): Promise<MoveSuggestion[]> {
     return this.s.suggestMoves(pack === undefined ? {} : { pack });
+  }
+
+  async refs(id: string, type?: string): Promise<RefItemJson[]> {
+    return this.s.refs(id, type, { wait: true }) as RefItemJson[];
   }
 
   async previewWizard(name: string, params: Record<string, unknown>, cursor?: WizardCursor): Promise<WizardReport> {
