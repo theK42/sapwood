@@ -1318,11 +1318,11 @@ Localization is the `locale` dimension, plus the following:
 **An arm's changes are sheets of its own**, edited in the same grid, form, CLI and MCP as any sheet:
 - **A row whose ID the base has modifies that entity**: each cell filled in replaces the field's value, and blank cells change nothing. `=BLANK()` takes a value away.
 - **A row with an ID the base doesn't have is a new entity**, existing only in that arm. It belongs to the root pack.
-- **A row marked "removed"** (a row flag, shown struck through) removes the entity in that arm.
+- **A row whose column A is `-` and the type** (`-Weapon`) removes the entity in that arm, as `#Weapon` marks a commented-out row (§6.2). Text, so it shows in diffs and review and survives copy, paste and CSV. The grid strikes such a row through; its right-click menu ("Remove in this arm"), the form's button and `delete` with an arm write it. Only an arm's sheets may have one: elsewhere it's an error.
 - **A row may carry a condition** (`w1@ios`, `w1@clientVersion>=1.4`), as an override row does (§15.3): its changes hold only there (Q18, decided 2026-12-12: arms may be scoped by platform and version).
 - **It never goes outside the schema.** A typo'd ID is a new entity, so the grid marks new entities ("new in priceTest/cheap"), as it marks entities of their own (§15.3).
 
-**Where it shows in the base.** Experiments don't appear in the sheets they modify. A cell that a draft or live arm changes gets an outline, and its right-click menu goes to the arm's row ("Open in priceTest / cheap"). The form lists each arm's value under the field. The entity page shows which experiments touch an entity.
+**Where it shows in the base.** Experiments don't appear in the sheets they modify. A cell that a draft or live arm changes gets an outline, and an item in its right-click menu, "Open in priceTest / cheap", goes to the arm's row. The form lists each arm's value under the field. The entity page shows which experiments touch an entity.
 
 **Rules.**
 - **References.** An arm's new entities are in the root pack, so their refs follow the root's reach (§7.2). A modified entity keeps its own pack's reach. An arm's rows may refer to the base and to that arm's new entities; the base and other arms never refer to them.
