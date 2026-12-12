@@ -71,6 +71,8 @@ export interface TypeDef {
   singleton?: boolean;
   /** Singletons only: the pack its entries live in. Default `root`. */
   pack?: string;
+  /** What its IDs must match beyond the rule every ID follows (§5.2): a regex or a preset (`identifier`). */
+  idPattern?: string;
 }
 
 export interface TraitDef {
@@ -307,3 +309,9 @@ export function formatType(t: FieldType): string {
 }
 
 export const isValidName = (name: string): boolean => NAME.test(name);
+
+/**
+ * The rule every ID follows (§5.2): no `@`, which starts a condition in column B (§15.3),
+ * and no whitespace at either end. A type's `idPattern` can ask for more.
+ */
+export const isValidId = (id: string): boolean => id !== "" && !id.includes("@") && id.trim() === id;

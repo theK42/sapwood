@@ -4,7 +4,7 @@
 // Inactive (commented-out) rows are skipped by every step except one: a ref that points
 // at an inactive entity is an error (§6.2).
 
-import { isValidName } from "../schema/model.ts";
+import { isValidId } from "../schema/model.ts";
 import type { PackId, RowId, SheetId } from "../formula/model.ts";
 import { numberToCol } from "../formula/parse.ts";
 import { display, isErr, scalar, toBool, type Value } from "../formula/values.ts";
@@ -766,7 +766,27 @@ function setIssues(m: Map<Rec, Issue[]>, e: Rec, issues: Issue[]): void {
   else m.delete(e);
 }
 
-/** An active entity's issues about its ID: missing, not an identifier, used twice, or worked out from where it is. */
+const patterns = new WeakMap<object, Map<string, { re: RegExp; says: string } | null>>();
+
+/** A type's `idPattern`, compiled once per schema; null for none (or one the schema check refuses). */
+function idPatternOf(project: Project, type: string): { re: RegExp; says: string } | null {
+  const schema = project.schema;
+  let m = patterns.get(schema);
+  if (!m) patterns.set(schema, (m = new Map()));
+  let p = m.get(type);
+  if (p === undefined) {
+    const text = schema.types.get(type)?.def.idPattern;
+    try {
+      p = text === undefined ? null : readPattern(text);
+    } catch {
+      p = null;
+    }
+    m.set(type, p);
+  }
+  return p;
+}
+
+/** An active entity's issues about its ID: missing, breaking the ID rule, used twice, or worked out from where it is. */
 function idIssues(project: Project, h: Held, e: Rec): Issue[] {
   const out: Issue[] = [];
   const at = () => ({ ...e.at, ...(colB(project, e.at) ?? {}) });
@@ -775,9 +795,14 @@ function idIssues(project: Project, h: Held, e: Rec): Issue[] {
     if (!read.some((i) => i.code.startsWith("id."))) out.push({ level: "error", code: "id.missing", message: `This ${e.type} has no ID`, at: at() });
     return out;
   }
-  // IDs are identifiers (§5.2), as names are, so `@` can only ever start a condition (§15.3).
-  if (!isValidName(e.id))
-    out.push({ level: "error", code: "id.invalid", message: `"${e.id}" isn't a valid ID: use letters, digits and _, not starting with a digit${/^\d+$/.test(e.id) ? ` (a number alone can't be an ID: say ${e.type.toLowerCase()}_${e.id})` : ""}`, at: at() });
+  // Every ID follows one rule (§5.2), so `@` can only ever start a condition (§15.3); a type may ask for more.
+  if (!isValidId(e.id))
+    out.push({ level: "error", code: "id.invalid", message: `"${e.id}" isn't a valid ID: ${e.id.trim() !== e.id ? "take the spaces off its ends" : "an ID has no @"}`, at: at() });
+  else {
+    const p = idPatternOf(project, e.type);
+    if (p && !p.re.test(e.id))
+      out.push({ level: "error", code: "id.invalid", message: `"${e.id}" isn't a valid ${e.type} ID: ${e.type} IDs must ${p.says}${/^\d+$/.test(e.id) ? ` (say ${e.type.toLowerCase()}_${e.id})` : ""}`, at: at() });
+  }
   const list = idList(h, e.id.toLowerCase());
   const same = list.length === 1 ? list : list.filter((x) => x.active);
   // An entity's rows (§15.3) are one each for where they hold, and of one type.
@@ -934,7 +959,7 @@ type SavedIssue = [warning: 0 | 1, code: string, message: string, row: RowId | n
  * Saved checks are of this validation: bump it when what a row's record holds, or how it's
  * checked, changes, and checks saved before are made again rather than trusted.
  */
-export const CHECKS_VERSION = 7; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold
+export const CHECKS_VERSION = 8; // 2: translations are checked (§15.5); 3: IDs must be identifiers (§5.2); 5: clashing overrides mark both cells; 6: override rows (§15.3); 7: refs by where they hold; 8: IDs relaxed, idPattern
 
 /**
  * For the grid's "new in ≥1.4" mark (§15.3): a sheet's rows that are the main row of an entity

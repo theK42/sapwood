@@ -130,7 +130,9 @@ Every type, field and enum has a **stable internal ID**. Names are display and e
 
 Type, trait and field names are identifiers: a letter or `_`, then letters, digits or `_`. So they can't contain `.`, which separates names in singleton rows, or `@`, which separates a field from its override (§15.2).
 
-**IDs are identifiers too** (decided 2026-12-09), by the same rule, so `@` in column B can only separate an ID from a condition (an override row, §15.3). An ID that breaks the rule is a validation error (`id.invalid`), not a reason to refuse a project: an imported project with other IDs loads, and renaming fixes it, refs and all. An ID that is a number alone, such as `1001`, breaks the rule too; an importer prefixes such IDs (`item_1001`).
+**IDs have one rule** (decided 2026-12-09, relaxed 2026-12-11): no `@`, so `@` in column B can only separate an ID from a condition (an override row, §15.3), and no whitespace at either end. Anything else goes: `glow-2`, `1h_reward`, `token+female`, `Table:id`, `fade_0.5s`, since a game often looks IDs up by exact string (asset names, localization keys with variant suffixes) and can't rename them. (IDs were identifiers for two days; a real import had 275k IDs that weren't.) An ID that breaks the rule is a validation error (`id.invalid`), not a reason to refuse a project: an imported project with other IDs loads, and renaming fixes it, refs and all. A number typed as an ID is a number, not text (`id.not-text`): `'1001` keeps it as text.
+
+**A type can ask for more** with `idPattern`: a regular expression or a preset, as a string field's `pattern` (`idPattern: identifier` for C-style IDs). An ID that doesn't match is `id.invalid` too. It's per type, so a project can be strict where it wants and leave imported types as they came.
 
 ### 5.3 Field types
 
@@ -149,7 +151,7 @@ Type, trait and field names are identifiers: a letter or `_`, then letters, digi
 | `struct<S>` | Panel form editor, or flattened sub-columns (§5.6) | JSON object | Field constraints of `S` |
 | `union<U>` | Panel form editor: pick a variant, then fill its fields (§5.6) | JSON object with a discriminator field | Valid variant; that variant's field constraints |
 
-A `pattern` is a regular expression or a preset's name. The one preset, `identifier`, is a C-style name: a letter or `_`, then letters, digits or `_` (so camelCase, PascalCase, snake_case and SCREAMING_SNAKE_CASE all pass). Wizard parameters take the same `pattern`, and `identifier` is what the MCP server's wizard guide tells an LLM to use for anything that becomes an ID or a pack or sheet name.
+A `pattern` is a regular expression or a preset's name. The one preset, `identifier`, is a C-style name: a letter or `_`, then letters, digits or `_` (so camelCase, PascalCase, snake_case and SCREAMING_SNAKE_CASE all pass). Wizard parameters and a type's `idPattern` (§5.2) take the same `pattern`, and `identifier` is what the MCP server's wizard guide tells an LLM to use for anything that becomes an ID or a pack or sheet name.
 
 Applies to all types:
 

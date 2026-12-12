@@ -31,6 +31,18 @@ A **type** is a kind of entity: `Weapon`, `Enemy`, `Level`. Every entity has an 
 unique across the whole project (all types, all packs), and matched exactly, case and all.
 A game reads entities as `id → fields` maps, so there's no rebuilding of lookups at load.
 
+An ID can be any text without `@` (which starts where an entity exists, as in `sword@ios`) and
+without spaces at its ends: `glow-2`, `1h_reward` and `token+female` are all fine. A type
+that wants tidier IDs says so with `idPattern`, a regular expression or `identifier` (a letter
+or `_`, then letters, digits or `_`):
+
+```yaml
+types:
+  Enemy:
+    idPattern: identifier
+    fields: { hp: int }
+```
+
 ## Fields
 
 Each field has a `type`, and may have constraints:

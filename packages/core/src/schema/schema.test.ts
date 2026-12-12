@@ -279,4 +279,19 @@ rules:
     has(list, "rules.r1.type", 'Unknown type or trait "Ghost"');
     has(list, "rules.1.expr", 'starting with "="');
   });
+
+  it("idPattern: a regex or a preset, on types with IDs, and kept in the text", () => {
+    const list = problems(`
+types:
+  GameConfig: { singleton: true, idPattern: identifier, fields: { lives: int } }
+  Weapon: { idPattern: "([", fields: {} }
+  Enemy: { idPattern: identifier, fields: {} }
+`);
+    has(list, "types.GameConfig.idPattern", "A singleton has no ID");
+    has(list, "types.Weapon.idPattern", "Not a valid regular expression");
+    expect(list.some((p) => p.startsWith("types.Enemy"))).toBe(false);
+    const { schema } = parseSchema(`types:\n  Enemy: { idPattern: "^e_", fields: {} }\n`);
+    expect(schema.types[0]!.idPattern).toBe("^e_");
+    expect(parseSchema(formatSchema(schema)).schema.types[0]!.idPattern).toBe("^e_");
+  });
 });

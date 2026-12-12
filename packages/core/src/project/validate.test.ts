@@ -44,21 +44,40 @@ describe("M1: injected errors are caught", () => {
     expect(report(p)).toEqual(['ref.missing @Enemies!C2: sprite: no entity "SPR_SHIP" (IDs are case-sensitive: did you mean "spr_ship"?)']);
   });
 
-  it("an ID that isn't an identifier", () => {
+  it("IDs: anything but @ and spaces at the ends", () => {
     const p = krbsg();
     p.set(p.sheetId("Shaders"), "A3", "Shader");
     p.set(p.sheetId("Shaders"), "C3", "a.vert");
     p.set(p.sheetId("Shaders"), "D3", "a.frag");
-    p.set(p.sheetId("Shaders"), "B3", "glow-2");
-    expect(report(p)).toEqual(['id.invalid @Shaders!B3: "glow-2" isn\'t a valid ID: use letters, digits and _, not starting with a digit']);
+    for (const id of ["glow-2", "1h_glow", "glow+female", "*_to_glow", "glow~2", "Glow Shader", "fade_0.5s", "Table:glow", "'1001"]) {
+      p.set(p.sheetId("Shaders"), "B3", id);
+      expect(report(p), id).toEqual([]);
+    }
     p.set(p.sheetId("Shaders"), "B3", "1001");
-    expect(report(p)).toEqual(["id.not-text @Shaders!B3: IDs are identifiers, not numbers: a letter or _ first, as in shader_1001"]);
-    p.set(p.sheetId("Shaders"), "B3", "'1001");
-    expect(report(p)).toEqual(['id.invalid @Shaders!B3: "1001" isn\'t a valid ID: use letters, digits and _, not starting with a digit (a number alone can\'t be an ID: say shader_1001)']);
+    expect(report(p)).toEqual(["id.not-text @Shaders!B3: IDs are text, not numbers: name it shader_1001, or type '1001 to keep it as text"]);
+    p.set(p.sheetId("Shaders"), "B3", " glow");
+    expect(report(p)).toEqual(['id.invalid @Shaders!B3: " glow" isn\'t a valid ID: take the spaces off its ends']);
     p.set(p.sheetId("Shaders"), "B3", "glow@ios");
     expect(report(p)).toHaveLength(1);
     p.set(p.sheetId("Shaders"), "B3", "_glow2");
     expect(report(p)).toEqual([]);
+  });
+
+  it("a type's idPattern asks for more", () => {
+    const p = loadProject(KRBSG_SCHEMA.replace("    id: t8\n", "    id: t8\n    idPattern: identifier\n"), KRBSG).project;
+    expect(p.schema.types.get("Shader")!.def.idPattern).toBe("identifier");
+    p.set(p.sheetId("Shaders"), "A3", "Shader");
+    p.set(p.sheetId("Shaders"), "C3", "a.vert");
+    p.set(p.sheetId("Shaders"), "D3", "a.frag");
+    p.set(p.sheetId("Shaders"), "B3", "glow-2");
+    expect(report(p)).toEqual(['id.invalid @Shaders!B3: "glow-2" isn\'t a valid Shader ID: Shader IDs must be an identifier: a letter or _, then letters, digits or _']);
+    p.set(p.sheetId("Shaders"), "B3", "'1001");
+    expect(report(p)).toEqual(['id.invalid @Shaders!B3: "1001" isn\'t a valid Shader ID: Shader IDs must be an identifier: a letter or _, then letters, digits or _ (say shader_1001)']);
+    p.set(p.sheetId("Shaders"), "B3", "_glow2");
+    expect(report(p)).toEqual([]);
+    // Other types keep the one rule.
+    p.set(p.sheetId("Sprites"), "B2", "spr-ship");
+    expect(report(p).filter((x) => x.startsWith("id."))).toEqual([]);
   });
 
   it("a duplicate ID, across types and sheets, regardless of case", () => {

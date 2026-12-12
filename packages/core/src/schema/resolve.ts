@@ -360,6 +360,15 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     if (kindOf.get(t.name) !== "type") continue; // name clash, already reported
     if (t.pack !== undefined && !t.singleton) issue(`${path}.pack`, '"pack" only applies to singletons; other types live wherever their rows are');
     if (t.singleton && t.pack !== undefined && t.pack === "") issue(`${path}.pack`, "Name the pack");
+    if (t.idPattern !== undefined) {
+      if (t.singleton) issue(`${path}.idPattern`, "A singleton has no ID");
+      else
+        try {
+          readPattern(t.idPattern);
+        } catch (e) {
+          issue(`${path}.idPattern`, `Not a valid regular expression: ${(e as Error).message}`);
+        }
+    }
     out.types.set(t.name, { def: t, ...flatten(t.name, path, t.traits, t.fields) });
     if (t.singleton)
       for (const f of out.types.get(t.name)!.fields)

@@ -6,7 +6,7 @@
 // Alt+↑↓ (reorder.tsx); like any change, it's applied with the rest.
 
 import { useEffect, useState } from "react";
-import { formatType, isDimensionValue, isOrderedValue, type DimensionDef, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
+import { formatType, isDimensionValue, isOrderedValue, readPattern, type DimensionDef, type EnumDef, type FieldDef, type FieldType, type RuleCheckJson, type RuleDef, type Schema, type TraitDef, type TypeDef, type UnionDef } from "@thek42/sapwood-core";
 import { RuleForm } from "./RuleForm.tsx";
 import { useReorder } from "./reorder.tsx";
 import type { WizardDef } from "@thek42/sapwood-core";
@@ -14,6 +14,17 @@ import {
   addDef, addDimension, addField, addRule, constraintsFor, removeDimension, removeDimensionValue, renameDimension, renameDimensionValue, setDimension, defOf, keyOf, moveDef, moveField, NAME, removeDef, removeField, renameDef, renameMember, SECTIONS, setDef, setField,
   type Def, type DimensionPatch, type Section, type WithFields,
 } from "./schemaEdit.ts";
+
+/** What's wrong with a pattern as typed, or null: blank, a preset, or a valid regex. */
+function patternProblem(v: string): string | null {
+  if (v.trim() === "") return null;
+  try {
+    readPattern(v.trim());
+    return null;
+  } catch (e) {
+    return `Not a valid regular expression: ${(e as Error).message}`;
+  }
+}
 
 export interface Selected {
   section: Section | "rules" | "wizards" | "dimensions";
@@ -207,6 +218,13 @@ function DefForm(p: Props & { sel: { section: Section; id: string }; def: Def })
               <input type="checkbox" disabled={ro} checked={!!(def as TypeDef).singleton} onChange={(e) => set({ singleton: e.target.checked || undefined, pack: e.target.checked ? (def as TypeDef).pack : undefined })} />
               <span className="muted small">one per branch, with no ID (fields as rows)</span>
             </label>
+            {!(def as TypeDef).singleton && (
+              <label className="vf-row">
+                <span className="vf-name">ID pattern</span>
+                <TextBox value={(def as TypeDef).idPattern ?? ""} readOnly={ro} check={patternProblem} set={(v) => set({ idPattern: v.trim() || undefined })} />
+                <span className="muted small">identifier, or a regex; blank for any ID without @</span>
+              </label>
+            )}
             {(def as TypeDef).singleton && (
               <label className="vf-row">
                 <span className="vf-name">Pack</span>
