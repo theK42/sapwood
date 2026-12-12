@@ -29,6 +29,7 @@ export * from "./project/refs.ts";
 export * from "./project/diff.ts";
 export * from "./project/translations.ts";
 export * from "./export/json.ts";
+export * from "./export/plugins.ts";
 export { sha256 } from "./export/sha256.ts";
 export * from "./formula/content.ts";
 export { display, isErr, type Value } from "./formula/values.ts";

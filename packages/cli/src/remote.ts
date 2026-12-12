@@ -293,9 +293,9 @@ export class RemoteBackend implements Backend {
     return { formulas: [], task: r.task.id, report: r.report };
   }
 
-  async export(allowInvalid: boolean): Promise<ExportFile[]> {
+  async export(allowInvalid: boolean, skipPlugins = false): Promise<ExportFile[]> {
     const p = await this.readPlace();
-    const q = allowInvalid ? "?allowInvalid=1" : "";
+    const q = [allowInvalid ? "allowInvalid=1" : "", skipPlugins ? "skipPlugins=1" : ""].filter(Boolean).join("&").replace(/^(?=.)/, "?");
     const list = await this.client.json<{ files: { path: string }[] }>("GET", `${p}/export${q}`);
     const out: ExportFile[] = [];
     for (const f of list.files) out.push(exportFileOf(f.path, await this.client.parts("GET", `${p}/export/${f.path.split("/").map(enc).join("/")}${q}`)));

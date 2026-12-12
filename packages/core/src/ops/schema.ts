@@ -20,7 +20,7 @@ import { stableJson } from "../formula/content.ts";
 import type { FieldType, Id, Schema } from "../schema/model.ts";
 import { OpError } from "./doc.ts";
 
-export const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards", "settings"] as const;
+export const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards", "settings", "export"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** A definition or a field, as it is in the schema. */

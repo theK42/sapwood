@@ -113,7 +113,7 @@ Schema
 Validation and export
   validate [--json] [--errors | --warnings] [--sheet <name>] [--offset <n>] [--limit <n> | --all]
                                   Issues 500 at a time, from --offset. Exit status 1 when there are errors
-  export --out <dir> [--allow-invalid]   (on a server: the branch head, unless --task or --commit)
+  export --out <dir> [--allow-invalid] [--skip-plugins]   (on a server: the branch head, unless --task or --commit)
 
 Options for every command
   --project <path>                A local project file, or a folder holding one
@@ -558,10 +558,10 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "export": {
-      const p = parse(args, { ...READ, out: { type: "string" }, "allow-invalid": { type: "boolean" } });
+      const p = parse(args, { ...READ, out: { type: "string" }, "allow-invalid": { type: "boolean" }, "skip-plugins": { type: "boolean" } });
       positionals(p, []);
       if (p.values.out === undefined) throw new UsageError("Expected --out <dir>");
-      const files = await backend(p, io, { head: true }).b.export(p.values["allow-invalid"] === true);
+      const files = await backend(p, io, { head: true }).b.export(p.values["allow-invalid"] === true, p.values["skip-plugins"] === true);
       const out = resolve(io.cwd, p.values.out as string);
       for (const f of files) {
         const path = join(out, f.path);

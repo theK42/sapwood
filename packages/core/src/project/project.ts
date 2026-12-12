@@ -1061,7 +1061,7 @@ export class Project {
    * last). Fields may be given with it.
    */
   addDef(section: Exclude<Section, "settings">, def: { id?: Id; fields?: FieldInput[]; [k: string]: unknown }, after?: string): Edit & { id: Id } {
-    const prefix = { dimensions: "d", enums: "e", traits: "tr", structs: "s", unions: "u", types: "t", rules: "r", wizards: "w" }[section];
+    const prefix = { dimensions: "d", enums: "e", traits: "tr", structs: "s", unions: "u", types: "t", rules: "r", wizards: "w", export: "x" }[section];
     const id = def.id ?? this.freshSchemaId(prefix);
     const taken = new Set([id]);
     const full: SchemaDef = { ...def, id };

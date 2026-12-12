@@ -6,12 +6,13 @@ import { docFromJson, docsEqual, Project, Sapwood } from "@thek42/sapwood-core";
 import { Auth, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { createApp } from "./http.ts";
-import { Repo } from "./repo.ts";
+import { Repo, type RepoOptions } from "./repo.ts";
+import { transformLoader } from "@thek42/sapwood-core/node";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 
-function setup() {
+function setup(opts: RepoOptions = {}) {
   const db = new Db(":memory:");
-  const repo = new Repo(db);
+  const repo = new Repo(db, opts);
   const auth = new Auth(db);
   auth.addUser("Ada", "admin", "test");
   auth.addUser("bob", "editor", "test");
@@ -131,6 +132,39 @@ describe("the HTTP API", () => {
     expect(r.status).toBe(200);
     await ada(`POST /api/tasks/${r.json.task.id}/land`);
     expect((await ada("GET /api/branches/main/entities/a1")).json.velocity).toBe(900);
+  });
+
+  it("exports with the schema's export plugins, from its plugins folder only", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sapwood-plugins-"));
+    const plugins = join(dir, "plugins");
+    mkdirSync(join(plugins, "node_modules", "@game", "tag"), { recursive: true });
+    writeFileSync(join(plugins, "node_modules", "@game", "tag", "package.json"), JSON.stringify({ name: "@game/tag", main: "index.js", type: "module" }));
+    writeFileSync(join(plugins, "node_modules", "@game", "tag", "index.js"), "export default (input) => ({ ...input.file, tag: input.options.tag });\n");
+    writeFileSync(join(plugins, "local.mjs"), "export default (input) => ({ ...input.file, local: true });\n");
+    writeFileSync(join(dir, "outside.mjs"), "export default (input) => input.file;\n");
+    const withPlugins = async (ada: ReturnType<typeof setup>["ada"], list: string) => {
+      const yaml = (await ada("GET /api/branches/main/schema")).json as string;
+      const r = await ada("POST /api/branches/main/schema", { yaml: `${yaml.split("\nexport:")[0]}\nexport:\n${list}` });
+      expect(r.status).toBe(200);
+      expect((await ada(`POST /api/tasks/${r.json.task.id}/land`)).status).toBe(201);
+    };
+    const { ada, vic } = setup({ plugins: transformLoader(plugins, { confined: true }) });
+    await withPlugins(ada, '  tag: { transform: "@game/tag", options: { tag: hi } }\n  local: { transform: ./local.mjs }\n');
+    const root = (await vic("GET /api/branches/main/export/root.json")).json;
+    expect([root.tag, root.local]).toEqual(["hi", true]);
+    expect((await vic("GET /api/branches/main/export/manifest.json")).json.plugins).toEqual(["tag", "local"]);
+    expect((await vic("GET /api/branches/main/export/root.json?skipPlugins=1")).json.tag).toBeUndefined();
+    // Nothing outside the folder: no paths out of it, no absolute paths.
+    await withPlugins(ada, "  out: { transform: ../outside.mjs }\n");
+    expect((await vic("GET /api/branches/main/export")).json.error).toMatchObject({ code: "plugin", message: "Export plugin out: ../outside.mjs is outside this server's plugins folder" });
+    await withPlugins(ada, `  out: { transform: ${JSON.stringify(join(dir, "outside.mjs"))} }\n`);
+    expect((await vic("GET /api/branches/main/export")).json.error.message).toMatch(/name a package, or a path inside this server's plugins folder/);
+    // A server with no plugins folder: refused, unless skipped.
+    const other = setup();
+    await withPlugins(other.ada, '  tag: { transform: "@game/tag" }\n');
+    const r = await other.vic("GET /api/branches/main/export");
+    expect([r.status, r.json.error.code, r.json.error.plugins]).toEqual([422, "plugins", ["tag"]]);
+    expect((await other.vic("GET /api/branches/main/export?skipPlugins=1")).status).toBe(200);
   });
 
   it("exports with ETags", async () => {

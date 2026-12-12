@@ -87,6 +87,66 @@ says `"invalid": { "errors": 3 }`.
 the schema's order, nothing depends on the clock, and formulas have no `NOW` or true
 randomness. So `sha256` tells a game, a CDN or a build cache whether a pack changed.
 
+## Export plugins: reshaping the files
+
+Sapwood keeps every type as a map by ID. When a game wants something else (an array, children
+inside their parent, hashed IDs), a **transform** reshapes each file on the way out. Its code
+is yours, JavaScript or TypeScript, and the schema names it in its `export` section:
+
+```yaml
+export:
+  playlists:
+    description: Each pack's playlist entries as an array, in sheet order
+    transform: ./export/arrays.ts       # a path from the project's folder, or a package
+    options: { type: PlaylistEntry, key: playlist }
+```
+
+Transforms run in the order listed, over every file: each pack's own file, then its locale
+files. Sapwood still does the rest: the files' names, their hashes and the manifest, which
+lists the plugins that ran (`"plugins": ["playlists"]`). The same commit and the same plugin
+code give the same bytes.
+
+A transform's module exports a function (as its default, or as `transform`) that takes the
+file and returns it reshaped:
+
+```ts
+import type { TransformInput } from "@thek42/sapwood-core";
+
+export default function arrays(input: TransformInput) {
+  const { type, key } = input.options as { type: string; key: string };
+  const types = input.file.types as Record<string, Record<string, object>>;
+  const byId = types[type];
+  if (!byId) return input.file;
+  const rows = input.rows[type]!;
+  const ids = Object.keys(byId).sort((a, b) => rows[a]!.order - rows[b]!.order); // sheet, then row order
+  delete types[type];
+  input.file[key] = ids.map((id) => ({ id, ...byId[id] }));
+  return input.file;
+}
+```
+
+What it's given:
+
+| | |
+|---|---|
+| `file` | The file, as Sapwood wrote it or the transform before left it. Change it freely. |
+| `pack`, `parent`, `locale` | Which file: `locale` is null for the pack's own file. |
+| `ancestors` | The same file of each ancestor pack, nearest first, as Sapwood wrote it, read-only: to follow refs into them. |
+| `rows` | Where each entity of the pack and its ancestors is: `rows[type][id]` is `{ sheet, row, order }`. `order` sorts by sheet, then row. |
+| `schema` | The schema, read-only. |
+| `options` | The options the schema gives it, or `{}`. |
+
+It returns a JSON map (or a promise of one). A transform that throws, or returns something JSON
+can't hold, stops the export with a message naming it.
+
+**Where the code comes from.** The CLI finds it from the project's folder (the one with
+`sapwood.json`): a path from there, or a package in its `node_modules`. A server finds it in
+the plugins folder its Admin gave it (`sapwood-server serve --plugins <dir>`, or
+`$SAPWOOD_PLUGINS`), and only there. A server with no plugins folder refuses to export a
+project that names plugins. `sapwood export --skip-plugins` (or `?skipPlugins=1`) exports
+without them, for debugging. TypeScript runs as Node runs it, by stripping the types, so a
+plugin installed as a package is JavaScript.
+
 ## Fetching over HTTP
 
 A server serves the export with ETags, so a game, a build or a live service can fetch what
@@ -108,8 +168,9 @@ curl -H "Authorization: Bearer $SAPWOOD_TOKEN" -H 'If-None-Match: "…"' \
 | `/api/commits/<commit>/export[/<file>]` | Any commit |
 | `/api/tasks/<task>/export[/<file>]` | A task, with its changes, before it lands |
 
-A branch name with a `/` is URL-encoded. Add `?allowInvalid=1` to export despite errors. An
-export refused for validation errors answers `422`, with the error and warning counts;
+A branch name with a `/` is URL-encoded. Add `?allowInvalid=1` to export despite errors, or
+`?skipPlugins=1` to skip export plugins. An export refused for validation errors answers `422`,
+with the error and warning counts (a plugin that fails or isn't installed answers `422` too);
 `/api/branches/<branch>/validate` lists the issues.
 
 ## Reading it in a game

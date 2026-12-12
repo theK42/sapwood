@@ -5,8 +5,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { docFromAnyLines, docsEqual, Sapwood, SAPWOOD_VERSION } from "@thek42/sapwood-core";
-import { definitionFileDoc, readLinesSync } from "@thek42/sapwood-core/node";
+import { docFromAnyLines, docsEqual, Sapwood, SAPWOOD_VERSION, type TransformLoader } from "@thek42/sapwood-core";
+import { definitionFileDoc, readLinesSync, transformLoader } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -41,10 +41,12 @@ const HELP = `Usage: sapwood-server <command> [options]
   user add <login> --role <viewer|editor|developer|admin>
   token <login> --name <name> [--role <r>] [--read-only] [--no-land] [--branch <b>]… [--expires <date>]
                          Make a personal access token; it is shown once
-  serve [--port <n>] [--host <h>] [--url <public url>] [--web <dir>]
+  serve [--port <n>] [--host <h>] [--url <public url>] [--web <dir>] [--plugins <dir>]
                          Serve the HTTP API and the web app (default 127.0.0.1:8417, or
                          $PORT and $SAPWOOD_HOST); the web app is packages/web/dist unless
-                         --web says otherwise. On a database with no project, and with
+                         --web says otherwise. Export plugins the schema names are run from
+                         --plugins (or $SAPWOOD_PLUGINS): a folder with them installed, as
+                         packages in its node_modules or as files in it; nothing outside it. On a database with no project, and with
                          $SAPWOOD_INIT_ADMIN set (a login), it starts one first:
                          empty, or the KRBSG sample with $SAPWOOD_INIT_PROJECT=krbsg
   backup <file> [--verify]
@@ -261,7 +263,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
     }
 
     case "serve": {
-      const p = parse(rest, { port: { type: "string" }, host: { type: "string" }, url: { type: "string" }, web: { type: "string" } });
+      const p = parse(rest, { port: { type: "string" }, host: { type: "string" }, url: { type: "string" }, web: { type: "string" }, plugins: { type: "string" } });
       const port = Number(p.values.port ?? io.env.PORT ?? 8417);
       if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Usage(`Not a port: ${p.values.port}`);
       const hostname = (p.values.host as string | undefined) ?? io.env.SAPWOOD_HOST ?? "127.0.0.1";
@@ -304,8 +306,15 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
         mcp ??= await loadMcp();
         return mcp.serveMcp(req, token, ctx);
       };
+      const pluginsDir = (p.values.plugins as string | undefined) ?? io.env.SAPWOOD_PLUGINS;
+      let plugins: TransformLoader | undefined;
+      if (pluginsDir !== undefined) {
+        const dir = resolve(io.cwd, pluginsDir);
+        if (!existsSync(dir)) throw new Usage(`No plugins folder ${dir}`);
+        plugins = transformLoader(dir, { confined: true });
+      }
       const db = open(p.values);
-      const repo = new Repo(db);
+      const repo = new Repo(db, plugins ? { plugins } : {});
       if (!repo.initialized && io.env.SAPWOOD_INIT_ADMIN) {
         // First start on a host with no shell (a container): set up from the environment.
         const kind = io.env.SAPWOOD_INIT_PROJECT ?? "empty";

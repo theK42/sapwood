@@ -11,7 +11,7 @@
 import { randomBytes } from "node:crypto";
 import {
   applyIndexed, applyOps, ApiError, cellHistoryKeys, cellTouches, cloneDoc, conflictId, diffProjects, display, docsEqual, emptyDoc, entityHistoryKey, entityTouches, HISTORY_ALL, numberToCol, Project, rebase, reconcile, restoreChecks, Sapwood, sheetsTouched,
-  type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportFile, type HistoryStep, type Op, type Side, type ValidatingJson, type ValidationJson,
+  type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportFile, type ExportOptions, type HistoryStep, type TransformLoader, type Op, type Side, type ValidatingJson, type ValidationJson,
 } from "@thek42/sapwood-core";
 import { now, type Db } from "./db.ts";
 import { Background } from "./background.ts";
@@ -201,6 +201,8 @@ export interface RepoOptions {
   historyOps?: number;
   /** Long validations in the background (default: a new one of its own). */
   background?: Background;
+  /** Export plugins' code (§10.4), from the plugins folder an Admin set up; without it, a project naming plugins can only export with them skipped. */
+  plugins?: TransformLoader;
 }
 
 /** What a task event says happened to it. */
@@ -282,7 +284,7 @@ interface HeadEntry {
   read: number;
   cost: number;
   /** Exports, by what was shown ("" the head) and whether invalid was allowed; kept until the head moves. */
-  exports: Map<string, ExportFile[]>;
+  exports: Map<string, Promise<ExportFile[]>>;
   /** What it shows over its head, in steps (a branch, then a task on it), each with the ops that leave it in the order they were made; empty at its head. */
   at: Step[];
 }
@@ -366,6 +368,7 @@ export class Repo {
   private readonly docsKept: number;
   private readonly wholeKept: number;
   private readonly historyOps: number;
+  private readonly plugins: TransformLoader | undefined;
   /** How long the last project built took (ms): the cost of one built otherwise, as for a land. */
   private lastCost = 0;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -390,6 +393,7 @@ export class Repo {
     this.docsKept = opts.docsKept ?? DOC_KEPT_MAX;
     this.wholeKept = opts.wholeKept ?? WHOLE_KEPT_MAX;
     this.historyOps = opts.historyOps ?? HISTORY_OPS;
+    this.plugins = opts.plugins;
     this.background = opts.background ?? new Background();
   }
 
@@ -724,16 +728,30 @@ export class Repo {
   }
 
   /** A branch head's export, kept until the head moves. */
-  headExport(branch: string, allowInvalid: boolean): ExportFile[] {
+  headExport(branch: string, allowInvalid: boolean, skipPlugins = false): Promise<ExportFile[]> {
     const p = this.place(branch);
     this.go(p.h, p.steps);
-    const key = `${p.steps.map((g) => g.key).join("|")}|${allowInvalid ? "any" : "valid"}`;
+    const key = `${p.steps.map((g) => g.key).join("|")}|${allowInvalid ? "any" : "valid"}|${skipPlugins ? "plain" : ""}`;
     let files = p.h.exports.get(key);
     if (!files) {
-      files = p.h.s.export({ branch, commit: this.branch(branch).head, allowInvalid });
-      p.h.exports.set(key, files);
+      const exports = p.h.exports;
+      files = this.exportOf(p.h.s, { branch, commit: this.branch(branch).head, allowInvalid, skipPlugins });
+      exports.set(key, files);
+      files.catch(() => exports.get(key) === files && exports.delete(key)); // a failure isn't kept
     }
     return files;
+  }
+
+  /**
+   * A project's export, its export plugins run from the server's plugins folder (§10.4). The
+   * project's files are made at once; only the plugins run later.
+   */
+  exportOf(s: Sapwood, opts: ExportOptions): Promise<ExportFile[]> {
+    try {
+      return this.plugins ? s.exportWith(this.plugins, opts) : Promise.resolve(s.export(opts));
+    } catch (e) {
+      return Promise.reject(e);
+    }
   }
 
   /**

@@ -9,7 +9,7 @@
 // export the default.
 
 import type { PackId } from "../formula/model.ts";
-import type { FieldDef, FieldType } from "../schema/model.ts";
+import { exportsOf, type FieldDef, type FieldType } from "../schema/model.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
 import { parseCell, Json, Ref, type FieldValue } from "../project/values.ts";
 import type { Entity, Project } from "../project/project.ts";
@@ -17,6 +17,7 @@ import { validate, type Validation } from "../project/validate.ts";
 import { localizedFields, resolveText, rowTranslations, sourceText, translationValue } from "../project/translations.ts";
 import { Sha256 } from "./sha256.ts";
 import { layerRows } from "../project/overrides.ts";
+import { deepFreeze, ExportNeedsPlugins, ExportPluginError, notJson, type JsonMap, type RowAt, type TransformLoader } from "./plugins.ts";
 
 export interface ExportOptions {
   branch?: string;
@@ -28,6 +29,8 @@ export interface ExportOptions {
   refs?: "object" | "id";
   /** Export even with validation errors; the manifest says so. */
   allowInvalid?: boolean;
+  /** Export as Sapwood writes it, without the schema's export plugins (§10.4); the manifest says so. */
+  skipPlugins?: boolean;
 }
 
 /**
@@ -157,7 +160,45 @@ export function fieldDefault(schema: ResolvedSchema, f: FieldDef): FieldValue | 
   return r?.ok ? r.value : undefined;
 }
 
+/**
+ * The export (§10). Refused with validation errors unless `allowInvalid`. A project whose
+ * schema names export plugins needs `exportJsonWith`, which can run them, unless `skipPlugins`.
+ */
 export function exportJson(project: Project, opts: ExportOptions = {}): ExportFile[] {
+  const built = buildExport(project, opts);
+  const plugins = exportsOf(project.schema.schema);
+  if (plugins.length && !opts.skipPlugins) throw new ExportNeedsPlugins(plugins.map((p) => p.name));
+  return writeExport(built);
+}
+
+/** The export (§10), with the schema's export plugins run (§10.4), their code found by `load`. */
+export async function exportJsonWith(project: Project, opts: ExportOptions, load: TransformLoader): Promise<ExportFile[]> {
+  const built = buildExport(project, opts);
+  if (!opts.skipPlugins) await runTransforms(project, built, load);
+  return writeExport(built);
+}
+
+/** One exported file before it's written: a pack's own, or one of its locale files. */
+interface PackDoc {
+  pack: PackId;
+  name: string;
+  parent: string | null;
+  locale: string | null;
+  doc: { [k: string]: JsonOut };
+}
+
+interface Built {
+  opts: ExportOptions;
+  v: Validation;
+  locale: ResolvedSchema["locale"];
+  project: Project;
+  /** Packs in tree order, each with its own file then its locale files. */
+  docs: PackDoc[];
+  /** The plugins that ran, in order. */
+  ran: string[];
+}
+
+function buildExport(project: Project, opts: ExportOptions): Built {
   const v = validate(project);
   if (v.errors > 0 && !opts.allowInvalid) throw new ExportRefused(v);
   const schema = project.schema;
@@ -244,9 +285,8 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
     singletons.get(pack)!.set(name, res);
   }
 
-  // ---- files, packs in tree order (parents first, siblings by name)
-  const files: ExportFile[] = [];
-  const listed: { name: string; parent: string | null; file: string; sha256: string; locales?: { [l: string]: JsonOut } }[] = [];
+  // ---- files' contents, packs in tree order (parents first, siblings by name)
+  const docs: PackDoc[] = [];
   for (const pack of treeOrder(project)) {
     const p = project.wb.packs.get(pack)!;
     const doc: { [k: string]: JsonOut } = { pack: p.name, parent: p.parent };
@@ -254,21 +294,32 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
     doc.types = sorted(packs.get(pack)!, (byId) => sorted(byId, (x) => x));
     const s = singletons.get(pack);
     if (s) doc.singletons = sorted(s, (x) => x);
-    const f = fileOf(`${p.name}.json`, prettyParts(doc));
-    files.push(f);
-    const entry: (typeof listed)[number] = { name: p.name, parent: p.parent, file: f.path, sha256: f.sha256 };
-    if (locale) {
-      entry.locales = {};
-      for (const l of locale.values) {
-        const ld: { [k: string]: JsonOut } = { pack: p.name, locale: l };
-        if (opts.commit !== undefined) ld.commit = opts.commit;
-        ld.types = sorted(texts.get(l)!.get(pack)!, (byId) => sorted(byId, (x) => x));
-        const lf = fileOf(`${p.name}.${l}.json`, prettyParts(ld));
-        files.push(lf);
-        entry.locales[l] = { file: lf.path, sha256: lf.sha256 };
-      }
+    docs.push({ pack, name: p.name, parent: p.parent, locale: null, doc });
+    for (const l of locale?.values ?? []) {
+      const ld: { [k: string]: JsonOut } = { pack: p.name, locale: l };
+      if (opts.commit !== undefined) ld.commit = opts.commit;
+      ld.types = sorted(texts.get(l)!.get(pack)!, (byId) => sorted(byId, (x) => x));
+      docs.push({ pack, name: p.name, parent: p.parent, locale: l, doc: ld });
     }
-    listed.push(entry);
+  }
+  return { project, opts, v, locale, docs, ran: [] };
+}
+
+/** The files: each pack's, its locale files, and the manifest first. */
+function writeExport(b: Built): ExportFile[] {
+  const { opts, v, locale } = b;
+  const files: ExportFile[] = [];
+  const listed: { name: string; parent: string | null; file: string; sha256: string; locales?: { [l: string]: JsonOut } }[] = [];
+  for (const d of b.docs) {
+    if (d.locale === null) {
+      const f = fileOf(`${d.name}.json`, prettyParts(d.doc));
+      files.push(f);
+      listed.push({ name: d.name, parent: d.parent, file: f.path, sha256: f.sha256, ...(locale ? { locales: {} } : {}) });
+    } else {
+      const lf = fileOf(`${d.name}.${d.locale}.json`, prettyParts(d.doc));
+      files.push(lf);
+      listed.at(-1)!.locales![d.locale] = { file: lf.path, sha256: lf.sha256 };
+    }
   }
   const manifest: { [k: string]: JsonOut } = {};
   if (opts.branch !== undefined) manifest.branch = opts.branch;
@@ -277,9 +328,93 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
   if (opts.schemaVersion !== undefined) manifest.schemaVersion = opts.schemaVersion;
   if (v.errors > 0) manifest.invalid = { errors: v.errors };
   if (locale) manifest.locales = { base: locale.base, values: locale.values };
+  if (b.ran.length) manifest.plugins = b.ran;
   manifest.packs = listed;
   files.unshift(exportFile("manifest.json", JSON.stringify(manifest, null, 2) + "\n"));
   return files;
+}
+
+/**
+ * Run the schema's transforms (§10.4) over every file, each in the schema's order: a pack's
+ * own file, then its locale files. Each sees the file as the one before left it, its
+ * ancestors' files as Sapwood wrote them, and where each entity's row is.
+ */
+async function runTransforms(project: Project, b: Built, load: TransformLoader): Promise<void> {
+  const defs = exportsOf(project.schema.schema);
+  if (!defs.length) return;
+  const loaded = [];
+  for (const def of defs) {
+    try {
+      loaded.push({ def, t: await load(def) });
+    } catch (e) {
+      throw e instanceof ExportPluginError ? e : new ExportPluginError(def.name, `couldn't be loaded: ${(e as Error).message}`);
+    }
+  }
+  const wb = project.wb;
+  // As Sapwood wrote them, read-only: what ancestors are read as.
+  const raw = new Map<string, JsonMap>();
+  for (const d of b.docs) raw.set(`${d.pack}|${d.locale ?? ""}`, deepFreeze(structuredClone(d.doc)) as JsonMap);
+  const chain = (pack: PackId): PackId[] => {
+    const out: PackId[] = [];
+    for (let p = wb.packs.get(pack)!.parent; p !== null; p = wb.packs.get(p)!.parent) out.push(p);
+    return out;
+  };
+  const rowsOf = rowIndex(project, b.v);
+  const schema = deepFreeze(structuredClone(project.schema.schema));
+  for (const d of b.docs) {
+    const up = chain(d.pack);
+    const rows: { [type: string]: { [id: string]: RowAt } } = {};
+    for (const p of [d.pack, ...up]) for (const [type, ids] of rowsOf.get(p) ?? []) Object.assign((rows[type] ??= {}), ids);
+    deepFreeze(rows);
+    let file = raw.get(`${d.pack}|${d.locale ?? ""}`)!;
+    let first = true;
+    for (const { def, t } of loaded) {
+      const input = {
+        pack: d.name,
+        parent: wb.packs.get(d.pack)!.parent === null ? null : wb.packs.get(wb.packs.get(d.pack)!.parent!)!.name,
+        locale: d.locale,
+        file: first ? structuredClone(file) : file,
+        ancestors: up.map((p) => ({ pack: wb.packs.get(p)!.name, file: raw.get(`${p}|${d.locale ?? ""}`)! })),
+        rows,
+        schema,
+        options: (def.options ?? {}) as JsonMap,
+      };
+      first = false;
+      let out: unknown;
+      try {
+        out = await t.transform(input);
+      } catch (e) {
+        throw new ExportPluginError(def.name, `failed on ${d.name}${d.locale ? `.${d.locale}` : ""}.json: ${(e as Error)?.message ?? String(e)}`);
+      }
+      if (out === null || typeof out !== "object" || Array.isArray(out))
+        throw new ExportPluginError(def.name, `returned ${Array.isArray(out) ? "a list" : String(out)} for ${d.name}${d.locale ? `.${d.locale}` : ""}.json: return the file, a JSON map`);
+      const why = notJson(out);
+      if (why) throw new ExportPluginError(def.name, `returned what isn't JSON for ${d.name}${d.locale ? `.${d.locale}` : ""}.json: ${why}`);
+      file = out as JsonMap;
+    }
+    d.doc = file as { [k: string]: JsonOut };
+  }
+  b.ran = defs.map((d) => d.name);
+}
+
+/** Where each exported entity's row is, by pack, then type, then ID. */
+function rowIndex(project: Project, v: Validation): Map<PackId, Map<string, { [id: string]: RowAt }>> {
+  const wb = project.wb;
+  const sheetPos = new Map([...wb.sheets.keys()].map((s, i) => [s, i]));
+  const all: { e: Entity; sheet: number; row: number }[] = [];
+  const layers = layerRows(project.schema, v.projection.entities);
+  for (const e of v.projection.entities) {
+    if (!e.active || e.id === null || layers.has(e)) continue;
+    all.push({ e, sheet: sheetPos.get(e.at.sheet) ?? 0, row: (wb.sheets.get(e.at.sheet)?.rows.posOf(e.at.row) ?? 1) - 1 });
+  }
+  all.sort((a, b) => a.sheet - b.sheet || a.row - b.row);
+  const out = new Map<PackId, Map<string, { [id: string]: RowAt }>>();
+  all.forEach(({ e, row }, order) => {
+    const byType = out.get(e.pack) ?? out.set(e.pack, new Map()).get(e.pack)!;
+    const ids = byType.get(e.type) ?? byType.set(e.type, {}).get(e.type)!;
+    ids[e.id!] = { sheet: wb.sheets.get(e.at.sheet)!.name, row, order };
+  });
+  return out;
 }
 
 /** A map as a JSON object with keys in code-point order (stable everywhere, unlike locale order). */

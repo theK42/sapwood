@@ -5,6 +5,8 @@ import {
   Sapwood, whereFilter,
   type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
+import { transformLoader } from "@thek42/sapwood-core/node";
+import { dirname } from "node:path";
 import { saveProjectFile } from "./store.ts";
 
 export type Readable = EntityJson | (SingletonJson & { $id?: undefined });
@@ -40,7 +42,8 @@ export interface Backend {
   applySchema(yaml: string, force: boolean): Promise<SchemaWritten>;
   /** Validation's counts and a page of its issues. */
   validate(q?: IssuesQuery): Promise<ValidationJson>;
-  export(allowInvalid: boolean): Promise<ExportFile[]>;
+  /** The export; the schema's export plugins run unless `skipPlugins` (locally from the project's folder, on a server from its plugins folder). */
+  export(allowInvalid: boolean, skipPlugins?: boolean): Promise<ExportFile[]>;
   /** A locale's text for translators (§15.5). */
   translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string>;
   /** A translator's file back in, as one change. */
@@ -112,8 +115,8 @@ export class LocalBackend implements Backend {
     return this.s.previewWizard(name, params, cursor ? { cursor } : {});
   }
 
-  async export(allowInvalid: boolean): Promise<ExportFile[]> {
-    return this.s.export({ allowInvalid });
+  async export(allowInvalid: boolean, skipPlugins = false): Promise<ExportFile[]> {
+    return this.s.exportWith(transformLoader(dirname(this.file)), { allowInvalid, skipPlugins });
   }
 
   async translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string> {

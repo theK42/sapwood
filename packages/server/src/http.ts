@@ -15,7 +15,7 @@ import { Hono, type Context } from "hono";
 import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  ApiError, checkOps, docToJson, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter, type SearchLimits,
+  ApiError, checkOps, docToJson, ExportNeedsPlugins, ExportPluginError, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter, type SearchLimits,
   type ApiErrorCode, type ExportFile, type JsonValue, type Patch, type QueryOptions,
   type RuleDef,
 } from "@thek42/sapwood-core";
@@ -33,7 +33,7 @@ type C = Context<Env>;
 interface Place {
   s: Sapwood;
   branch: string;
-  files(allowInvalid: boolean): ExportFile[];
+  files(allowInvalid: boolean, skipPlugins: boolean): Promise<ExportFile[]>;
   /** At a task: the task, as it is once read (a read can rebase it). */
   task?: TaskInfo;
   /**
@@ -113,6 +113,8 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     if (e instanceof RepoError) return c.json({ error: { code: e.code, message: e.message, ...(e.detail as object | undefined) } }, REPO_STATUS[e.code] as 400);
     if (e instanceof OpError) return c.json({ error: { code: "bad-op", message: e.message } }, 422);
     if (e instanceof ExportRefused) return c.json({ error: { code: "invalid", message: e.message, errors: e.validation.errors, warnings: e.validation.warnings } }, 422);
+    if (e instanceof ExportNeedsPlugins) return c.json({ error: { code: "plugins", message: e.message, plugins: e.plugins } }, 422);
+    if (e instanceof ExportPluginError) return c.json({ error: { code: "plugin", message: e.message, plugin: e.plugin } }, 422);
     console.error(e);
     return c.json({ error: { code: "internal", message: "Something went wrong on the server" } }, 500);
   });
@@ -711,19 +713,19 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
   reads(app, "/api/branches/:b", repo.background, (c) => {
     const branch = c.req.param("b")!;
     may(c, "viewer", "read", branch);
-    return { s: repo.head(branch), branch, files: (any) => repo.headExport(branch, any) };
+    return { s: repo.head(branch), branch, files: (any, plain) => repo.headExport(branch, any, plain) };
   });
   reads(app, "/api/tasks/:t", repo.background, (c) => {
     const t = task(c);
     may(c, "viewer", "read", t.branch);
     const s = repo.view(t.id);
-    return { s, branch: t.branch, task: repo.task(t.id), files: (any) => s.export({ branch: t.branch, allowInvalid: any }), watch: () => events.watchValidation(t.id) };
+    return { s, branch: t.branch, task: repo.task(t.id), files: (any, plain) => repo.exportOf(s, { branch: t.branch, allowInvalid: any, skipPlugins: plain }), watch: () => events.watchValidation(t.id) };
   });
   reads(app, "/api/commits/:c", repo.background, (c) => {
     const info = repo.commit(c.req.param("c")!);
     may(c, "viewer", "read", info.branch);
     const s = repo.at(info.id);
-    return { s, branch: info.branch, files: (any) => s.export({ branch: info.branch, commit: info.id, allowInvalid: any }) };
+    return { s, branch: info.branch, files: (any, plain) => repo.exportOf(s, { branch: info.branch, commit: info.id, allowInvalid: any, skipPlugins: plain }) };
   });
 
   return app;
@@ -1021,15 +1023,13 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   /** Where a row is now, 0-based, by its ID: `{ row }`, null once it's gone. */
   app.get(`${prefix}/sheets/:sheet/rows/:row/pos`, (c) => c.json({ row: place(c).s.rowPos(c.req.param("sheet")!, c.req.param("row")!) }));
   /** The export's files (§10), each with the ETag its download will carry. */
-  app.get(`${prefix}/export`, (c) => {
-    const files = place(c).files(c.req.query("allowInvalid") === "1");
+  app.get(`${prefix}/export`, async (c) => {
+    const files = await place(c).files(c.req.query("allowInvalid") === "1", c.req.query("skipPlugins") === "1");
     return c.json({ files: files.map((f) => ({ path: f.path, etag: etag(f), bytes: f.bytes })) });
   });
-  app.get(`${prefix}/export/:path{.+}`, (c) => {
+  app.get(`${prefix}/export/:path{.+}`, async (c) => {
     const path = c.req.param("path");
-    const f = place(c)
-      .files(c.req.query("allowInvalid") === "1")
-      .find((x) => x.path === path);
+    const f = (await place(c).files(c.req.query("allowInvalid") === "1", c.req.query("skipPlugins") === "1")).find((x) => x.path === path);
     if (!f) throw new RepoError("not-found", `No exported file ${path}`);
     const tag = etag(f);
     const headers = { ETag: tag, "Cache-Control": "no-cache" };

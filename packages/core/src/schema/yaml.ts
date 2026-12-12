@@ -18,6 +18,8 @@ import {
   type RuleDef,
   type Schema,
   settingsOf,
+  exportsOf,
+  type ExportDef,
   type StructDef,
   type TraitDef,
   type TypeDef,
@@ -39,12 +41,12 @@ export interface SchemaIssue {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
-const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards"] as const;
+const SECTIONS = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards", "export"] as const;
 const FIELD_KEYS = [
   "id", "type", "description", "required", "default", "min", "max", "finite", "minLength", "maxLength",
   "pattern", "nonEmpty", "minItems", "maxItems", "unique", "reach", "jsonSchema", "varies",
 ] as const;
-const PREFIX = { dimensions: "d", enums: "e", traits: "tr", structs: "s", unions: "u", types: "t", rules: "r", wizards: "w", fields: "f" } as const;
+const PREFIX = { dimensions: "d", enums: "e", traits: "tr", structs: "s", unions: "u", types: "t", rules: "r", wizards: "w", export: "x", fields: "f" } as const;
 
 export interface ParseOptions {
   /**
@@ -78,7 +80,7 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
   const oldIds = new Set<Id>();
   if (old)
     for (const k of SECTIONS)
-      for (const d of old[k] as { id: Id; fields?: FieldDef[] }[]) {
+      for (const d of (old[k] ?? []) as { id: Id; fields?: FieldDef[] }[]) {
         oldIds.add(d.id);
         for (const f of d.fields ?? []) oldIds.add(f.id);
       }
@@ -364,6 +366,18 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
     else w.rows = (v.rows as unknown[]).filter((x, i) => isObj(x) || (issue(`${path}.rows.${i}`, "Expected a map"), false)) as WizardRow[];
     schema.wizards.push(w);
   }
+  for (const [name, v, path] of section("export")) {
+    unknownKeys(v, ["id", "description", "transform", "options"], path);
+    if (typeof v.transform !== "string" || v.transform.trim() === "") issue(`${path}.transform`, "Name the transform's module: a package, or a path such as ./export/arrays.ts");
+    const x: ExportDef = { id: idOf(v, PREFIX.export, path, priorDef("export", name)), name, transform: typeof v.transform === "string" ? v.transform : "" };
+    const description = optString(v, "description", path);
+    if (description !== undefined) x.description = description;
+    if (v.options !== undefined && v.options !== null) {
+      if (!isObj(v.options)) issue(`${path}.options`, "Options are a map");
+      else x.options = v.options;
+    }
+    schema.export.push(x);
+  }
   return { schema, issues };
 }
 
@@ -371,8 +385,8 @@ function collectIds(v: unknown, out: Set<Id>): void {
   if (Array.isArray(v)) v.forEach((x) => collectIds(x, out));
   else if (isObj(v)) {
     if (typeof v.id === "string") out.add(v.id);
-    // A wizard's rows and steps hold entity ID templates (`mail_{key}`), not schema IDs.
-    for (const [k, x] of Object.entries(v)) if (k !== "rows" && k !== "steps" && k !== "params") collectIds(x, out);
+    // A wizard's rows and steps hold entity ID templates (`mail_{key}`), not schema IDs; a plugin's options are its own.
+    for (const [k, x] of Object.entries(v)) if (k !== "rows" && k !== "steps" && k !== "params" && k !== "options") collectIds(x, out);
   }
 }
 
@@ -457,6 +471,22 @@ export function formatSchema(s: Schema): string {
     for (const r of s.rules) {
       const lines = [...(r.id ? [`id: ${q(r.id)}`] : []), ...(r.type !== undefined ? [`type: ${q(r.type)}`] : []), `severity: ${r.severity}`, `expr: ${q(r.expr)}`, `message: ${q(r.message)}`];
       out.push(`  - ${lines[0]}`, ...lines.slice(1).map((l) => `    ${l}`));
+    }
+  }
+  // Export plugins, in the order they run; options as YAML prints them.
+  const plugins = exportsOf(s);
+  if (plugins.length) {
+    if (out.length) out.push("");
+    out.push("export:");
+    for (const x of plugins) {
+      out.push(`  ${x.name}:`);
+      if (x.id) out.push(`    id: ${q(x.id)}`);
+      if (x.description !== undefined) out.push(`    description: ${q(x.description)}`);
+      out.push(`    transform: ${q(x.transform)}`);
+      if (x.options !== undefined) {
+        const doc = new Document({ options: x.options });
+        out.push(...doc.toString({ lineWidth: 0 }).trimEnd().split("\n").map((l) => `    ${l}`));
+      }
     }
   }
   return out.join("\n") + "\n";

@@ -213,6 +213,22 @@ export interface Schema {
   wizards: WizardDef[];
   /** The project's settings: always the one node, `$settings`, so a setting is set like any property. */
   settings: SettingsDef[];
+  /** Export plugins (§10.4), run in this order. An older stored schema may have none. */
+  export: ExportDef[];
+}
+
+/**
+ * An export plugin (§10.4): for now a transform, which reshapes each exported file. Its code is
+ * a module the CLI finds from the project's folder and the server from its plugins folder.
+ */
+export interface ExportDef {
+  id: Id;
+  name: string;
+  description?: string;
+  /** The transform's module: a package name (`@game/sapwood-arrays`), or a path (`./export/arrays.ts`). */
+  transform: string;
+  /** Options passed to it as they are: any JSON map. */
+  options?: { [key: string]: unknown };
 }
 
 /** Settings for the whole project (§5.8). */
@@ -225,7 +241,10 @@ export interface SettingsDef {
 /** The ID of the settings node. */
 export const SETTINGS_ID = "$settings";
 
-export const emptySchema = (): Schema => ({ dimensions: [], enums: [], traits: [], structs: [], unions: [], types: [], rules: [], wizards: [], settings: [{ id: SETTINGS_ID }] });
+export const emptySchema = (): Schema => ({ dimensions: [], enums: [], traits: [], structs: [], unions: [], types: [], rules: [], wizards: [], settings: [{ id: SETTINGS_ID }], export: [] });
+
+/** A schema's export plugins, in order (an older stored schema may have none). */
+export const exportsOf = (s: Schema): ExportDef[] => s.export ?? [];
 
 /** A schema's settings (an older stored schema may have none). */
 export const settingsOf = (s: Schema): SettingsDef => s.settings?.[0] ?? { id: SETTINGS_ID };

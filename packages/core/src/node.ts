@@ -1,9 +1,14 @@
 // For Node only (`@thek42/sapwood-core/node`; the web app never imports it): files read and
 // written a line at a time, so a file too large to be one string (V8 caps strings at about
-// 512 MB) can still be read and written (DESIGN §12.4).
+// 512 MB) can still be read and written (DESIGN §12.4). And export plugins' code found and
+// loaded (§10.4).
 
-import { closeSync, openSync, readFileSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Sapwood } from "./api/sapwood.ts";
+import { ExportPluginError, transformOf, type TransformLoader } from "./export/plugins.ts";
 import type { Doc } from "./ops/doc.ts";
 import { isRowsHeaderLine } from "./project/load.ts";
 
@@ -139,4 +144,52 @@ function isRowsFile(file: string): boolean {
   const first = lines.next();
   lines.return(undefined); // closes the file
   return !first.done && isRowsHeaderLine(first.value);
+}
+
+/**
+ * Export plugins' code (§10.4), found from a folder: a path in the schema (`./export/arrays.ts`)
+ * is from there, and a package (`@game/sapwood-arrays`) is resolved as a module there would
+ * resolve it (its node_modules, then its parents'). TypeScript runs as Node runs it (type
+ * stripping), so a package under node_modules is JavaScript. Each module is loaded once.
+ *
+ * `confined` (a server's plugins folder): paths and packages must be inside the folder, so a
+ * schema can't name other code on the machine.
+ */
+export function transformLoader(dir: string, opts: { confined?: boolean } = {}): TransformLoader {
+  const root = resolve(dir);
+  const req = createRequire(join(root, "noop.js"));
+  const inside = (p: string) => {
+    const r = relative(realpathSync(root), realpathSync(p));
+    return r !== "" && !r.startsWith("..") && !isAbsolute(r);
+  };
+  const cache = new Map<string, Promise<unknown>>();
+  return async (def) => {
+    const spec = def.transform;
+    let file: string;
+    if (spec.startsWith("./") || spec.startsWith("../") || isAbsolute(spec)) {
+      if (opts.confined && isAbsolute(spec)) throw new ExportPluginError(def.name, `${spec}: name a package, or a path inside this server's plugins folder`);
+      file = resolve(root, spec);
+    } else
+      try {
+        file = req.resolve(spec);
+      } catch {
+        throw new ExportPluginError(def.name, `${spec} isn't installed in ${root}`);
+      }
+    try {
+      if (opts.confined && !inside(file)) throw new ExportPluginError(def.name, `${spec} is outside this server's plugins folder`);
+    } catch (e) {
+      if (e instanceof ExportPluginError) throw e;
+      throw new ExportPluginError(def.name, `${spec} isn't there (${file})`);
+    }
+    const url = pathToFileURL(file).href;
+    let mod = cache.get(url);
+    if (!mod) cache.set(url, (mod = import(url)));
+    try {
+      return transformOf(await mod, def);
+    } catch (e) {
+      cache.delete(url);
+      if (e instanceof ExportPluginError) throw e;
+      throw new ExportPluginError(def.name, `${spec} couldn't be loaded: ${(e as Error).message}`);
+    }
+  };
 }

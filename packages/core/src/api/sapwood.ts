@@ -10,7 +10,8 @@
 import type { Content, Literal } from "../formula/content.ts";
 import type { ColId, PackId, RowId, SheetId, SheetKind } from "../formula/model.ts";
 import { numberToCol } from "../formula/parse.ts";
-import { exportJson, valueJson, type ExportFile, type ExportOptions, type JsonOut } from "../export/json.ts";
+import { exportJson, exportJsonWith, valueJson, type ExportFile, type ExportOptions, type JsonOut } from "../export/json.ts";
+import type { TransformLoader } from "../export/plugins.ts";
 import type { Doc } from "../ops/doc.ts";
 import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
 import type { Expr } from "../formula/bind.ts";
@@ -736,6 +737,11 @@ export class Sapwood {
   /** JSON export (§10). Refuses with validation errors unless `allowInvalid`. */
   export(opts: ExportOptions = {}): ExportFile[] {
     return exportJson(this.project, opts);
+  }
+
+  /** JSON export (§10) with the schema's export plugins run (§10.4), their code found by `load` (node.ts transformLoader). */
+  exportWith(load: TransformLoader, opts: ExportOptions = {}): Promise<ExportFile[]> {
+    return exportJsonWith(this.project, opts, load);
   }
 
   /** A locale's text for translators (§15.5), as lines: every localized field with source text. */

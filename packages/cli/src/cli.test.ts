@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -269,6 +269,27 @@ wizards:
     expect((await json("validate", "--json")).errors).toBe(1);
     expect((await sw("export", "--out", "out2")).code).toBe(1);
     expect((await sw("export", "--out", "out2", "--allow-invalid")).code).toBe(0);
+  });
+
+  it("export runs the schema's export plugins, from the project's folder", async () => {
+    const { dir, sw } = await setup();
+    mkdirSync(join(dir, "plugins"));
+    writeFileSync(join(dir, "plugins", "tag.mjs"), "export default (input) => ({ ...input.file, tag: input.options.tag });\n");
+    mkdirSync(join(dir, "node_modules", "@game", "count"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "@game", "count", "package.json"), JSON.stringify({ name: "@game/count", main: "index.js", type: "module" }));
+    writeFileSync(join(dir, "node_modules", "@game", "count", "index.js"), "export function transform(input) { return { ...input.file, weapons: Object.keys(input.file.types.Weapon ?? {}).length }; }\n");
+    const schema = (await sw("schema", "get")).out + "\nexport:\n  tag: { transform: ./plugins/tag.mjs, options: { tag: hi } }\n  count: { transform: \"@game/count\" }\n";
+    writeFileSync(join(dir, "with-plugins.yaml"), schema);
+    expect((await sw("schema", "apply", "with-plugins.yaml")).out).toBe("Schema updated.");
+    expect((await sw("export", "--out", "out")).code).toBe(0);
+    const root = JSON.parse(readFileSync(join(dir, "out", "root.json"), "utf8"));
+    expect([root.tag, root.weapons]).toEqual(["hi", 2]);
+    expect(JSON.parse(readFileSync(join(dir, "out", "manifest.json"), "utf8")).plugins).toEqual(["tag", "count"]);
+    expect((await sw("export", "--out", "plain", "--skip-plugins")).code).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "plain", "root.json"), "utf8")).tag).toBeUndefined();
+    writeFileSync(join(dir, "missing.yaml"), schema.replace('"@game/count"', '"@game/missing"'));
+    expect((await sw("schema", "apply", "missing.yaml")).code).toBe(0);
+    expect((await sw("export", "--out", "out3")).err).toMatch(/^sapwood: Export plugin count: @game\/missing isn't installed in /);
   });
 
   it("validate --all gathers every page", async () => {
