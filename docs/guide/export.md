@@ -107,7 +107,8 @@ build/data/
 ```
 
 A dimension's values are exhaustive: every player has one of each, so a yes/no audience lists
-both sides (`tutorial: [tutorialPending, tutorialDone]`). A game reads its variant's manifest,
+both sides (`tutorial: [tutorialPending, tutorialDone]`); a dimension of one value is a schema
+error. A game reads its variant's manifest,
 `variants/<value>+<value>.json`, which lists its packs as the manifest above does, then loads
 those files. Files are named by their content, so a variant whose pack is unchanged downloads
 nothing new. Translations stay in their own files (`packs/root.fr.….json`), so they aren't

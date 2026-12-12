@@ -93,7 +93,7 @@ dimensions:
   locale: { values: [en, fr], base: en }
   platform: { values: [ios, android, switch] }
   clientVersion: { ordered: true, values: ["1.0", "1.4", "2.0"] }
-  tutorial: { values: [tutorialDone] }
+  tutorial: { values: [tutorialPending, tutorialDone] }
 types:
   A: { fields: { x: int } }
 `;
@@ -129,7 +129,9 @@ dimensions:
     expect(p).toContainEqual("dimensions.platform.fallback: Only locale falls back: where platform has no override, the base value holds");
     expect(p).toContainEqual('dimensions.store.values: "ios" is a value of platform too: a condition names a value alone, so each may be in only one dimension');
     expect(p).toContainEqual('dimensions.platform.values: "fr" is a locale too: in name@fr, it has to be one or the other');
-    expect(p.filter((x) => x.startsWith("dimensions.build"))).toEqual([]); // several may be ordered: a bound names its own
+    // Several may be ordered (a bound names its own), but none may have just one value: every player has it.
+    expect(p.filter((x) => x.startsWith("dimensions.build"))).toEqual(["dimensions.build.values: build has one value, which every player has: add the next, or remove the dimension until there is one"]);
+    expect(p).toContainEqual("dimensions.store.values: store has one value, which every player has, so its overrides would hold everywhere: list the other side too, as in [ios, not_ios], or remove the dimension");
     expect(problems("dimensions: { v: { ordered: true, values: [1.0, 1.4] } }")).toContainEqual('dimensions.v.values: Quote versions, so 1.10 stays 1.10: ["1.0", "1.4"]');
   });
 
@@ -166,7 +168,7 @@ dimensions:
     expect(read("clientVersion>=1.0 clientVersion>=1.4")).toBe("clientVersion>=1.4: there's already a clientVersion>= bound");
     expect(read("clientVersion>=2.0 clientVersion<1.4")).toBe("clientVersion>=2.0 clientVersion<1.4 is never: the range is empty");
     expect(read("fr")).toBe("fr is a locale: a translation is a column, as in displayName@fr");
-    expect(read("xbox")).toBe('"xbox" isn\'t a value of any dimension: try ios, android, switch, tutorialDone, or a locale, such as fr');
+    expect(read("xbox")).toBe('"xbox" isn\'t a value of any dimension: try ios, android, switch, tutorialPending, tutorialDone, or a locale, such as fr');
     const noOrder = resolveSchema(parseSchema("dimensions: { platform: { values: [ios] } }").schema);
     expect(parseCondition(noOrder, "clientVersion>=1.4")).toEqual({ error: "clientVersion>=1.4: the schema has no clientVersion dimension" });
   });

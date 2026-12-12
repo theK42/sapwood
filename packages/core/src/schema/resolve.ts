@@ -121,6 +121,14 @@ export function resolveSchema(schema: Schema): ResolvedSchema {
     }
     if (!d.values.length) issue(`${p}.values`, "A dimension needs at least one value");
     if (d.name !== "locale") {
+      // Values are exhaustive (§15.7): every player has one, so with one its overrides would hold everywhere.
+      if (d.values.length === 1)
+        issue(
+          `${p}.values`,
+          d.ordered
+            ? `${d.name} has one value, which every player has: add the next, or remove the dimension until there is one`
+            : `${d.name} has one value, which every player has, so its overrides would hold everywhere: list the other side too, as in [${d.values[0]}, not_${d.values[0]}], or remove the dimension`,
+        );
       if (d.base !== undefined) issue(`${p}.base`, `Only locale has a base: ${d.name}'s base is its cells' values, which hold everywhere without an override`);
       if (d.fallback !== undefined) issue(`${p}.fallback`, `Only locale falls back: where ${d.name} has no override, the base value holds`);
       const dim: ResolvedDimension = { name: d.name, values: [...values], ordered: !!d.ordered, index: new Map([...values].map((v, i) => [v, i])) };
