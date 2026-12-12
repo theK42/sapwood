@@ -39,10 +39,12 @@ export function variantsOf(schema: ResolvedSchema): Variant[] | null {
 }
 
 /** One value of a field where a condition holds: from a row's cell, or an override column. */
-interface Layer {
+export interface Layer {
   condition: Condition;
   /** Undefined where it's taken away (=BLANK()) or can't be read. */
   value?: FieldValue;
+  /** From the main row's own cell for the field: the value as stored. */
+  base?: boolean;
 }
 
 /**
@@ -80,7 +82,9 @@ export function layered(project: Project, rows: readonly Entity[]): Layered | nu
     for (const entry of r.fields.values()) {
       const clears = entry.value === undefined && entry.formula && !entry.invalid;
       if (entry.value === undefined && !clears) continue;
-      add(entry.field, entry.value === undefined ? { condition: c } : { condition: c, value: entry.value });
+      const l: Layer = entry.value === undefined ? { condition: c } : { condition: c, value: entry.value };
+      if (r === main) l.base = true;
+      add(entry.field, l);
     }
     for (const o of rowOverrides(project, r.at.sheet, r.at.row, r.type)) {
       if (o.error !== undefined) continue;
@@ -102,8 +106,73 @@ export const existsIn = (l: Layered, ctx: Context): boolean => l.where.some((c) 
  * (an error validation reports), the first.
  */
 export function valueIn(l: Layered, f: FieldDef, ctx: Context): FieldValue | undefined {
+  return layerIn(l, f, ctx)?.value;
+}
+
+/** The layer that gives a field its value in `ctx` (see valueIn), undefined where none holds. */
+export function layerIn(l: Layered, f: FieldDef, ctx: Context): Layer | undefined {
   const holding = (l.layers.get(f.id) ?? []).filter((x) => holds(x.condition, ctx));
   if (!holding.length) return undefined;
-  const best = holding.find((o) => holding.every((x) => contains(x.condition, o.condition))) ?? holding[0]!;
-  return best.value;
+  return holding.find((o) => holding.every((x) => contains(x.condition, o.condition))) ?? holding[0]!;
+}
+
+/** The variant a text names, and a locale if it names one too. */
+export interface NamedVariant {
+  variant: Variant;
+  locale?: string;
+}
+
+/**
+ * A variant as it's asked for: a value of every dimension other than locale, and optionally a
+ * locale, separated by commas, spaces or + (`ios,1.4,fr`, `ios+1.4`). An ordered dimension's
+ * value that's another's too is named, `contentVersion=2`; any may be.
+ */
+export function parseVariant(schema: ResolvedSchema, text: string): NamedVariant | { error: string } {
+  if (!schema.dimensions.length) return { error: "The schema has no dimensions other than locale, so there are no variants" };
+  const values: Record<string, string> = {};
+  let locale: string | undefined;
+  const parts = text.split(/[\s,+]+/).filter((p) => p !== "");
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    let dim: ResolvedSchema["dimensions"][number] | undefined;
+    let value = part;
+    if (eq > 0) {
+      const name = part.slice(0, eq);
+      value = part.slice(eq + 1);
+      if (name === "locale") {
+        if (!schema.locale?.values.includes(value)) return { error: `"${value}" isn't one of the schema's locales${schema.locale ? ` (${schema.locale.values.join(", ")})` : ""}` };
+        if (locale !== undefined) return { error: `Two locales: ${locale} and ${value}` };
+        locale = value;
+        continue;
+      }
+      dim = schema.dimensions.find((d) => d.name === name);
+      if (!dim) return { error: `The schema has no ${name} dimension: it has ${schema.dimensions.map((d) => d.name).join(", ")}` };
+      if (!dim.index.has(value)) return { error: `"${value}" isn't a ${name}: it's one of ${dim.values.join(", ")}` };
+    } else if (schema.locale?.values.includes(part)) {
+      if (locale !== undefined) return { error: `Two locales: ${locale} and ${part}` };
+      locale = part;
+      continue;
+    } else {
+      dim = schema.dimensionOf.get(part);
+      if (!dim) {
+        const ordered = schema.dimensions.filter((d) => d.ordered && d.index.has(part));
+        if (ordered.length > 1) return { error: `"${part}" is a value of ${ordered.map((d) => d.name).join(" and ")}: say which, as in ${ordered[0]!.name}=${part}` };
+        dim = ordered[0];
+      }
+      if (!dim) return { error: `"${part}" isn't a value of any dimension: ${schema.dimensions.map((d) => `${d.name} is one of ${d.values.join(", ")}`).join("; ")}` };
+    }
+    if (values[dim.name] !== undefined) return { error: `Two values of ${dim.name}: ${values[dim.name]} and ${value}` };
+    values[dim.name] = value;
+  }
+  const missing = schema.dimensions.filter((d) => values[d.name] === undefined);
+  if (missing.length) return { error: `A variant has a value of every dimension: say which ${missing.map((d) => `${d.name} (${d.values.join(", ")})`).join(" and ")}` };
+  const ctx: Context = { is: {}, at: {} };
+  const ordered: Record<string, string> = {};
+  for (const d of schema.dimensions) {
+    ordered[d.name] = values[d.name]!;
+    if (d.ordered) ctx.at![d.name] = d.index.get(values[d.name]!)!;
+    else ctx.is[d.name] = values[d.name]!;
+  }
+  const variant: Variant = { name: schema.dimensions.map((d) => values[d.name]).join("+"), values: ordered, ctx };
+  return locale === undefined ? { variant } : { variant, locale };
 }

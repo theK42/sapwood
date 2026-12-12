@@ -9,7 +9,7 @@ import {
   exportFileOf, issuesSearch, parseSchema, resolveSchema,
   type EntityJson, type ExportFile, type EntityName, type MoveReport, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
 } from "@thek42/sapwood-core";
-import type { Backend, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
+import type { Backend, GetArgs, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
 import { UsageError } from "./values.ts";
 
@@ -208,9 +208,9 @@ export class RemoteBackend implements Backend {
     this.resolved = undefined;
   }
 
-  async get(id: string, locale?: string, type?: string): Promise<Readable> {
+  async get(id: string, opts: GetArgs = {}): Promise<Readable> {
     const p = await this.readPlace();
-    const q = [...(locale === undefined ? [] : [`locale=${enc(locale)}`]), ...(type === undefined ? [] : [`type=${enc(type)}`])];
+    const q = (["locale", "type", "variant"] as const).filter((k) => opts[k] !== undefined).map((k) => `${k}=${enc(opts[k]!)}`);
     try {
       return await this.client.json<EntityJson>("GET", `${p}/entities/${enc(id)}${q.length ? `?${q.join("&")}` : ""}`);
     } catch (e) {
@@ -225,6 +225,7 @@ export class RemoteBackend implements Backend {
     if (q.pack !== undefined) params.set("pack", q.pack);
     if (q.inactive) params.set("inactive", "1");
     if (q.locale !== undefined) params.set("locale", q.locale);
+    if (q.variant !== undefined) params.set("variant", q.variant);
     const qs = params.toString();
     return this.client.json("GET", `${await this.readPlace()}/query/${enc(type)}${qs ? `?${qs}` : ""}`);
   }

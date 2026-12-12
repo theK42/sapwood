@@ -1150,7 +1150,7 @@ From the variants proposal (§15):
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, and export per variant (§15.7) are built; reading as a variant, the variants page and the stale note are not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), and reading as a variant in the CLI and MCP (§15.10) are built; the variants page and the stale note are not. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1420,13 +1420,15 @@ Variants are run from all three, as everything else in Sapwood is. Each action i
 | Retire a value | The retire dialog | `sapwood variants retire <dim> <value>` | patch op `retireVariantValue` |
 | Set or clear an override | The form's override columns | `sapwood set <type> <id> damage@ios=12` | patch op `set` with the field written `damage@ios` |
 | Make an entity exist only in some places | Its ID in the sheet (`s4@clientVersion>=1.4`), or the form | `sapwood set <type> <id> '$where=clientVersion>=1.4'` | patch op `set` on `$where` |
-| Read data as one variant sees it | A variant picker in the toolbar | `get` and `query` with `--variant ios,1.4,fr` (built so far: `--locale fr`) | `get` and `query` with `variant` (built so far: `locale`) |
+| Read data as one variant sees it | A variant picker in the toolbar (not planned for now, 2026-12-12) | `get` and `query` with `--variant ios,1.4,fr` | `get` and `query` with `variant` |
 | List stale overrides and missing translations | Validation, and the page's completeness counts | `sapwood validate` | `validate` |
 | Export translations, and import them back | Buttons on the variants page (built so far: on the home page) | `sapwood translations export\|import` | patch op `importTranslations` for a file's text; export, none: these are files for translators |
 | Export | The export button | `sapwood export`, now per variant | none, as today |
 | Experiments: create, edit arms, promote, discard | An experiments panel | `sapwood experiment …` | patch ops |
 
 Retiring takes a Developer's token on every surface, as on the page. The `--preview` output and the `variants_preview` tool return what the dialog shows: overrides folded into the base, entities deleted, and formulas that would read `#REF!`. An agent can show it to the user before retiring anything.
+
+**Reading as a variant, as built (2026-12-12).** `get` and `query` take a `variant` (API and MCP `variant`, CLI `--variant`, HTTP `?variant=`): a value of every dimension other than locale, separated by commas, spaces or `+` (`ios,1.4`, the export's `ios+1.4`), and optionally a locale (`ios,1.4,fr`, the same as giving `locale`). An ordered dimension's value that another's shares is named, `contentVersion=2`; any value may be. The entity is as that variant's export has it (§15.7): a field the main row's own cell gives stays as stored, its `$formula` too; one an override gives is that value; one nothing gives there is left out. Override keys and `$where` are dropped, `$variant` gives the values, `get` of an entity that doesn't exist there is `not-found` saying where it does, and `query` leaves it out, its `where` filters seeing the variant's values. The web's variant picker isn't planned for now.
 
 ### 15.11 Order of work
 

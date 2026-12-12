@@ -341,6 +341,11 @@ describe("the sapwood command, on a server", () => {
     expect((await ada.sw("set", "w1", "damage@switch=12.5")).out).toBe("Set damage@switch on w1 (task 1).");
     expect((await ada.json("get", "w1"))["damage@switch"]).toBe(12.5);
     expect((await ada.sw("validate")).out).not.toContain("both hold");
+    // Read as a variant sees it, through the server.
+    expect(await ada.json("get", "a1", "--variant", "ios,1.4")).toMatchObject({ speed: 750, $variant: { platform: "ios", clientVersion: "1.4" } });
+    expect((await ada.json("get", "a1", "--variant", "switch,1.0")).speed).not.toBe(750);
+    expect((await ada.sw("query", "Ammo", "--variant", "ios,1.4", "--where", "speed=750", "--ids")).out).toBe("a1");
+    expect((await ada.sw("get", "a1", "--variant", "ios")).err).toContain("say which clientVersion");
   });
 
   it("schema, patch files and export", async () => {

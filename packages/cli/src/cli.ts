@@ -60,11 +60,12 @@ A local project file
   init --sample [--force]         Start one from the KRBSG sample: a small space shooter's
                                   data, with traits, unions, rules and a wizard, to explore
 Data (on a server: reads show your current task, writes go into it)
-  get <id> [--locale <l>] [--type <t>]
+  get <id> [--locale <l>] [--variant <v>] [--type <t>]
                                   An entity, or a singleton by type name, as JSON; with
-                                  --locale, its text as that locale sees it; --type says
-                                  which when entities of several types share the ID
-  query <type|trait> [--where <field><op><value>]… [--pack <p>] [--inactive] [--ids] [--locale <l>]
+                                  --locale, its text as that locale sees it; with --variant
+                                  (ios,1.4 or ios,1.4,fr), as that variant's export has it;
+                                  --type says which when several types share the ID
+  query <type|trait> [--where <field><op><value>]… [--pack <p>] [--inactive] [--ids] [--locale <l>] [--variant <v>]
                                   Entities as JSON lines; ops = != < <= > >= ~
   set <id> <field>=<value>… [--force]
                                   Set fields; blank clears, =… is a formula,
@@ -280,9 +281,9 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "get": {
-      const p = parse(args, { ...READ, locale: { type: "string" }, type: { type: "string" } });
+      const p = parse(args, { ...READ, locale: { type: "string" }, variant: { type: "string" }, type: { type: "string" } });
       const [id] = positionals(p, ["id"]);
-      io.out(JSON.stringify(await backend(p, io).b.get(id!, p.values.locale as string | undefined, p.values.type as string | undefined), null, 2));
+      io.out(JSON.stringify(await backend(p, io).b.get(id!, { locale: p.values.locale as string | undefined, variant: p.values.variant as string | undefined, type: p.values.type as string | undefined }), null, 2));
       return 0;
     }
 
@@ -330,11 +331,12 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "query": {
-      const p = parse(args, { ...READ, where: { type: "string", multiple: true }, pack: { type: "string" }, inactive: { type: "boolean" }, ids: { type: "boolean" }, locale: { type: "string" } });
+      const p = parse(args, { ...READ, where: { type: "string", multiple: true }, pack: { type: "string" }, inactive: { type: "boolean" }, ids: { type: "boolean" }, locale: { type: "string" }, variant: { type: "string" } });
       const [type] = positionals(p, ["type"]);
       const q: Parameters<Backend["query"]>[1] = { where: (p.values.where as string[] | undefined) ?? [] };
       if (p.values.pack !== undefined) q.pack = p.values.pack as string;
       if (p.values.locale !== undefined) q.locale = p.values.locale as string;
+      if (p.values.variant !== undefined) q.variant = p.values.variant as string;
       if (p.values.inactive) q.inactive = true;
       for (const e of await backend(p, io).b.query(type!, q)) io.out(p.values.ids ? e.$id : JSON.stringify(e));
       return 0;

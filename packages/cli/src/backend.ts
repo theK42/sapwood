@@ -17,6 +17,15 @@ export interface QueryArgs {
   inactive?: boolean;
   /** As this locale sees them (§15.5). */
   locale?: string;
+  /** As this variant sees them (§15.7): `ios,1.4`, maybe with a locale. */
+  variant?: string;
+}
+
+/** How to read one entity: as a locale or variant sees it, and which type's when types share its ID. */
+export interface GetArgs {
+  locale?: string | undefined;
+  type?: string | undefined;
+  variant?: string | undefined;
 }
 
 export interface Written {
@@ -33,8 +42,8 @@ export interface SchemaWritten extends Written {
 }
 
 export interface Backend {
-  /** An entity, or a singleton named by its type; with a locale, as it sees the entity (§15.5). */
-  get(id: string, locale?: string, type?: string): Promise<Readable>;
+  /** An entity, or a singleton named by its type; with a locale or variant, as it sees the entity (§15.5, §15.7). */
+  get(id: string, opts?: GetArgs): Promise<Readable>;
   query(type: string, q: QueryArgs): Promise<EntityJson[]>;
   schema(): Promise<ResolvedSchema>;
   schemaYaml(): Promise<string>;
@@ -68,8 +77,9 @@ export class LocalBackend implements Backend {
     this.s = s;
   }
 
-  async get(id: string, locale?: string, type?: string): Promise<Readable> {
-    return locale === undefined && type === undefined ? readOne(this.s, id) : this.s.get(id, { ...(locale === undefined ? {} : { locale }), ...(type === undefined ? {} : { type }) });
+  async get(id: string, opts: GetArgs = {}): Promise<Readable> {
+    const o = Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)) as { locale?: string; type?: string; variant?: string };
+    return Object.keys(o).length === 0 ? readOne(this.s, id) : this.s.get(id, o);
   }
 
   async query(type: string, q: QueryArgs): Promise<EntityJson[]> {
@@ -78,6 +88,7 @@ export class LocalBackend implements Backend {
     if (q.pack !== undefined) opts.pack = q.pack;
     if (q.inactive) opts.inactive = true;
     if (q.locale !== undefined) opts.locale = q.locale;
+    if (q.variant !== undefined) opts.variant = q.variant;
     return this.s.query(type, opts);
   }
 

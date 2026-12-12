@@ -11,6 +11,7 @@ import type { Content, Literal } from "../formula/content.ts";
 import type { ColId, PackId, RowId, SheetId, SheetKind } from "../formula/model.ts";
 import { numberToCol } from "../formula/parse.ts";
 import { exportJson, exportJsonWith, valueJson, type ExportFile, type ExportOptions, type JsonOut } from "../export/json.ts";
+import { existsIn, layered, layerIn, parseVariant, type Variant } from "../export/variants.ts";
 import type { TransformLoader } from "../export/plugins.ts";
 import type { Doc } from "../ops/doc.ts";
 import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey } from "../ops/doc.ts";
@@ -332,6 +333,8 @@ export interface QueryOptions {
   inactive?: boolean;
   /** As this locale sees them (§15.5): see Sapwood.get. */
   locale?: string;
+  /** As this variant sees them (§15.7), those that exist there: see Sapwood.get. */
+  variant?: string;
 }
 
 const META = new Set(["$type", "$id", "$pack", "$sheet", "$active", "$keepHere", "$stale", "$confirmed", "$where"]);
@@ -423,12 +426,67 @@ export class Sapwood {
   /**
    * One entity by ID (exact, as refs match). Commented-out entities are found too. With a
    * `locale` (§15.5), as that locale sees it: each localized field's text resolved through the
-   * locale's fallbacks, and no `field@locale` translations or `$stale`.
+   * locale's fallbacks, and no `field@locale` translations or `$stale`. With a `variant` (§15.7,
+   * `ios,1.4`, which may name a locale too), as that variant's export has it: each field's
+   * value where its overrides are applied, no `field@condition` overrides or `$where`, and
+   * `$variant` saying which; not-found where the entity doesn't exist.
    */
-  get(id: string, opts: { locale?: string; type?: string } = {}): EntityJson {
-    if (opts.locale !== undefined) this.checkLocale(opts.locale);
-    const j = this.entityJson(this.find(id, opts.type));
-    return opts.locale === undefined ? j : this.inLocale(j, opts.locale);
+  get(id: string, opts: { locale?: string; type?: string; variant?: string } = {}): EntityJson {
+    const { variant, locale } = this.readAs(opts);
+    const e = this.find(id, opts.type);
+    let j = this.entityJson(e);
+    if (variant) {
+      const r = this.inVariant(e, j, variant);
+      if (!r) throw new ApiError("not-found", `${id} doesn't exist in ${variant.name}: it exists ${(j.$where as string[] | undefined)?.join(" or ") ?? "nowhere"}`);
+      j = r;
+    }
+    return locale === undefined ? j : this.inLocale(j, locale);
+  }
+
+  /** The variant and locale a read asks for, checked: a variant may name the locale too. */
+  private readAs(opts: { locale?: string; variant?: string }): { variant?: Variant; locale?: string } {
+    let locale = opts.locale;
+    let variant: Variant | undefined;
+    if (opts.variant !== undefined) {
+      const r = parseVariant(this.schema, opts.variant);
+      if ("error" in r) throw new ApiError("bad-value", r.error);
+      variant = r.variant;
+      if (r.locale !== undefined) {
+        if (locale !== undefined && locale !== r.locale) throw new ApiError("bad-value", `The variant names ${r.locale}, and the locale is ${locale}: say one`);
+        locale = r.locale;
+      }
+    }
+    if (locale !== undefined) this.checkLocale(locale);
+    return { ...(variant ? { variant } : {}), ...(locale !== undefined ? { locale } : {}) };
+  }
+
+  /**
+   * An entity's JSON as a variant sees it (§15.7), or null where it doesn't exist. A field the
+   * main row's own cell gives stays as stored (a formula's `$formula` too); one an override
+   * gives is its value; one nothing gives there is left out.
+   */
+  private inVariant(e: Entity, j: EntityJson, x: Variant, index?: ReadonlyMap<string, Entity[]>): EntityJson | null {
+    const l = layered(this.project, [e, ...this.overrideRows(e, index)]);
+    if (!l) return null;
+    if (!existsIn(l, x.ctx)) return null;
+    const schema = this.schema;
+    const out = {} as EntityJson;
+    const locales = new Set(schema.locale?.values ?? []);
+    for (const [k, v] of Object.entries(j)) {
+      const at = k.indexOf("@");
+      if (k === "$where" || (at > 0 && !locales.has(k.slice(at + 1)))) continue; // overrides, applied below
+      out[k] = v;
+    }
+    const ref = (id: string): JsonOut => id;
+    for (const f of schema.types.get(e.type)!.fields) {
+      if (!l.layers.has(f.def.id)) continue;
+      const w = layerIn(l, f.def, x.ctx);
+      if (w?.base) continue; // as stored
+      delete out[f.def.name];
+      if (w?.value !== undefined) out[f.def.name] = valueJson(schema, f.def.type, w.value, { ref, defaults: false });
+    }
+    out.$variant = x.values;
+    return out;
   }
 
   private checkLocale(locale: string): void {
@@ -468,9 +526,14 @@ export class Sapwood {
     const schema = this.schema;
     if (!schema.types.has(typeOrTrait) && !schema.traits.has(typeOrTrait)) throw new ApiError("unknown-type", `No type or trait called ${typeOrTrait}`);
     const pack = opts.pack === undefined ? undefined : this.packId(opts.pack);
-    if (opts.locale !== undefined) this.checkLocale(opts.locale);
+    const { variant, locale } = this.readAs(opts);
     let rows: Map<string, Entity[]> | undefined;
-    const json = (e: Entity) => (opts.locale === undefined ? this.entityJson(e, rows) : this.inLocale(this.entityJson(e, rows), opts.locale));
+    // Null where the variant asked for doesn't have it.
+    const json = (e: Entity): EntityJson | null => {
+      let j: EntityJson | null = this.entityJson(e, rows);
+      if (variant) j = this.inVariant(e, j, variant, rows);
+      return j === null || locale === undefined ? j : this.inLocale(j, locale);
+    };
     const out: EntityJson[] = [];
     const held = this.heldRowsOf(typeOrTrait);
     if (held) {
@@ -489,7 +552,7 @@ export class Sapwood {
         if (!e || e.id === null || (!e.active && !opts.inactive) || (pack !== undefined && e.pack !== pack)) continue;
         if (e.cond !== undefined && !this.isMainRow(e, rows)) continue; // an override row: part of its entity (§15.3)
         const j = json(e);
-        if (!opts.where || opts.where(j)) out.push(j);
+        if (j && (!opts.where || opts.where(j))) out.push(j);
       }
       return out;
     }
@@ -500,7 +563,7 @@ export class Sapwood {
       if (e.cond !== undefined && !this.isMainRow(e, rows)) continue;
       if (e.type !== typeOrTrait && !schema.types.get(e.type)!.traits.has(typeOrTrait)) continue;
       const j = json(e);
-      if (!opts.where || opts.where(j)) out.push(j);
+      if (j && (!opts.where || opts.where(j))) out.push(j);
     }
     return out;
   }

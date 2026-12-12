@@ -96,6 +96,18 @@ describe("the MCP server, on a local project file", () => {
     expect((await json("get", { id: "a1" }))["label@fr"]).toBe("Flèche longue");
   });
 
+  it("reads as a variant sees it", async () => {
+    const dir = tempDir();
+    const file = join(dir, "sapwood.json");
+    saveProjectFile(file, Sapwood.load(`dimensions:\n  platform: { values: [ios, android] }\n${SCHEMA}`, PROJECT));
+    const { call, json } = await llm({}, { cwd: dir, env: { SAPWOOD_CONFIG: join(dir, "none.json") } });
+    expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { "speed@ios": 950 } }] })).error).toBe(false);
+    expect(await json("get", { id: "a1", variant: "ios" })).toMatchObject({ speed: 950, $variant: { platform: "ios" } });
+    expect((await json("get", { id: "a1", variant: "android" })).speed).toBe(900);
+    expect(await json("query", { type: "Ammo", variant: "ios", where: ["speed>900"], idsOnly: true })).toEqual(["a1"]);
+    expect((await call("get", { id: "a1", variant: "ios,1.4" })).text).toMatch(/"1.4" isn't a value of any dimension.*\[bad-value\]/);
+  });
+
   it("reads, edits all or nothing, and says what to fix", async () => {
     const { file, call, json, tools, instructions } = await local();
     expect(await tools()).toEqual(["apply_schema", "get", "move_preview", "patch", "query", "refs", "schema", "suggest_moves", "validate", "wizard_guide", "wizard_preview"]);

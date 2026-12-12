@@ -169,6 +169,10 @@ const PATCH = z.discriminatedUnion("op", [
   }),
 ]);
 
+/** What a read's `variant` is, for the get and query tools. */
+const VARIANT =
+  'See it as one variant\'s players do, as the export has it: a value of every dimension other than locale, comma-separated, maybe with a locale ("ios,1.4" or "ios,1.4,fr"). Overrides are applied and gone; "$variant" says which';
+
 /** For an LLM writing wizards: the YAML, briefly but completely (DESIGN §9.3). */
 export const WIZARD_GUIDE = `Wizards are templates in the schema's wizards section, written by Developers and run by Editors as a form (or with patch's runWizard). A run makes its packs, sheets and entities as one change, all or nothing.
 
@@ -221,7 +225,7 @@ const INSTRUCTIONS = `Sapwood holds a game's data: entities of types the schema 
 - Read with get and query. Entities come as JSON: "$type", "$id", "$pack", "$sheet", "$active", then fields. A field backed by a formula shows {"$value", "$formula"}.
 - Change things with patch: a list of patches applied all or nothing, as one change. Prefer one patch call with several patches to many calls.
 - Localized fields (the schema's locale dimension; a text field with varies: [locale], or with a translation column): the field holds the base locale's text, and each other locale's translation is "field@locale" ("displayName@fr"), read and set like a field. A list<string> field can be localized too: each locale's translation is a whole list ("words@ja": ["…"]). "$stale" lists translations made from text that has since changed: fix them, or confirm they still stand with "$confirmed": ["displayName@fr"] in a set. get and query take a locale to see the text as players of it do, fallbacks applied.
-- Overrides (any field, by the schema's platform, clientVersion or other dimensions; no declaration needed): the field holds the base value, and "field@condition" its value where the condition holds, read and set like the field: "damage@ios", "damage@clientVersion>=1.4" (from 1.4 on), "damage@clientVersion<2.0", "damage@ios clientVersion>=1.4". The most specific that holds wins. Two that overlap with neither inside the other ("damage@ios" and "damage@clientVersion>=1.4") are an error until one for the overlap ("damage@ios clientVersion>=1.4") is added. {"$formula": "=BLANK()"} takes the value away where it holds; null removes the override. An entity can also exist only in some places: "$where" says where ("clientVersion>=1.4", "ios"), absent for everywhere; set it, or give it on create, to change that.
+- Overrides (any field, by the schema's platform, clientVersion or other dimensions; no declaration needed): the field holds the base value, and "field@condition" its value where the condition holds, read and set like the field: "damage@ios", "damage@clientVersion>=1.4" (from 1.4 on), "damage@clientVersion<2.0", "damage@ios clientVersion>=1.4". The most specific that holds wins. Two that overlap with neither inside the other ("damage@ios" and "damage@clientVersion>=1.4") are an error until one for the overlap ("damage@ios clientVersion>=1.4") is added. {"$formula": "=BLANK()"} takes the value away where it holds; null removes the override. An entity can also exist only in some places: "$where" says where ("clientVersion>=1.4", "ios"), absent for everywhere; set it, or give it on create, to change that. get and query take a variant ("ios,1.4") to see the data as that variant's players do: overrides applied, only what exists there.
 - IDs are unique among every entity, unless the schema's idScope says within a type: then two types may share one. When they do, get and patches naming the entity by ID need its "type", and ENTITY("fire", "Item") says which in a formula.
 - Types with ids: auto (array tables) have no IDs to give: create them without $id; each has a hidden $id ("~…") to get or set it by, which can't be renamed, and nothing may refer to it.
 - Packs: entities in a pack may refer to entities in it and in the packs above it, not below. To add content in a new pack (a DLC), make the pack and a sheet in it (createPack, createSheet), then create entities with that sheet and pack. Making a pack needs a Developer's token.
@@ -292,11 +296,12 @@ export function createServer(conn: Connection): McpServer {
       inputSchema: {
         id: z.string().describe("The entity's ID, or a singleton's type"),
         locale: z.string().optional().describe("See its localized fields as this locale's players do, fallbacks applied"),
+        variant: z.string().optional().describe(VARIANT),
         type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
       },
       annotations: READ,
     },
-    guard(async ({ id, locale, type }) => json(await conn.backend().get(id, locale, type))),
+    guard(async ({ id, locale, variant, type }) => json(await conn.backend().get(id, { locale, variant, type }))),
   );
 
   server.registerTool(
@@ -315,14 +320,16 @@ export function createServer(conn: Connection): McpServer {
         idsOnly: z.boolean().optional().describe("Just the IDs"),
         limit: z.number().int().positive().optional(),
         locale: z.string().optional().describe("See localized fields as this locale's players do, fallbacks applied (where conditions see them so too)"),
+        variant: z.string().optional().describe(`${VARIANT}; only the entities that exist there, and where conditions see these values`),
       },
       annotations: READ,
     },
-    guard(async ({ type, where, pack, inactive, idsOnly, limit, locale }) => {
+    guard(async ({ type, where, pack, inactive, idsOnly, limit, locale, variant }) => {
       const q: Parameters<Backend["query"]>[1] = { where: where ?? [] };
       if (pack !== undefined) q.pack = pack;
       if (inactive) q.inactive = true;
       if (locale !== undefined) q.locale = locale;
+      if (variant !== undefined) q.variant = variant;
       const all = await conn.backend().query(type, q);
       const n = limit ?? LIMIT;
       const shown = idsOnly ? all.slice(0, n).map((e) => e.$id) : all.slice(0, n);

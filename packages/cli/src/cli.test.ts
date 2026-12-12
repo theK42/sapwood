@@ -293,6 +293,11 @@ wizards:
     const root = (v: string) => JSON.parse(readFileSync(join(dir, "out", JSON.parse(readFileSync(join(dir, "out", "variants", `${v}.json`), "utf8")).packs[0].file), "utf8"));
     expect([root("ios").types.Weapon.w1.damage, root("android").types.Weapon.w1.damage]).toEqual([12, 10]);
     expect((await json("get", "w1"))["damage@ios"]).toBe(12);
+    // Read as each variant sees it.
+    expect((await json("get", "w1", "--variant", "ios")).damage).toBe(12);
+    expect((await json("get", "w1", "--variant", "android")).damage).toBe(10);
+    expect((await sw("query", "Weapon", "--variant", "ios", "--where", "damage=12", "--ids")).out).toBe("w1");
+    expect((await sw("get", "w1", "--variant", "xbox")).code).toBe(1);
   });
 
   it("export runs the schema's export plugins, from the project's folder", async () => {

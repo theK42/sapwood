@@ -890,11 +890,15 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if ("validating" in r) want(p);
     return c.json(r);
   });
-  /** An entity; `?locale=fr` as that locale sees it (DESIGN §15.5); `?type=Item` when types share its ID (§5.2). */
+  /**
+   * An entity; `?locale=fr` as that locale sees it (DESIGN §15.5); `?variant=ios,1.4` as that
+   * variant does (§15.7); `?type=Item` when types share its ID (§5.2).
+   */
   app.get(`${prefix}/entities/:id`, (c) => {
     const locale = c.req.query("locale");
+    const variant = c.req.query("variant");
     const type = c.req.query("type");
-    return c.json(place(c).s.get(c.req.param("id")!, { ...(locale === undefined ? {} : { locale }), ...(type ? { type } : {}) }));
+    return c.json(place(c).s.get(c.req.param("id")!, { ...(locale === undefined ? {} : { locale }), ...(variant === undefined ? {} : { variant }), ...(type ? { type } : {}) }));
   });
   /** A locale's text for translators (DESIGN §15.5): `?format=csv|xliff` (CSV by default), `&todo=1` for only what needs translating. */
   app.get(`${prefix}/translations/:locale`, (c) => {
@@ -911,7 +915,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     return c.json(place(c).s.previewTranslations(c.req.param("locale")!, b.text, b.format === undefined ? {} : { format: b.format }));
   });
   app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
-  /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`. */
+  /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`, `&locale=`, `&variant=`. */
   app.get(`${prefix}/query/:type`, (c) => {
     const conds = (c.req.queries("where") ?? []).map(whereFilter);
     const opts: QueryOptions = {};
@@ -921,6 +925,8 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (c.req.query("inactive") === "1") opts.inactive = true;
     const locale = c.req.query("locale");
     if (locale !== undefined) opts.locale = locale;
+    const variant = c.req.query("variant");
+    if (variant !== undefined) opts.variant = variant;
     return c.json(place(c).s.query(c.req.param("type")!, opts));
   });
   app.get(`${prefix}/schema`, (c) => c.body(place(c).s.schemaYaml(), 200, { "Content-Type": "application/yaml; charset=utf-8" }));
