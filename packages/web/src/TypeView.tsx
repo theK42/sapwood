@@ -7,7 +7,7 @@
 import "@glideapps/glide-data-grid/dist/index.css";
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Item } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { IdsAtJson, Issue, PackId, Patch, TypeViewJson } from "@thek42/sapwood-core";
+import type { EntityName, IdsAtJson, Issue, PackId, Patch, TypeViewJson } from "@thek42/sapwood-core";
 import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 import { cellContent, drawIssue, ISSUE, useTheme } from "./SheetView.tsx";
@@ -41,7 +41,7 @@ interface Props {
   openForm?(at: FormRow): void;
   newEntity?(type: string, pack: PackId): void;
   /** Move entities, by ID, to another pack. */
-  moveEntities?(ids: string[]): void;
+  moveEntities?(ids: EntityName[]): void;
   /** The history of an entity or a cell. */
   history?(of: HistoryOf): void;
 }
@@ -334,7 +334,7 @@ export function TypeView(p: Props) {
               const rows = range && menu.row >= range.y && menu.row < range.y + range.height ? Array.from({ length: range.height }, (_, i) => range.y + i) : [menu.row];
               const ids = [...new Set(rows.map((y) => (y < t.total ? t.cell(y, 1).input.trim() : "")).filter(Boolean))];
               if (!p.canEdit || !p.moveEntities || !ids.length) return [];
-              return [{ label: `Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, run: () => p.moveEntities!(ids) }];
+              return [{ label: `Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, run: () => p.moveEntities!(ids.map((id) => ({ id, type: t.type }))) }];
             })(),
             ...(rowHome ? [{ label: `Go to the row on ${rowHome.sheetName}`, run: () => p.goTo({ sheet: rowHome.sheet, row: rowHome.row, col: Math.max(0, t.home(menu.row, menu.col)?.col ?? 0) }) }] : []),
             ...(menuIds?.defines ? [{ label: `Find references to “${menuIds.defines}”`, run: () => p.findRefs(menuIds.defines!, menuIds.types[menuIds.defines!]) }] : []),

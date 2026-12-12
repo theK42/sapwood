@@ -43,7 +43,7 @@ for (const first of ["as loaded", "validated first"])
       const before = canonDoc(cloneDoc(s.doc));
       const { report } = s.moveEntities(["w1"], "dlc");
       // After the last Weapon on dlc's only sheet with one.
-      expect(report.moved).toEqual([{ id: "w1", sheet: "Dlc", pack: "dlc" }]);
+      expect(report.moved).toEqual([{ id: "w1", type: "Weapon", sheet: "Dlc", pack: "dlc" }]);
       expect(s.get("w1")).toMatchObject({ $pack: "dlc", $sheet: "Dlc", damage: 10, shots: ["a1"] });
       expect(s.query("Weapon", { pack: "dlc" }).map((e) => e.$id)).toEqual(["w9", "w8", "w1"]);
       // w1's ref to a1 (root) still reaches; nothing refers to w1.
@@ -81,8 +81,8 @@ for (const first of ["as loaded", "validated first"])
     it("refs out of reach, both ways, and a commented-out entity", () => {
       const s = project();
       const p = s.previewMove(["a1"], "other");
-      expect(p.breaks).toEqual([{ from: "w1", field: "shots", to: "a1" }]);
-      expect(p.moved).toEqual([{ id: "a1", sheet: "Ammo", pack: "other" }]); // the type-named sheet, made for it
+      expect(p.breaks).toEqual([{ from: "w1", fromType: "Weapon", field: "shots", to: "a1", toType: "Ammo" }]);
+      expect(p.moved).toEqual([{ id: "a1", type: "Ammo", sheet: "Ammo", pack: "other" }]); // the type-named sheet, made for it
       expect(p.issues.map((i) => i.code)).toContain("ref.reach");
       expect(s.get("a1").$pack).toBe("root"); // only a preview
       const q = s.previewMove(["w9"], "other");
@@ -101,9 +101,9 @@ for (const first of ["as loaded", "validated first"])
       expect(p.needs).toEqual([]);
       s.set("w1", { shots: ["a1", "a2"] }); // root's w1 can't reach a2 now
       const q = s.previewMove(["w1"], "other");
-      expect(q.needs).toEqual([{ from: "w1", field: "shots", to: "a2" }]); // a2 in dlc: moving it along mends it
+      expect(q.needs).toEqual([{ from: "w1", fromType: "Weapon", field: "shots", to: "a2", toType: "Ammo" }]); // a2 in dlc: moving it along mends it
       const t = s.previewMove(["w9"], "other");
-      expect(t.needs).toEqual([{ from: "w9", field: "shots", to: "a2" }]);
+      expect(t.needs).toEqual([{ from: "w9", fromType: "Weapon", field: "shots", to: "a2", toType: "Ammo" }]);
     });
 
     it("reviewed as the move panel shows it: offers to move along, ticked or not, followed in turn", () => {
@@ -113,13 +113,13 @@ for (const first of ["as loaded", "validated first"])
       const before = JSON.stringify(docToJson(s.doc));
       // a2 is offered, ticked: the preview moves it too; then w9, which refers to a2, is offered, not ticked.
       const r = s.reviewMove(["w1"], "other");
-      expect(r).toMatchObject({ pack: "other", all: ["w1", "a2"], offers: [{ id: "a2", start: true }, { id: "w9", start: false }], error: null });
+      expect(r).toMatchObject({ pack: "other", all: [{ id: "w1", type: "Weapon" }, { id: "a2", type: "Ammo" }], offers: [{ id: "a2", type: "Ammo", key: "Ammo:a2", start: true }, { id: "w9", type: "Weapon", key: "Weapon:w9", start: false }], error: null });
       expect(r.report!.moved.map((m) => m.id)).toEqual(["w1", "a2"]);
       expect(r.report!.needs).toEqual([]);
       // Unticked: offered still, not moved.
-      const u = s.reviewMove(["w1"], "other", { choices: { a2: false } });
-      expect([u.all, u.offers.map((o) => o.id), u.report!.needs.map((n) => n.to)]).toEqual([["w1"], ["a2"], ["a2"]]);
-      expect(s.reviewMove(["w1"], "other", { choices: { w9: true } }).all).toEqual(["w1", "a2", "w9"]);
+      const u = s.reviewMove(["w1"], "other", { choices: { "Ammo:a2": false } });
+      expect([u.all.map((n) => n.id), u.offers.map((o) => o.id), u.report!.needs.map((n) => n.to)]).toEqual([["w1"], ["a2"], ["a2"]]);
+      expect(s.reviewMove(["w1"], "other", { choices: { "Weapon:w9": true } }).all.map((n) => n.id)).toEqual(["w1", "a2", "w9"]);
       // No pack asked: the first they aren't all in.
       expect(s.reviewMove(["w9"], null).pack).toBe("root");
       expect(s.reviewMove(["w1"], "nowhere")).toMatchObject({ report: null, error: expect.stringMatching(/nowhere/) });

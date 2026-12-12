@@ -3,7 +3,7 @@
 // The shapes here mirror the server's (packages/server/src/repo.ts), which the app doesn't
 // import: that code runs on Node.
 
-import type { TranslationImport, TranslatorFormat, CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
+import type { EntityName, TranslationImport, TranslatorFormat, CellSearchJson, Conflict, DocDiff, DocJson, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, WizardCursor, WizardReport, EntityJson, EntityListJson, EntityListQuery, FormJson, PlacingJson, TypeRowsJson, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, IssueRowsJson, RefItemJson, IssueRowsQuery, Op, OutlineSentJson, Patch, RowsJson, SearchJson, ValidationProgress } from "@thek42/sapwood-core";
 
 export type Role = "viewer" | "editor" | "developer" | "admin";
 export type TaskState = "open" | "landed" | "abandoned";
@@ -288,7 +288,7 @@ export class Api {
     }
     return this.call<WizardReport | { validating: ValidationProgress }>("GET", `${placePath(at)}/wizard-preview?${q}`);
   };
-  moveReview = (at: Place, ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) =>
+  moveReview = (at: Place, ids: readonly EntityName[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> }) =>
     this.call<MoveReview | { validating: ValidationProgress }>("POST", `${placePath(at)}/move-review`, { ids, pack, ...opts });
   schemaPreview = (at: Place, yaml: string, issues: boolean) => this.call<SchemaPreview | { validating: ValidationProgress }>("POST", `${placePath(at)}/schema-preview`, { yaml, issues });
   /** A locale's text for translators, as a file (DESIGN §15.5). */

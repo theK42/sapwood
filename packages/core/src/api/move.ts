@@ -5,14 +5,17 @@
 import type { Expr } from "../formula/bind.ts";
 import type { ColId, PackId, RowId, SheetId, Workbook } from "../formula/model.ts";
 import type { Entity, Project } from "../project/project.ts";
-import { refsIn } from "../project/refs.ts";
+import { refsWithTargets } from "../project/refs.ts";
+import { refAccepts } from "../schema/resolve.ts";
 import { heldWithId, longValidationDue, idCandidates } from "../project/validate.ts";
 
 /** A ref that a move would put out of reach: `from`'s `field` names `to`. */
 export interface ReachBreak {
   from: string;
+  fromType: string;
   field: string;
   to: string;
+  toType: string;
 }
 
 /** Own pack or an ancestor; descendants too when the field allows it (§7.2). */
@@ -46,11 +49,16 @@ export function moveReach(project: Project, moving: readonly Entity[], pack: Pac
   const ids = new Set(moving.map((e) => e.id!));
   const here = new Set(moving.map((e) => `${e.at.sheet}|${e.at.row}`));
   const inMove = (e: Entity) => here.has(`${e.at.sheet}|${e.at.row}`);
-  // The entity a ref goes to: the first active one with its ID.
+  // The entity a ref goes to: the first active one with its ID, of a type the ref may point at
+  // (types may share an ID, §5.2); none when that's more than one type.
   const known = new Map<string, Entity | null>();
-  const target = (id: string): Entity | null => {
-    let t = known.get(id);
-    if (t === undefined) known.set(id, (t = entitiesWithId(project, id).find((e) => e.active) ?? null));
+  const target = (id: string, targets: string[] | "any"): Entity | null => {
+    const k = `${typeof targets === "string" ? targets : targets.join(",")}|${id}`;
+    let t = known.get(k);
+    if (t === undefined) {
+      const ok = entitiesWithId(project, id).filter((e) => e.active && refAccepts(project.schema, targets, e.type));
+      known.set(k, (t = new Set(ok.map((e) => e.type)).size === 1 ? ok[0]! : null));
+    }
     return t;
   };
   // Who may refer to them, in document order: those validation knows refer to their IDs, or everyone.
@@ -75,17 +83,17 @@ export function moveReach(project: Project, moving: readonly Entity[], pack: Pac
   const breaks: ReachBreak[] = [];
   for (const e of [...moving].sort((a, b) => pos(a) - pos(b)))
     for (const [name, entry] of e.fields)
-      for (const id of refsIn(entry.value)) {
-        const t = target(id);
-        if (t && !ids.has(id) && !reaches(wb, pack, t.pack, entry.field.reach)) needs.push({ from: e.id ?? "", field: name, to: id });
+      for (const { id, targets } of refsWithTargets(project.schema, entry.value, entry.field.type)) {
+        const t = target(id, targets);
+        if (t && !inMove(t) && !reaches(wb, pack, t.pack, entry.field.reach)) needs.push({ from: e.id ?? "", fromType: e.type, field: name, to: id, toType: t.type });
       }
   for (const e of users) {
     if (!e.active) continue;
     for (const [name, entry] of e.fields)
-      for (const id of refsIn(entry.value)) {
+      for (const { id, targets } of refsWithTargets(project.schema, entry.value, entry.field.type)) {
         if (!ids.has(id)) continue;
-        const t = target(id);
-        if (t && reaches(wb, e.pack, t.pack, entry.field.reach) && !reaches(wb, e.pack, pack, entry.field.reach)) breaks.push({ from: e.id ?? "", field: name, to: id });
+        const t = target(id, targets);
+        if (t && inMove(t) && reaches(wb, e.pack, t.pack, entry.field.reach) && !reaches(wb, e.pack, pack, entry.field.reach)) breaks.push({ from: e.id ?? "", fromType: e.type, field: name, to: id, toType: t.type });
       }
   }
   return { needs, breaks };

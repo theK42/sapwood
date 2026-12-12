@@ -5,7 +5,7 @@
 // Move… and Delete act on the whole selection. Every write is one change of the task.
 
 import { useEffect, useState } from "react";
-import { formatType, type FormJson, type PackId, type Patch, type ResolvedSchema } from "@thek42/sapwood-core";
+import { formatType, type EntityName, type FormJson, type PackId, type Patch, type ResolvedSchema } from "@thek42/sapwood-core";
 import { refusal } from "./form.ts";
 import type { FormRow } from "./FormPanel.tsx";
 import type { Source } from "./head.ts";
@@ -23,7 +23,7 @@ interface Props {
   /** Show just this one in the form. */
   showOne(at: FormRow): void;
   clear(): void;
-  move?: (ids: string[]) => void;
+  move?: (ids: EntityName[]) => void;
 }
 
 const nested = (k: string) => k === "struct" || k === "union" || k === "list" || k === "json";
@@ -104,7 +104,7 @@ export function MultiForm(p: Props) {
               </button>
             )}
             {p.move && (
-              <button className="button quiet small" onClick={() => p.move!(ids)} title="Move them to another pack">
+              <button className="button quiet small" onClick={() => p.move!(entities.filter((e) => e.id !== null).map((e) => ({ id: e.id!, type: e.type })))} title="Move them to another pack">
                 Move…
               </button>
             )}

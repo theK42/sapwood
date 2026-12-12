@@ -16,7 +16,7 @@ import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
   ApiError, checkOps, docToJson, ExportNeedsPlugins, ExportPluginError, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter, type SearchLimits,
-  type ApiErrorCode, type ExportFile, type JsonValue, type Patch, type QueryOptions,
+  type ApiErrorCode, type EntityName, type ExportFile, type JsonValue, type Patch, type QueryOptions,
   type RuleDef,
 } from "@thek42/sapwood-core";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
@@ -970,7 +970,8 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    */
   app.post(`${prefix}/move-review`, async (c) => {
     const b = (await c.req.json().catch(() => null)) as { ids?: unknown; pack?: unknown; sheet?: unknown; choices?: unknown } | null;
-    if (!b || !Array.isArray(b.ids) || !b.ids.every((x) => typeof x === "string")) throw new ApiError("bad-value", "ids must be a list of entity IDs");
+    const named = (x: unknown) => typeof x === "string" || (typeof x === "object" && x !== null && typeof (x as { id?: unknown }).id === "string" && typeof (x as { type?: unknown }).type === "string");
+    if (!b || !Array.isArray(b.ids) || !b.ids.every(named)) throw new ApiError("bad-value", 'ids must be a list of entity IDs, or of { "id", "type" }');
     if (b.pack !== undefined && b.pack !== null && typeof b.pack !== "string") throw new ApiError("bad-value", "pack is a pack's name");
     if (b.sheet !== undefined && typeof b.sheet !== "string") throw new ApiError("bad-value", "sheet is a sheet's name");
     const choices = b.choices ?? {};
@@ -978,15 +979,24 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const p = place(c);
     const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
     if (wait) return (want(p), c.json(wait));
-    return c.json(p.s.reviewMove(b.ids as string[], (b.pack as string | undefined) ?? null, { ...(b.sheet ? { sheet: b.sheet } : {}), choices: choices as Record<string, boolean> }));
+    return c.json(p.s.reviewMove(b.ids as EntityName[], (b.pack as string | undefined) ?? null, { ...(b.sheet ? { sheet: b.sheet } : {}), choices: choices as Record<string, boolean> }));
   });
-  /** What moving entities would do (DESIGN §7.4), changing nothing: `?ids=a&ids=b&pack=dlc&sheet=`. */
+  /**
+   * What moving entities would do (DESIGN §7.4), changing nothing: `?ids=a&ids=b&pack=dlc&sheet=`.
+   * With `typed=1`, each is `Type:id` (that type's: types may share an ID, §5.2) or `:id`.
+   */
   app.get(`${prefix}/move-preview`, (c) => {
     const sheet = c.req.query("sheet");
     const p = place(c);
     const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
     if (wait) return (want(p), c.json(wait));
-    return c.json(p.s.previewMove(c.req.queries("ids") ?? [], c.req.query("pack") ?? "", sheet ? { sheet } : {}));
+    const typed = c.req.query("typed") === "1";
+    const ids = (c.req.queries("ids") ?? []).map((x): EntityName => {
+      const at = x.indexOf(":");
+      if (!typed) return x;
+      return at > 0 ? { type: x.slice(0, at), id: x.slice(at + 1) } : x.slice(1); // `:id`: by ID alone
+    });
+    return c.json(p.s.previewMove(ids, c.req.query("pack") ?? "", sheet ? { sheet } : {}));
   });
   /**
    * What applying an edited schema would do (DESIGN §5.8), as the schema page shows it: a body

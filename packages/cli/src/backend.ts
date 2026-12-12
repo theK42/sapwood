@@ -3,7 +3,7 @@
 
 import {
   Sapwood, whereFilter,
-  type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
+  type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type EntityName, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import { transformLoader } from "@thek42/sapwood-core/node";
 import { dirname } from "node:path";
@@ -49,7 +49,7 @@ export interface Backend {
   /** A translator's file back in, as one change. */
   importTranslations(locale: string, text: string, format?: TranslatorFormat): Promise<Written & { report: TranslationImport }>;
   /** What moving entities to a pack would do, changing nothing. */
-  previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport>;
+  previewMove(ids: EntityName[], pack: string, sheet?: string): Promise<MoveReport>;
   /** Entities that could move down the pack tree (in a pack and below, if named). */
   suggestMoves(pack?: string): Promise<MoveSuggestion[]>;
   /** What running a wizard would make, changing nothing. */
@@ -103,7 +103,7 @@ export class LocalBackend implements Backend {
     return this.s.validate(q);
   }
 
-  async previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport> {
+  async previewMove(ids: EntityName[], pack: string, sheet?: string): Promise<MoveReport> {
     return this.s.previewMove(ids, pack, sheet === undefined ? {} : { sheet });
   }
 

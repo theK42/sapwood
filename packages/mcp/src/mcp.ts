@@ -108,7 +108,7 @@ const PATCH = z.discriminatedUnion("op", [
     fields: fields.describe('The new entity\'s fields, with its ID as "$id".'),
     sheet: z.string().optional().describe("The sheet to put it on (default: after the last entity of its type)"),
     pack: z.string().optional(),
-    after: z.string().optional().describe("Put it right after this entity"),
+    after: z.union([z.string(), z.object({ id: z.string(), type: z.string() })]).optional().describe("Put it right after this entity: its ID, or { id, type } when entities of several types share the ID"),
   }),
   z.object({ op: z.enum(["commentOut", "uncomment", "delete"]), id: z.string(), type: z.string().optional().describe("The entity's type, when entities of several types share the ID") }),
   z.object({

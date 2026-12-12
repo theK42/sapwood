@@ -2,7 +2,7 @@
 // The branch is in the address (/branches/<name>), so a link or a reload keeps it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type OutlineSentJson, type PackId, type Patch, type Project, type WizardCursor } from "@thek42/sapwood-core";
+import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type EntityName, type OutlineSentJson, type PackId, type Patch, type Project, type WizardCursor } from "@thek42/sapwood-core";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";
 import { HeadView, type Source } from "./head.ts";
@@ -128,7 +128,7 @@ type Side =
   | { kind: "value"; at: PanelCell }
   | { kind: "form"; at: FormRow }
   | { kind: "new"; type: string | null; pack: PackId | null; n: number }
-  | { kind: "move"; ids: string[]; n: number; pack?: string }
+  | { kind: "move"; ids: EntityName[]; n: number; pack?: string }
   | { kind: "suggest"; pack: string | null }
   | { kind: "history"; of: HistoryOf }
   | { kind: "wizard"; name: string; cursor?: WizardCursor; n: number }
@@ -452,7 +452,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
   useEffect(() => {
     lastInTab.current[tabOf(route)] = route;
   }, [route, branch]);
-  const moveEntities = (ids: string[]) => setSide((x) => ({ kind: "move", ids, n: (x?.kind === "move" ? x.n : 0) + 1 }));
+  const moveEntities = (ids: EntityName[]) => setSide((x) => ({ kind: "move", ids, n: (x?.kind === "move" ? x.n : 0) + 1 }));
   const newEntity = (type: string | null, pack: PackId | null) => setSide((x) => ({ kind: "new", type, pack, n: (x?.kind === "new" ? x.n : 0) + 1 }));
   /** While the panel or the form is open, it follows the selection to another cell or entity. */
   const selected = (at: PanelCell | null, panel: boolean, entity: boolean) =>
@@ -725,7 +725,7 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
           apply={apply}
           goTo={goTo}
           newEntity={newEntity}
-          move={(id) => moveEntities([id])}
+          move={(id, type) => moveEntities([{ id, type }])}
           history={(id) => showHistory({ kind: "entity", id })}
           close={() => setSide(null)}
         />

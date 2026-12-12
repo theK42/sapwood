@@ -236,7 +236,12 @@ describe("a server with a full validation under way", () => {
     // Asked to wait: the answer itself.
     expect((await get(`${b}/move-suggestions?wait=1`)).json).toEqual([]);
     await repo.background.idle();
-    expect((await post(`${b}/move-review`, { ids: ["i5"], pack: "root" })).json).toMatchObject({ pack: "root", all: ["i5"], offers: [], error: null, report: { moved: [{ id: "i5" }] } });
+    expect((await post(`${b}/move-review`, { ids: ["i5"], pack: "root" })).json).toMatchObject({ pack: "root", all: [{ id: "i5", type: "Item" }], offers: [], error: null, report: { moved: [{ id: "i5" }] } });
+    // Named with their types (types may share an ID): `Type:id`, or `:id` for by ID alone.
+    expect((await post(`${b}/move-review`, { ids: [{ id: "i5", type: "Item" }], pack: "root" })).json).toMatchObject({ all: [{ id: "i5", type: "Item" }], error: null });
+    expect((await post(`${b}/move-review`, { ids: [{ id: "i5" }], pack: "root" })).status).toBe(400);
+    expect((await get(`${b}/move-preview?typed=1&ids=Item:i5&ids=:i6&pack=root&wait=1`)).json).toMatchObject({ moved: [{ id: "i5", type: "Item" }, { id: "i6", type: "Item" }] });
+    expect((await get(`${b}/move-preview?typed=1&ids=Nope:i5&pack=root&wait=1`)).status).toBe(400); // no such type
     // Previews leave no full validation due (they take back what they make, sheets too).
     expect((await get(`${b}/wizard-preview?wizard=Nope`)).status).toBe(404);
   });

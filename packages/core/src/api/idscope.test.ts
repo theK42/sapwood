@@ -209,6 +209,24 @@ types:
     }
   });
 
+  it("moves and placements name an entity by ID and type", () => {
+    const s = Sapwood.load(schema(), { packs: [{ name: "dlc" }], sheets: [{ name: "S", rows }, { name: "D", pack: "dlc", rows: [["Spell", "ice", "Ice", 1, 2]] }] });
+    fails("ambiguous", () => s.moveEntities(["fire"], "dlc"));
+    // The Spell's move would put it out of s1's reach (spells), but not the Item's (item): s1 is offered, not ticked.
+    const r = s.reviewMove([{ id: "fire", type: "Spell" }], "dlc");
+    expect(r).toMatchObject({ all: [{ id: "fire", type: "Spell" }], offers: [{ id: "s1", type: "Shop", key: "Shop:s1", start: false }], error: null });
+    expect(r.report!.breaks).toEqual([{ from: "s1", fromType: "Shop", field: "spells", to: "fire", toType: "Spell" }]);
+    expect(s.reviewMove([{ id: "fire", type: "Spell" }], "dlc", { choices: { "Shop:s1": true } }).all).toEqual([{ id: "fire", type: "Spell" }, { id: "s1", type: "Shop" }]);
+    s.apply([{ op: "moveEntities", ids: [{ id: "fire", type: "Spell" }], pack: "dlc" }]);
+    expect([s.get("fire", { type: "Spell" }).$pack, s.get("fire", { type: "Item" }).$pack]).toEqual(["dlc", "root"]);
+    // After an entity: by ID and type when the ID alone doesn't say.
+    fails("ambiguous", () => s.create("Item", { $id: "water" }, { after: "fire" }));
+    s.apply([{ op: "create", type: "Item", fields: { $id: "water" }, after: { id: "fire", type: "Item" } }]);
+    expect(s.get("water")).toMatchObject({ $sheet: "S" });
+    s.apply([{ op: "create", type: "Spell", fields: { $id: "steam" }, after: { id: "fire", type: "Spell" } }]);
+    expect(s.get("steam")).toMatchObject({ $sheet: "D", $pack: "dlc" });
+  });
+
   it("find references, of one type's entity", () => {
     const s = load();
     s.validate();

@@ -87,8 +87,9 @@ can't:
   them is renamed, or the trait says `idScope: trait`.
 - In formulas, `ENTITY("fire", "Item")` says which; `ENTITY("fire")` alone is `#REF!` when two
   types have it.
-- The API, CLI and MCP take a type where an ID alone is ambiguous: `get fire --type Item`, or
-  `"type": "Item"` in a patch.
+- The API, CLI and MCP take a type where an ID alone is ambiguous: `get fire --type Item`,
+  `move fire --to dlc --type Spell`, `"type": "Item"` in a patch, or `{ "id": "fire", "type":
+  "Item" }` for an entity in a list or as `after`.
 
 ### Array tables: automatic IDs
 

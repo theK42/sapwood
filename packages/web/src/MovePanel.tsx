@@ -5,7 +5,7 @@
 // change moves them all, with formulas following their cells.
 
 import { useEffect, useState } from "react";
-import type { MoveReview, Patch } from "@thek42/sapwood-core";
+import type { EntityName, MoveReview, Patch } from "@thek42/sapwood-core";
 import { refusal } from "./form.ts";
 import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
@@ -13,7 +13,7 @@ import { plural, useSource } from "./hooks.ts";
 interface Props {
   source: Source;
   /** The entities asked for, by ID. */
-  ids: string[];
+  ids: EntityName[];
   /** The pack to start on (from a suggestion), by name. */
   pack?: string | undefined;
   canEdit: boolean;
@@ -29,7 +29,7 @@ export function MovePanel(p: Props) {
   // None picked yet: the review picks the first pack they aren't all in.
   const [picked, setPack] = useState<string | null>(p.pack ?? null);
   const [sheet, setSheet] = useState("");
-  // Choices on the offers: ticked or not, by ID; an ID not here is as offered.
+  // Choices on the offers: ticked or not, by their key (type and ID); one not here is as offered.
   const [choice, setChoice] = useState<Map<string, boolean>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -112,7 +112,7 @@ export function MovePanel(p: Props) {
                 {r.moved.length === 0 && <p className="muted small">Nothing: they're there already.</p>}
                 <ul className="move-list">
                   {r.moved.map((m) => (
-                    <li key={m.id}>
+                    <li key={`${m.type}:${m.id}`}>
                       <code>{m.id}</code> <span className="muted small">to {m.sheet}</span>
                     </li>
                   ))}
@@ -122,9 +122,9 @@ export function MovePanel(p: Props) {
                     <h3 className="vf-h">Move these too?</h3>
                     <ul className="move-list">
                       {view!.offers.map((o) => (
-                        <li key={o.id}>
+                        <li key={o.key}>
                           <label>
-                            <input type="checkbox" aria-label={`Move ${o.id} too`} checked={choice.get(o.id) ?? o.start} onChange={(e) => setChoice(new Map(choice).set(o.id, e.target.checked))} /> <code>{o.id}</code>
+                            <input type="checkbox" aria-label={`Move ${o.id} too`} checked={choice.get(o.key) ?? o.start} onChange={(e) => setChoice(new Map(choice).set(o.key, e.target.checked))} /> <code>{o.id}</code>
                           </label>
                           <span className="muted small"> {o.why}</span>
                         </li>

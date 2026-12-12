@@ -15,7 +15,7 @@ import {
   type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type DrawHeaderCallback, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Highlight, type Item, type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Project, SheetEdit, WizardCursor } from "@thek42/sapwood-core";
+import type { EntityName, FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Project, SheetEdit, WizardCursor } from "@thek42/sapwood-core";
 import { isTranslatable, numberToCol } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste } from "./clipboard.ts";
 import { SheetGrid, typeColor, type Axis, type CellEdit, type CellView, type Rect } from "./grid.ts";
@@ -61,7 +61,7 @@ export interface SheetProps {
   openForm?(at: FormRow): void;
   newEntity?(type: string, pack: PackId): void;
   /** Move entities, by ID, to another pack. */
-  moveEntities?(ids: string[]): void;
+  moveEntities?(ids: EntityName[]): void;
   /** The history of an entity or a cell. */
   history?(of: HistoryOf): void;
   /** Run a wizard, at the selected row for one that goes at the cursor. */
@@ -820,7 +820,7 @@ function SheetMenu(p: {
       while (first < r.row + r.rows && !rowOf(first)) first++;
       const kept = g.keptHere(first);
       return [
-        item(`Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, true, () => p.navigate((s) => s.moveEntities?.(ids))),
+        item(`Move ${ids.length === 1 ? `“${ids[0]}”` : `${ids.length} entities`} to another pack…`, true, () => p.navigate((s) => s.moveEntities?.(ents))),
         item(kept ? `Suggest moving ${ids.length === 1 ? "it" : "them"} again` : `Don't suggest moving ${ids.length === 1 ? "it" : "them"}`, true, () => p.change(ents.map((e): Patch => ({ op: "set", id: e.id, type: e.type, fields: { $keepHere: !kept } })))),
       ];
     })(),

@@ -38,7 +38,7 @@ interface Props {
   close?: () => void;
   embedded?: boolean;
   /** Move this entity to another pack. */
-  move?: (id: string) => void;
+  move?: (id: string, type: string) => void;
   /** This entity's history. */
   history?: (id: string) => void;
 }
@@ -126,7 +126,7 @@ export function FormPanel(p: Props) {
           </button>
         )}
         {p.canEdit && p.move && e.id !== null && (
-          <button className="button quiet small" onClick={() => p.move!(e.id!)} title="Move it to another pack">
+          <button className="button quiet small" onClick={() => p.move!(e.id!, e.type)} title="Move it to another pack">
             Move…
           </button>
         )}

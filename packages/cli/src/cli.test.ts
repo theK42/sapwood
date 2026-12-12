@@ -45,10 +45,10 @@ afterEach(() => {
 });
 
 /** A folder with the schema and project files, and a project started from them. */
-async function setup(init = true) {
+async function setup(init = true, schema = SCHEMA) {
   const dir = mkdtempSync(join(tmpdir(), "sapwood-cli-"));
   dirs.push(dir);
-  writeFileSync(join(dir, "schema.yaml"), SCHEMA);
+  writeFileSync(join(dir, "schema.yaml"), schema);
   writeFileSync(join(dir, "project.yaml"), PROJECT);
   const env = { SAPWOOD_CONFIG: join(dir, "config.json") };
   const sw = async (...argv: string[]) => {
@@ -118,6 +118,19 @@ describe("the sapwood command", () => {
     expect(await json("get", "w1")).toMatchObject({ $pack: "dlc", $sheet: "Weapon" });
     expect((await sw("move", "a1", "--to", "dlc")).out).toContain("Nothing to move");
     expect((await sw("move", "a1")).code).toBe(2);
+  });
+
+  it("says which type's entity where types share an ID", async () => {
+    const { sw, json } = await setup(true, `settings:\n  idScope: type\n${SCHEMA}`);
+    await sw("pack", "create", "dlc");
+    expect((await sw("create", "Ammo", "w1", "speed=1")).code).toBe(0); // a Weapon's ID: fine within types
+    expect((await sw("get", "w1")).code).toBe(1);
+    expect((await json("get", "w1", "--type", "Ammo")).speed).toBe(1);
+    expect((await sw("move", "w1", "--to", "dlc", "--type", "Ammo")).out).toContain("Moved 1 entity.");
+    expect([(await json("get", "w1", "--type", "Ammo")).$pack, (await json("get", "w1", "--type", "Weapon")).$pack]).toEqual(["dlc", "root"]);
+    expect((await sw("create", "Ammo", "a3", "--after", "w1")).code).toBe(1);
+    expect((await sw("create", "Ammo", "a3", "--after", "w1", "--after-type", "Ammo")).code).toBe(0);
+    expect((await json("get", "a3")).$pack).toBe("dlc");
   });
 
   it("suggests moves down the tree, and leaves a marked entity out", async () => {

@@ -4,7 +4,7 @@
 // moving", which takes it off the list for everyone.
 
 import { useEffect, useMemo, useState } from "react";
-import type { MoveSuggestion, Patch } from "@thek42/sapwood-core";
+import type { EntityName, MoveSuggestion, Patch } from "@thek42/sapwood-core";
 import { refusal } from "./form.ts";
 import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
@@ -17,7 +17,7 @@ interface Props {
   /** Make a change, as patches: the reason, if it's refused. */
   apply(patches: Patch[]): Promise<string | null>;
   /** Review moving these to a pack, in the move panel. */
-  review(ids: string[], pack: string): void;
+  review(ids: EntityName[], pack: string): void;
   close(): void;
 }
 
@@ -66,7 +66,7 @@ export function SuggestPanel(p: Props) {
         {read && "note" in read && <p className="muted small">{read.note}</p>}
         {read && "list" in read && groups.length === 0 && <p>No suggestions: nothing is used only from below where it is.</p>}
         {groups.map(([to, items]) => {
-          const ticked = items.filter((s) => !off.has(s.id)).map((s) => s.id);
+          const ticked = items.filter((s) => !off.has(s.id)).map((s) => ({ id: s.id, type: s.type }));
           return (
             <section key={to} className="suggest-group">
               <h3 className="vf-h">

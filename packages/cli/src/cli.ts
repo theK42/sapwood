@@ -7,7 +7,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
+import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type EntityName, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type ValidationJson } from "@thek42/sapwood-core";
 import { loadDefinitionFile, writeTextSync } from "@thek42/sapwood-core/node";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
 import { Client, configPath, enc, readConfig, RemoteBackend, ServerError, serverUrl, writeConfig, type Config, type Fetch, type ReadAt, type TaskJson } from "./remote.ts";
@@ -74,13 +74,14 @@ Data (on a server: reads show your current task, writes go into it)
                                   damage@ios=…, "damage@ios >=1.4=…" an override,
                                   =BLANK() one taking the value away;
                                   "$where=>=1.4" where it exists ($where= everywhere)
-  create <type> <id> [<field>=<value>…] [--sheet <s>] [--pack <p>] [--after <id>]
+  create <type> <id> [<field>=<value>…] [--sheet <s>] [--pack <p>] [--after <id> [--after-type <t>]]
                                   In root unless --pack; on the only sheet there with
                                   the type, else on the sheet named after the type
   comment-out <id>  |  uncomment <id>  |  delete <id>
-  move <id>… --to <pack> [--sheet <s>] [--dry-run]
+  move <id>… --to <pack> [--sheet <s>] [--type <t>] [--dry-run]
                                   To another pack, with formulas following; says
-                                  what it would put out of reach first
+                                  what it would put out of reach first; --type says
+                                  which when entities of several types share the IDs
   wizard list                     The schema's wizards and their parameters
   wizard run <name> [<param>=<value>…] [--sheet <s> --row <n>] [--dry-run]
                                   Make what the wizard makes, after showing it; values
@@ -352,19 +353,24 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "create": {
-      const p = parse(args, { task: { type: "string" }, sheet: { type: "string" }, pack: { type: "string" }, after: { type: "string" } });
+      const p = parse(args, { task: { type: "string" }, sheet: { type: "string" }, pack: { type: "string" }, after: { type: "string" }, "after-type": { type: "string" } });
       const [type, id, ...rest] = positionals(p, ["type", "id"], true);
       const { b } = backend(p, io);
       const patch: Patch = { op: "create", type: type!, fields: { ...assignments(await b.schema(), type!, rest), $id: id! } };
-      for (const k of ["sheet", "pack", "after"] as const) if (p.values[k] !== undefined) patch[k] = p.values[k] as string;
+      for (const k of ["sheet", "pack"] as const) if (p.values[k] !== undefined) patch[k] = p.values[k] as string;
+      const after = p.values.after as string | undefined, afterType = p.values["after-type"] as string | undefined;
+      if (afterType !== undefined && after === undefined) throw new UsageError("--after-type goes with --after: the entity to go after, and its type");
+      if (after !== undefined) patch.after = afterType === undefined ? after : { id: after, type: afterType };
       const w = await b.patch([patch]);
       const e = await b.get(id!).catch(() => null);
       return wrote(w, `Created ${type} ${id}${e && "$sheet" in e ? ` on ${e.$sheet}` : ""}.`);
     }
 
     case "move": {
-      const p = parse(args, { task: { type: "string" }, to: { type: "string" }, sheet: { type: "string" }, "dry-run": { type: "boolean" } });
-      const ids = p.positionals;
+      const p = parse(args, { task: { type: "string" }, to: { type: "string" }, sheet: { type: "string" }, type: { type: "string" }, "dry-run": { type: "boolean" } });
+      const type = p.values.type as string | undefined;
+      // With --type, each is that type's entity: types may share an ID.
+      const ids: EntityName[] = type === undefined ? p.positionals : p.positionals.map((id) => ({ id, type }));
       if (!ids.length) throw new UsageError("Say which entities to move: sapwood move <id>… --to <pack>");
       const to = p.values.to as string | undefined;
       if (to === undefined) throw new UsageError("Say which pack to move them to: --to <pack>");

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   exportFileOf, issuesSearch, parseSchema, resolveSchema,
-  type EntityJson, type ExportFile, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
+  type EntityJson, type ExportFile, type EntityName, type MoveReport, type MoveSuggestion, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type ValidatingJson, type ValidationJson, type ValidationProgress, type IssuesQuery, type TranslationImport, type TranslatorFormat,
 } from "@thek42/sapwood-core";
 import type { Backend, QueryArgs, Readable, SchemaWritten, Written } from "./backend.ts";
 import { saveFile } from "./fsutil.ts";
@@ -261,9 +261,12 @@ export class RemoteBackend implements Backend {
     }
   }
 
-  async previewMove(ids: string[], pack: string, sheet?: string): Promise<MoveReport> {
+  async previewMove(ids: EntityName[], pack: string, sheet?: string): Promise<MoveReport> {
     const params = new URLSearchParams();
-    for (const id of ids) params.append("ids", id);
+    // With a type, `Type:id` (types may share an ID); then the rest `:id`.
+    const typed = ids.some((n) => typeof n !== "string");
+    for (const n of ids) params.append("ids", typeof n !== "string" ? `${n.type}:${n.id}` : typed ? `:${n}` : n);
+    if (typed) params.set("typed", "1");
     params.set("pack", pack);
     if (sheet !== undefined) params.set("sheet", sheet);
     params.set("wait", "1"); // its issues wait on a full validation that's due

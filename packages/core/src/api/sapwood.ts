@@ -100,10 +100,16 @@ export class ApiError extends Error {
 }
 
 /** One line of a patch file (`sapwood apply patch.jsonl`). */
+/**
+ * An entity named in a patch's list, or as where another goes: its ID, or its ID and type when
+ * types may share the ID (§5.2: idScope).
+ */
+export type EntityName = string | { id: string; type: string };
+
 export type Patch =
   /** `type`, on those naming an entity by ID: which type's, when types share the ID (§5.2). */
   | { op: "set"; id: string; type?: string; fields: Record<string, JsonValue>; force?: boolean }
-  | { op: "create"; type: string; fields: Record<string, JsonValue>; sheet?: string; pack?: string; after?: string }
+  | { op: "create"; type: string; fields: Record<string, JsonValue>; sheet?: string; pack?: string; after?: EntityName }
   | { op: "commentOut" | "uncomment" | "delete"; id: string; type?: string }
   | { op: "setSingleton"; type: string; fields: Record<string, JsonValue>; force?: boolean }
   | { op: "createPack"; name: string; parent?: string }
@@ -116,7 +122,7 @@ export type Patch =
   | { op: "deletePack"; name: string }
   | { op: "orderSheet"; name: string; after: string | null; pack?: string }
   | { op: "orderPack"; name: string; after: string | null }
-  | { op: "moveEntities"; ids: string[]; pack: string; sheet?: string }
+  | { op: "moveEntities"; ids: EntityName[]; pack: string; sheet?: string }
   | { op: "runWizard"; wizard: string; params: Record<string, JsonValue>; cursor?: WizardCursor }
   /** One of the grid's edits, by position on the sheet (DESIGN §12.4 step 5). */
   | { op: "sheet"; sheet: string; pack?: string; edit: SheetEdit }
@@ -168,7 +174,7 @@ export interface Placement {
   /** Pack name: the sheet is looked for there. */
   pack?: string;
   /** Put the row right after this entity's. */
-  after?: string;
+  after?: EntityName;
 }
 
 export interface Change {
@@ -192,7 +198,7 @@ export interface SchemaChange extends Change {
 /** What moving entities to another pack does, or would do (DESIGN §7.4). */
 export interface MoveReport {
   /** Each entity moved, and where it went. Ones already there are left out. */
-  moved: { id: string; sheet: string; pack: string }[];
+  moved: { id: string; type: string; sheet: string; pack: string }[];
   /** Refs in the moved entities to entities the new pack can't reach: moving those along mends them. */
   needs: ReachBreak[];
   /** Refs to the moved entities from entities that won't reach them there: moving those along mends them. */
@@ -208,6 +214,9 @@ export interface MoveReport {
 /** Something offered to move along with the entities asked for (MoveReview). */
 export interface MoveOffer {
   id: string;
+  type: string;
+  /** What `choices` names it by: `Type:id`. */
+  key: string;
   why: string;
   /** Ticked unless untouched: what the moved ones refer to is; what refers to them isn't. */
   start: boolean;
@@ -218,7 +227,7 @@ export interface MoveReview {
   /** The pack it goes to: the one asked for, or (none asked) the first the entities aren't all in. */
   pack: string;
   /** Every entity that would move: those asked for and the ticked offers. */
-  all: string[];
+  all: { id: string; type: string }[];
   offers: MoveOffer[];
   report: MoveReport | null;
   /** Why it can't be done, if it can't. */
@@ -1205,7 +1214,7 @@ export class Sapwood {
    * says what didn't follow, and what the move puts out of reach. An entity already on the
    * sheet it would go to is left as it is.
    */
-  moveEntities(ids: readonly string[], pack: string, opts: { sheet?: string } = {}): Change & { report: MoveReport } {
+  moveEntities(ids: readonly EntityName[], pack: string, opts: { sheet?: string } = {}): Change & { report: MoveReport } {
     const before = this.everyIssue();
     let report!: Omit<MoveReport, "issues" | "formulas">;
     let formulas: { sheet: SheetId; row: RowId; col: ColId; why: string }[] = [];
@@ -1507,58 +1516,78 @@ export class Sapwood {
   }
 
   /** What moveEntities would do, without doing it. */
-  previewMove(ids: readonly string[], pack: string, opts: { sheet?: string } = {}): MoveReport {
+  previewMove(ids: readonly EntityName[], pack: string, opts: { sheet?: string } = {}): MoveReport {
     return this.trial(() => this.moveEntities(ids, pack, opts));
   }
 
   /**
    * A move reviewed, as the move panel shows it: what the entities refer to that the pack
    * can't reach is offered to move along, ticked; what refers to them and would lose them is
-   * offered, not ticked; `choices` ticks or unticks offers by ID. The preview moves the ticked
-   * ones too, and what they refer to is offered in turn.
+   * offered, not ticked; `choices` ticks or unticks offers by their `key`. The preview moves
+   * the ticked ones too, and what they refer to is offered in turn.
    */
-  reviewMove(ids: readonly string[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> } = {}): MoveReview {
+  reviewMove(ids: readonly EntityName[], pack: string | null, opts: { sheet?: string; choices?: Record<string, boolean> } = {}): MoveReview {
     const wb = this.project.wb;
+    const key = (n: { id: string; type: string }) => `${n.type}:${n.id}`;
+    // Each by its type, so those sharing an ID with another type are told apart (§5.2).
+    const all = new Map<string, { id: string; type: string }>();
+    let first: ApiError | null = null;
+    for (const n of ids)
+      try {
+        const e = this.findName(n);
+        all.set(key({ id: e.id!, type: e.type }), { id: e.id!, type: e.type });
+      } catch (x) {
+        if (!(x instanceof ApiError)) throw x;
+        first ??= x;
+      }
     if (pack === null) {
-      const here = new Set(ids.map((id) => formById(this.project, id)?.pack));
-      const first = [...wb.packs.values()].find((x) => !here.has(x.id)) ?? [...wb.packs.values()][0]!;
-      pack = first.name;
+      const here = new Set([...all.values()].map((n) => formById(this.project, n.id, n.type)?.pack));
+      pack = ([...wb.packs.values()].find((x) => !here.has(x.id)) ?? [...wb.packs.values()][0]!).name;
     }
     const to = pack;
-    const choice = (id: string, start: boolean) => opts.choices?.[id] ?? start;
     const offers = new Map<string, MoveOffer>();
-    const all = new Set(ids);
+    if (first) return { pack: to, all: [...all.values()], offers: [], report: null, error: first.message };
+    const choice = (o: MoveOffer) => opts.choices?.[o.key] ?? o.start;
+    const offer = (id: string, type: string, why: string, start: boolean) => {
+      const k = key({ id, type });
+      if (!offers.has(k) && !all.has(k)) offers.set(k, { id, type, key: k, why, start });
+    };
     let report: MoveReport | null = null;
     try {
       for (let i = 0; i < 20; i++) {
-        report = this.previewMove([...all], to, opts.sheet ? { sheet: opts.sheet } : {});
-        for (const n of report.needs)
-          if (!offers.has(n.to) && !all.has(n.to)) offers.set(n.to, { id: n.to, why: `${n.from}.${n.field} refers to it, and ${to} can't reach where it is`, start: true });
-        for (const n of report.breaks)
-          if (!offers.has(n.from) && !all.has(n.from)) offers.set(n.from, { id: n.from, why: `its ${n.field} refers to ${n.to}, and won't reach it in ${to}`, start: false });
+        report = this.previewMove([...all.values()], to, opts.sheet ? { sheet: opts.sheet } : {});
+        for (const n of report.needs) offer(n.to, n.toType, `${n.from}.${n.field} refers to it, and ${to} can't reach where it is`, true);
+        for (const n of report.breaks) offer(n.from, n.fromType, `its ${n.field} refers to ${n.to}, and won't reach it in ${to}`, false);
         let more = false;
         for (const o of offers.values())
-          if (choice(o.id, o.start) && !all.has(o.id)) {
-            all.add(o.id);
+          if (choice(o) && !all.has(o.key)) {
+            all.set(o.key, { id: o.id, type: o.type });
             more = true;
           }
         if (!more) break;
       }
-      return { pack: to, all: [...all], offers: [...offers.values()], report, error: null };
+      return { pack: to, all: [...all.values()], offers: [...offers.values()], report, error: null };
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
-      return { pack: to, all: [...all], offers: [...offers.values()], report: null, error: e.message };
+      return { pack: to, all: [...all.values()], offers: [...offers.values()], report: null, error: e.message };
     }
   }
 
-  private moveOps(ids: readonly string[], packName: string, opts: { sheet?: string }): { ops: Op[]; report: Omit<MoveReport, "issues" | "formulas">; formulas: { sheet: SheetId; row: RowId; col: ColId; why: string }[] } {
+  /** The entity a patch names: by ID, of the type if it says (§5.2). */
+  private findName(n: EntityName): Entity {
+    if (typeof n === "string") return this.find(n);
+    if (n === null || typeof n !== "object" || typeof n.id !== "string" || typeof n.type !== "string") throw new ApiError("bad-value", 'Name an entity by its ID, or as { "id": …, "type": … }');
+    return this.find(n.id, n.type);
+  }
+
+  private moveOps(ids: readonly EntityName[], packName: string, opts: { sheet?: string }): { ops: Op[]; report: Omit<MoveReport, "issues" | "formulas">; formulas: { sheet: SheetId; row: RowId; col: ColId; why: string }[] } {
     if (!Array.isArray(ids) || ids.length === 0) throw new ApiError("bad-value", "Say which entities to move");
     const pack = this.packId(packName);
     const wb = this.project.wb;
     const doc = this.project.doc;
     const seen = new Set<string>();
     const withRows = (e: Entity) => [e, ...this.overrideRows(e)]; // its override rows go with it (§15.3)
-    const ents = ids.flatMap((id) => withRows(this.find(id))).filter((e) => !seen.has(`${e.at.sheet}|${e.at.row}`) && seen.add(`${e.at.sheet}|${e.at.row}`));
+    const ents = ids.flatMap((n) => withRows(this.findName(n))).filter((e) => !seen.has(`${e.at.sheet}|${e.at.row}`) && seen.add(`${e.at.sheet}|${e.at.row}`));
     const { needs, breaks } = moveReach(this.project, ents, pack);
     const moved = new Map<string, Moved>();
     const rows = new Set<string>();
@@ -1616,7 +1645,7 @@ export class Sapwood {
         if (dest !== null) moved.set(`${e.at.sheet}|${e.at.row}|${o.col}`, { sheet: to, row, col: dest });
       }
       plans.push({ e, to, row, whole, layout: old });
-      if (e.cond === undefined) report.moved.push({ id: e.id!, sheet: wb.sheet(to).name, pack: packName });
+      if (e.cond === undefined) report.moved.push({ id: e.id!, type: e.type, sheet: wb.sheet(to).name, pack: packName });
     }
 
     // The cells, each to its new place; formulas in them follow too.
@@ -1988,9 +2017,9 @@ export class Sapwood {
     const wb = this.project.wb;
     const pack = where.pack === undefined ? undefined : this.packId(where.pack);
     if (where.after !== undefined) {
-      const e = this.find(where.after);
-      if (where.sheet !== undefined && wb.sheet(e.at.sheet).name !== where.sheet) throw new ApiError("bad-value", `${where.after} isn't on sheet ${where.sheet}`);
-      if (pack !== undefined && e.pack !== pack) throw new ApiError("bad-value", `${where.after} isn't in pack ${where.pack}`);
+      const e = this.findName(where.after);
+      if (where.sheet !== undefined && wb.sheet(e.at.sheet).name !== where.sheet) throw new ApiError("bad-value", `${e.id} isn't on sheet ${where.sheet}`);
+      if (pack !== undefined && e.pack !== pack) throw new ApiError("bad-value", `${e.id} isn't in pack ${where.pack}`);
       return { sheet: e.at.sheet, after: e.at.row };
     }
     let sheet: SheetId | undefined;

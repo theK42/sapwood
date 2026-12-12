@@ -14,7 +14,7 @@
 // ENTITY_LIST_PAGE that match; typing narrows it), the forms, and where a new one goes.
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ENTITY_LIST_PAGE, type EntityListJson, type ListedEntityJson, type PackId, type Patch, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
+import { ENTITY_LIST_PAGE, type EntityListJson, type EntityName, type ListedEntityJson, type PackId, type Patch, type SheetId, type ValidationProgress } from "@thek42/sapwood-core";
 import { aOrAn } from "./form.ts";
 import { FormPanel, NewEntityPanel, type FormRow } from "./FormPanel.tsx";
 import { MultiForm } from "./MultiForm.tsx";
@@ -38,7 +38,7 @@ interface Props {
   openGrid(type: string): void;
   goTo(sheet: SheetId, row: number, col: number | null): void;
   /** Move entities to another pack. */
-  moveEntities?(ids: string[]): void;
+  moveEntities?(ids: EntityName[]): void;
   /** An entity's history. */
   history?(id: string): void;
   /** Run a wizard. */
@@ -361,7 +361,7 @@ export function EntitiesPage(p: Props) {
             close={() => setMaking(null)}
           />
         ) : chosen ? (
-          <FormPanel embedded source={p.source} at={chosen} canEdit={p.canEdit} apply={p.apply} goTo={p.goTo} {...(p.moveEntities ? { move: (id: string) => p.moveEntities!([id]) } : {})} {...(p.history ? { history: p.history } : {})} newEntity={(_, pack) => setMaking((m) => ({ pack, n: (m?.n ?? 0) + 1 }))} />
+          <FormPanel embedded source={p.source} at={chosen} canEdit={p.canEdit} apply={p.apply} goTo={p.goTo} {...(p.moveEntities ? { move: (id: string, type: string) => p.moveEntities!([{ id, type }]) } : {})} {...(p.history ? { history: p.history } : {})} newEntity={(_, pack) => setMaking((m) => ({ pack, n: (m?.n ?? 0) + 1 }))} />
         ) : (
           type && <p className="muted pad">Pick {aOrAn(type)} from the list{p.canEdit ? `, or add a new one` : ""}.</p>
         )}
