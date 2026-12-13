@@ -1335,6 +1335,19 @@ Localization is the `locale` dimension, plus the following:
 - **Promote** writes one arm into the base in one change and removes the experiment: modified fields into the entities' cells (or override columns, for a change with a condition), removals as deletions, and new entities onto root sheets. The new entities are then reviewed for moving to a better pack (§7.4), and a move with one clear destination is applied in the same change.
 - **Discard** removes the experiment and its arms.
 
+**Archiving: when an experiment can't end (decided 2026-12-12, not built).** Sometimes, through poor planning, an experiment has to keep running after it has shown which side is good: the players on the other side can't be moved. That side then stays as a permanent override, while the good side becomes the real data. **This is remediation for a mistake, not a third way to end an experiment**: promote and discard stay the normal endings, and the surfaces say so, offering archiving as the exception it is, with a confirmation that says what it costs (below).
+- **Promote and archive** is one change. It names the good side, which may be any arm **or control**:
+  - **An arm wins.** Its changes go into the base, as promote writes them. Every other side, control included, is frozen against the base as it was: for each field the promotion changes, the old base value is copied into that side's rows, so its players see exactly what they saw before. Control can't stay "the base" once the base has moved, so it becomes an arm of its own named `control`. An entity the winner removed is added back in full in each kept side; one the winner added is removed there (`-Item`). The winning arm goes.
+  - **Control wins.** The base doesn't change, and every arm is kept as it is.
+  - Either way the experiment becomes **archived**. Its name and its kept sides' names don't change, so the live-ops platform's assignment of players to arms keeps working.
+  - Tests check what players see: every side's export, before and after, is the same.
+- **An archived experiment behaves as a live one** for validation and export. Its errors block landing; it exports each kept side's delta as a live one does, and the manifest marks it `archived: true`.
+- **Overlaps.** It counts as live for `experiment.overlap`: a field it changes can't be changed by any other live or archived experiment. That's archiving's real cost, a permanent block on those fields. The overlap error names the archived experiment as the cause, and the confirmation before archiving lists the fields it will block.
+- **Stale changes** still warn: a base change under an archived side doesn't reach its players, which is worth knowing.
+- **Where it shows.** It leaves the main surfaces: the Experiments page lists it in a collapsed Archived section at the bottom, and the cell menu's sub-menu doesn't offer to change fields in it or remove entities there. But it **keeps the outline** on the base cells it changes and **the form's line** ("In experiments: priceTest / control (archived)"): someone editing such a field must see that part of the players won't get the change. The menu can still open its rows.
+- **Ending it later** is as for any experiment: promote one of its sides, or discard it.
+- **Not a variant.** A `cohort` dimension (`price@legacy`) could hold the same data, but it needs a schema edit, multiplies the variants exported, and loses the link to the live-ops platform's assignment.
+
 **Export.** Only live experiments export, each arm as one delta file, `experiments/<experiment>/<arm>.json`, outside the pack layout:
 - changed fields and new entities by type and ID, whatever their packs, plus `$removed` IDs;
 - **all locales in the one file**: a changed localized field carries each locale's text, fallbacks applied;
