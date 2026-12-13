@@ -1,6 +1,6 @@
 # Formula functions
 
-Sapwood's formulas offer 473 of Excel's functions, Google Sheets' `ARRAYFORMULA`, and Sapwood's own (`ENTITY`, `ENTITIES`, `REFS`, and `BLANK()`, a blank on purpose: an override written `=BLANK()` takes a value away). Names are Excel's, including the dotted ones (`STDEV.S`, `T.DIST.2T`) and the older ones they replaced (`STDEV`, `TINV`). Case doesn't matter.
+Sapwood's formulas offer 473 of Excel's functions, Google Sheets' `ARRAYFORMULA`, and Sapwood's own (`ENTITY`, `ENTITIES`, `REFS`, `JSONLIST`, and `BLANK()`, a blank on purpose: an override written `=BLANK()` takes a value away). Names are Excel's, including the dotted ones (`STDEV.S`, `T.DIST.2T`) and the older ones they replaced (`STDEV`, `TINV`). Case doesn't matter.
 
 ## Arrays spill
 
@@ -26,6 +26,21 @@ In array mode, functions work cell by cell too, as in Excel 365. A function give
 - **The result's size** is that of the arrays read cell by cell, with a single row or column stretching to fit, as with operators. Past a smaller array's edge, the cells are `#N/A`. `CHOOSE({1,2}, A2:A9, C2:C9)` is 8 by 2: the ranges it gives back count too.
 
 Elsewhere, an operator or function given a range where one value goes reads one cell of it, as below.
+
+## Lists for list fields: JSONLIST
+
+A field typed `list<…>` holds one value, so a formula can't fill it by spilling. Instead, in a list field's JSON cell, a formula returns the list as JSON text, and `JSONLIST` makes that text. Each element is checked as the field's type says, the list recalculates as what it reads changes, and the export has it.
+
+- **`JSONLIST(value1, [value2, …])`** lists every value given, arrays row by row, as one flat JSON list: `=JSONLIST(A2:A9)`, `=JSONLIST(1, 2, 3)` is `[1,2,3]`.
+- **Blanks are skipped**, so `FILTER`'s if-empty argument of `""` makes an empty list `[]`.
+- **Text is quoted and escaped**, numbers stay numbers, TRUE and FALSE are `true` and `false`, and an entity (`ENTITY("w1")`) is its ID.
+- **An error anywhere is the result**, as in `TEXTJOIN`.
+
+A back-reference, the weapons whose `ammo` is this row's entity (its ID in B2):
+
+```
+=JSONLIST(FILTER(ENTITIES("Weapon"), ENTITIES("Weapon", "ammo") = B2, ""))
+```
 
 ## Array constants and wildcards
 
