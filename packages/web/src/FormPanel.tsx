@@ -11,7 +11,7 @@
 // the sheet named after the type, made if it isn't there).
 
 import { useEffect, useMemo, useState } from "react";
-import { formatType, type FieldDef, type FieldType, type FormFieldJson, type FormJson, type FormOverrideJson, type FormTranslationJson, type JsonValue, type PackId, type Patch, type PlacingJson, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
+import { formatType, type FieldDef, type FieldType, type FormArmJson, type FormFieldJson, type FormJson, type FormOverrideJson, type FormTranslationJson, type JsonValue, type PackId, type Patch, type PlacingJson, type ResolvedSchema, type RowId, type SheetId } from "@thek42/sapwood-core";
 import { aOrAn, refusal } from "./form.ts";
 import type { Source } from "./head.ts";
 import { useSource } from "./hooks.ts";
@@ -103,6 +103,11 @@ export function FormPanel(p: Props) {
     if (e.id === null) return setError("This row has no ID yet: give it one first");
     run([{ op: "set", id: e.id, type: e.type, fields, ...(force ? { force } : {}) }]); // its type: types may share an ID
   };
+  /** Into an experiment arm (§15.6): `priceTest/cheap`. */
+  const writeArm = (arm: string, fields: Record<string, JsonValue>) => {
+    if (e.id === null) return;
+    run([{ op: "set", id: e.id, type: e.type, arm, fields }]);
+  };
   // With no ID there's no entity to write by: the ID goes in its cell, as typed there.
   const setId = (v: unknown) => {
     const id = typeof v === "string" ? v.trim() : "";
@@ -151,7 +156,23 @@ export function FormPanel(p: Props) {
           {error && <p className="vf-bad small" role="alert">{error}</p>}
           {e.validating && <p className="muted small">Validating: issues show once it's done.</p>}
           <Issues list={e.rowIssues} />
-          <div className="vf-fields" style={nameColumn(["ID", "Where", ...e.fields.map((f) => f.name)])}>
+          {e.experiments && (
+            <p className="vf-note small vf-experiments">
+              In experiments:{" "}
+              {e.experiments.map((x, i) => (
+                <span key={`${x.experiment}/${x.arm}/${x.condition ?? ""}/${x.removed ? "-" : ""}`}>
+                  {i > 0 && ", "}
+                  <button className="link" onClick={() => p.goTo(x.sheet, x.rowPos, null)} title="Open the arm's row">
+                    {x.experiment} / {x.arm}
+                    {x.condition ? ` @${x.condition}` : ""}
+                  </button>
+                  {x.removed ? " removes it" : ""}
+                  {x.state === "draft" ? <span className="muted"> (draft)</span> : null}
+                </span>
+              ))}
+            </p>
+          )}
+          <div className="vf-fields" style={nameColumn(["ID", "Where", ...e.fields.map((f) => f.name), ...e.fields.flatMap((f) => (f.arms ?? []).map((a) => `${a.experiment} / ${a.arm}${a.condition ? ` @${a.condition}` : ""}`))])}>
             <div className="vf-field">
               <label className="vf-row">
                 <span className="vf-name">ID</span>
@@ -186,7 +207,7 @@ export function FormPanel(p: Props) {
             )}
             {e.fields.map((f) => {
               const def = defs.get(f.name);
-              return def && <FieldRow key={def.id} schema={schema} def={def} f={f} readOnly={readOnly || e.id === null} write={write} show={() => p.goTo(e.sheet, rowPos, f.cell?.colPos ?? null)} />;
+              return def && <FieldRow key={def.id} schema={schema} def={def} f={f} readOnly={readOnly || e.id === null} write={write} writeArm={writeArm} goTo={p.goTo} show={() => p.goTo(e.sheet, rowPos, f.cell?.colPos ?? null)} />;
             })}
           </div>
         </div>
@@ -220,7 +241,16 @@ function IdBox(p: { value: string; readOnly: boolean; set(v: string): void; plac
   );
 }
 
-function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; readOnly: boolean; write(fields: Record<string, JsonValue>, force?: boolean): void; show(): void }) {
+function FieldRow(p: {
+  schema: ResolvedSchema;
+  def: FieldDef;
+  f: FormFieldJson;
+  readOnly: boolean;
+  write(fields: Record<string, JsonValue>, force?: boolean): void;
+  writeArm(arm: string, fields: Record<string, JsonValue>): void;
+  goTo(sheet: SheetId, row: number, col: number | null): void;
+  show(): void;
+}) {
   const { f, def, schema } = p;
   const computed = f.formula !== null;
   const byPath = issuesByPath(f.issues, def.name);
@@ -253,7 +283,12 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
   const translations = f.translations && (
     <Translations name={def.name} base={typeof f.value === "string" ? f.value : null} list={f.translations} readOnly={p.readOnly} write={p.write} />
   );
-  const overrides = f.overrides && <Overrides schema={schema} def={def} base={f.value} list={f.overrides} readOnly={p.readOnly} write={p.write} />;
+  const overrides = (
+    <>
+      {f.overrides && <Overrides schema={schema} def={def} base={f.value} list={f.overrides} readOnly={p.readOnly} write={p.write} />}
+      {f.arms && <ArmValues schema={schema} def={def} list={f.arms} readOnly={p.readOnly} writeArm={p.writeArm} goTo={p.goTo} />}
+    </>
+  );
   if (nested(def.type.kind) && f.value !== undefined)
     return (
       <details className="vf-section" open>
@@ -285,6 +320,58 @@ function FieldRow(p: { schema: ResolvedSchema; def: FieldDef; f: FormFieldJson; 
       {translations}
       {overrides}
     </div>
+  );
+}
+
+/**
+ * A field's values in experiment arms (DESIGN §15.6), under the field: each arm's (and an
+ * @condition row's), edited into the arm; × takes the change back.
+ */
+function ArmValues(p: { schema: ResolvedSchema; def: FieldDef; list: FormArmJson[]; readOnly: boolean; writeArm(arm: string, fields: Record<string, JsonValue>): void; goTo(sheet: SheetId, row: number, col: number | null): void }) {
+  const { def } = p;
+  return (
+    <details className="vf-translations vf-overrides vf-arms small" open>
+      <summary className="muted">In experiments: {p.list.length}</summary>
+      {p.list.map((a) => {
+        const arm = `${a.experiment}/${a.arm}`;
+        const key = a.condition === undefined ? def.name : `${def.name}@${a.condition}`;
+        return (
+          <div key={`${arm}|${a.condition ?? ""}`} className="vf-field">
+            <label className="vf-row">
+              <span className="vf-name" title={`${def.name} in ${a.experiment} / ${a.arm}${a.condition ? `, where ${a.condition} holds` : ""}${a.state === "draft" ? " (a draft)" : ""}`}>
+                {a.experiment} / {a.arm}
+                {a.condition && <span className="muted"> @{a.condition}</span>}
+              </span>
+              {a.formula !== null ? (
+                <code title="Computed by this formula">{a.formula}</code>
+              ) : a.invalid !== undefined ? (
+                <span className="vf-bad">{a.invalid}</span>
+              ) : (
+                <Value schema={p.schema} def={def} type={def.type} value={a.value} path="" issues={new Map()} readOnly={p.readOnly} set={(v) => p.writeArm(arm, { [key]: v === undefined ? null : (v as JsonValue) })} depth={2} />
+              )}
+              {a.cell && (
+                <button className="button quiet small" title="Show it on the arm's sheet" onClick={(e) => (e.preventDefault(), p.goTo(a.cell!.sheet, a.cell!.rowPos, a.cell!.colPos))}>
+                  ↗
+                </button>
+              )}
+              {!p.readOnly && (
+                <button className="button quiet small vf-x" title={`Take back ${a.arm}'s change`} onClick={(e) => (e.preventDefault(), p.writeArm(arm, { [key]: null }))}>
+                  ×
+                </button>
+              )}
+            </label>
+            <Issues list={a.issues} />
+            {!p.readOnly && a.issues.some((i) => i.code === "arm.stale") && (
+              <p className="vf-hint vf-stale">
+                <button className="link" onClick={() => p.writeArm(arm, { $confirmed: [key] })} title="Mark it as changed over the base value as it is now">
+                  Confirm it still stands
+                </button>
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </details>
   );
 }
 

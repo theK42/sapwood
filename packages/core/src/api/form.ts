@@ -41,6 +41,22 @@ export interface FormFieldJson {
   translations?: FormTranslationJson[];
   /** A field declared to vary by platform, version or audience, or with an override column on its sheet (§15.2): its overrides, in column order. */
   overrides?: FormOverrideJson[];
+  /** Its values in experiment arms (§15.6). */
+  arms?: FormArmJson[];
+}
+
+/** A field's value in an experiment arm (§15.6): on the arm's row for the entity, or its @condition row. */
+export interface FormArmJson {
+  experiment: string;
+  arm: string;
+  state: "draft" | "live";
+  /** The arm row's condition (`ios`), for a change that holds only there. */
+  condition?: string;
+  value?: JsonOut;
+  invalid?: string;
+  formula: string | null;
+  cell: FormCellJson | null;
+  issues: Issue[];
 }
 
 export interface FormOverrideJson {
@@ -84,6 +100,8 @@ export interface FormJson {
   where?: string[];
   /** In the schema's order. */
   fields: FormFieldJson[];
+  /** The experiment arms with a row for it (§15.6): changing it, or removing it. */
+  experiments?: { experiment: string; arm: string; state: "draft" | "live"; removed?: true; condition?: string; sheet: SheetId; row: RowId; rowPos: number }[];
   /** Issues on the row that no field's cell has: the ID, a missing required field. */
   rowIssues: Issue[];
   /** While a long validation is under way, no issues: how far it has got. */
@@ -213,6 +231,34 @@ function formJson(project: Project, e: Entity, layers: readonly Entity[] = []): 
     }
     fields.push(out);
   }
+  // Experiment arms (§15.6): their rows for this entity, read off the arms' sheets.
+  const experiments: NonNullable<FormJson["experiments"]> = [];
+  if (e.id !== null && project.doc.experiments.size && project.doc.sheets.get(e.at.sheet)?.kind !== "arm")
+    for (const x of project.doc.experiments.values())
+      for (const a of x.arms)
+        for (const { entity: r } of project.armRows(a.id)) {
+          if (!r?.active || r.id !== e.id || r.type !== e.type) continue;
+          const rowPos = (wb.sheet(r.at.sheet).rows.posOf(r.at.row) ?? 1) - 1;
+          experiments.push({ experiment: x.name, arm: a.name, state: x.state, ...(r.removed ? { removed: true as const } : {}), ...(r.cond === undefined ? {} : { condition: r.cond }), sheet: r.at.sheet, row: r.at.row, rowPos });
+          if (r.removed) continue;
+          const theirs = v ? (issuesByRow(v, r.at.sheet).get(r.at.row) ?? []) : [];
+          for (const [name, entry] of r.fields) {
+            if (entry.value === undefined && !entry.formula && !entry.invalid) continue;
+            const field = fields.find((f) => f.name === name);
+            const def = schema.types.get(e.type)?.fieldByName.get(name)?.def;
+            if (!field || !def) continue;
+            const c = entry.cells[0];
+            const fa: FormArmJson = {
+              experiment: x.name, arm: a.name, state: x.state, ...(r.cond === undefined ? {} : { condition: r.cond }),
+              formula: entry.formula && c?.col !== undefined ? project.engine.formulaById(c.sheet, c.row, c.col) : null,
+              cell: c ? cellOf(c) : null,
+              issues: theirs.filter((i) => i.at?.col !== undefined && entry.cells.some((k) => k.col === i.at!.col)),
+            };
+            if (entry.value !== undefined) fa.value = valueJson(schema, def.type, entry.value, { ref: (id) => id, defaults: false });
+            else if (entry.invalid && c?.col !== undefined) fa.invalid = display(project.engine.cellById(c.sheet, c.row, c.col).value);
+            (field.arms ??= []).push(fa);
+          }
+        }
   const out: FormJson = {
     type: e.type, id: e.id, active: e.active, pack: e.pack, sheet: e.at.sheet, row: e.at.row, rowPos: (sheet.rows.posOf(e.at.row) ?? 1) - 1,
     keepHere: project.doc.sheets.get(e.at.sheet)?.rowFlags.get(e.at.row)?.has("keepHere") ?? false,
@@ -220,6 +266,7 @@ function formJson(project: Project, e: Entity, layers: readonly Entity[] = []): 
   };
   const where = rowsWhere(schema, [e, ...layers]);
   if (where) out.where = where;
+  if (experiments.length) out.experiments = experiments;
   if (!v) out.validating = { done: 0, total: 0 };
   return out;
 }

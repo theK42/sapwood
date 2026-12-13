@@ -544,3 +544,13 @@ button.link.muted:hover { text-decoration: underline; }
 .variants-dialog h3 { font-size: 13px; margin: 12px 0 4px; font-weight: 600; }
 .variants-dialog ul { margin: 0; padding-left: 18px; }
 .variants-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.submenu-anchor { position: relative; display: grid; }
+.submenu-anchor > button { font: inherit; color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; display: flex; }
+.submenu-anchor > button:hover, .submenu-anchor > button[aria-expanded="true"] { background: var(--bg); }
+.submenu-arrow { margin-left: auto; padding-left: 12px; color: var(--muted); }
+.sheet-submenu { top: -4px; left: calc(100% + 4px); right: auto; max-height: 70vh; overflow: auto; }
+.sheet-submenu.left { left: auto; right: calc(100% + 4px); }
+.sheet-submenu > span > button { font: inherit; color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; white-space: nowrap; }
+.sheet-submenu > span > button:hover { background: var(--bg); }
+.sheet-submenu > span > span > button { font: inherit; color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; white-space: nowrap; }
+.sheet-submenu > span > span > button:hover { background: var(--bg); }

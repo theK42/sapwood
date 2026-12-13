@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { Sapwood } from "./sapwood.ts";
+import { formById } from "./form.ts";
 
 const SCHEMA = `
 dimensions:
@@ -209,5 +210,65 @@ describe("copying a field into an arm", () => {
     s.apply([{ op: "copyToArm", arm: "t/b", id: "w1", field: "ammo" }]);
     expect(s.getInArm("t/b", "w1")).toMatchObject({ $changed: ["damage"] }); // blank: the row is there, ammo not changed
     expect(() => s.apply([{ op: "copyToArm", arm: "t/b", id: "w1", field: "nope" }])).toThrow(/no field nope/);
+  });
+});
+
+describe("restoring in an arm", () => {
+  it("takes back a removal", () => {
+    const s = load();
+    s.createExperiment("t", ["b"]);
+    s.apply([{ op: "delete", arm: "t/b", id: "a2" }]);
+    expect(() => s.getInArm("t/b", "a2")).toThrow(/removes/);
+    s.apply([{ op: "restoreInArm", arm: "t/b", id: "a2" }]);
+    expect(s.getInArm("t/b", "a2")).toMatchObject({ size: 2 });
+    expect(() => s.apply([{ op: "restoreInArm", arm: "t/b", id: "a2" }])).toThrow(/doesn't remove/);
+  });
+});
+
+describe("arm marks on an arm's sheet", () => {
+  it("mark new IDs and point the rest at the base", () => {
+    const s = load();
+    s.createExperiment("t", ["b"]);
+    s.setInArm("t/b", "w1", { damage: 5 });
+    s.createInArm("t/b", "Weapon", { $id: "w9", name: "New" });
+    const armSheet = [...s.project.doc.sheets.values()].find((d) => d.kind === "arm")!;
+    const marks = s.armMarks(armSheet.id).map((m) => m.arms[0]);
+    expect(marks.map((a) => !!a!.new)).toEqual([false, true]);
+    expect(s.project.wb.sheet(marks[0]!.sheet).name).toBe("Weapons");
+  });
+});
+
+describe("the form", () => {
+  it("lists each arm's values under the field, and the arms touching the entity", () => {
+    const s = load();
+    s.createExperiment("t", ["b", "c"]);
+    s.setInArm("t/b", "w1", { damage: 5, "damage@ios": 4 });
+    s.removeInArm("t/c", "w1");
+    s.validate();
+    const f = formById(s.project, "w1")!;
+    expect(f.fields.find((x) => x.name === "damage")!.arms).toMatchObject([{ arm: "b", value: 5 }, { arm: "b", condition: "ios", value: 4 }]);
+    expect(f.experiments!.map((x) => `${x.arm}${x.removed ? " removes" : ""}${x.condition ? `@${x.condition}` : ""}`)).toEqual(["b", "b@ios", "c removes"]);
+  });
+});
+
+describe("promoting new entities", () => {
+  it("moves one used only from a pack below root down to it, in the same change", () => {
+    const s = Sapwood.load(SCHEMA, {
+      packs: [{ name: "dlc", parent: "root" }],
+      sheets: [
+        { name: "Ammo", layouts: { Ammo: ["size"] }, rows: [["Ammo", "a1", 1]] },
+        { name: "Weapons", pack: "dlc", layouts: { Weapon: ["damage", "name", "ammo"] }, rows: [["Weapon", "w5", 10, "Gun", "a1"]] },
+      ],
+    });
+    s.createExperiment("t", ["b"]);
+    s.createInArm("t/b", "Ammo", { $id: "a7", size: 7 });
+    s.createInArm("t/b", "Ammo", { $id: "a8", size: 8 });
+    s.setInArm("t/b", "w5", { ammo: "a7" });
+    const r = s.promoteArm("t", "b");
+    expect(r.moved).toEqual([{ id: "a7", type: "Ammo", pack: "dlc" }]);
+    expect(s.get("a7").$pack).toBe("dlc");
+    expect(s.get("a8").$pack).toBe("root"); // used by nothing: stays
+    expect(s.get("w5").ammo).toBe("a7");
+    expect(codes(s)).toEqual([]);
   });
 });

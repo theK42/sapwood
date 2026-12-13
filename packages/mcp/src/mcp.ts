@@ -136,6 +136,9 @@ const PATCH = z.discriminatedUnion("op", [
     "Make an arm's changes the base, as one change: its fields set, its new entities made, its removals deleted. The experiment is gone after. Refused while the arm has validation errors.",
   ),
   z.object({ op: z.literal("discardExperiment"), experiment: z.string() }).describe("Remove an experiment and its arms; the base is untouched."),
+  z.object({ op: z.literal("restoreInArm"), arm: z.string().describe('The arm ("priceTest/cheap")'), id: z.string(), type: z.string().optional() }).describe(
+    "Take back an arm's removal of an entity (a delete with arm): the arm has it as the base does again.",
+  ),
   z.object({
     op: z.literal("copyToArm"),
     arm: z.string().describe('The arm ("priceTest/cheap")'),

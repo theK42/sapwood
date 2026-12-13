@@ -211,7 +211,8 @@ export interface ReadChanges {
  */
 /** Ops that change no sheet's or pack's name, place or existence, nor the schema: the rest move `Workbook.names` on. */
 const CELLS_AND_AXES: ReadonlySet<Op["kind"]> = new Set(["setCell", "setFormat", "insert", "purge", "delete", "restore", "move", "setRowFlag", "setLayout"]);
-const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent", "createExperiment", "removeExperiment", "setExperiment"]);
+const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent"]);
+// Experiment ops (§15.6) aren't here: the base reads the same without them, and validation checks every arm each time.
 /**
  * Past this many rows, ReadChanges says "all". Reading again only the rows changed costs about
  * what reading them all does, row for row (at 2M rows, about 0.3 s for 20k changed against 18 s

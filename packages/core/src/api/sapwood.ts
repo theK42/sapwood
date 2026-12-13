@@ -122,7 +122,12 @@ export interface ExperimentsJson {
 export interface ArmMarkJson {
   row: RowId;
   col: ColId;
-  arms: { experiment: string; arm: string; state: "draft" | "live"; removed?: true; sheet: SheetId; row: RowId }[];
+  /**
+   * On a base sheet: the arms changing the cell (or removing the row's entity), and the arm's row.
+   * On an arm's sheet, marking each row's ID cell: its arm, `new` for an entity the base doesn't
+   * have (with the row itself), else the base's row of the entity.
+   */
+  arms: { experiment: string; arm: string; state: "draft" | "live"; removed?: true; new?: true; sheet: SheetId; row: RowId }[];
 }
 
 /** One line of a patch file (`sapwood apply patch.jsonl`). */
@@ -171,7 +176,9 @@ export type Patch =
   /** End an experiment, dropping its arms. */
   | { op: "discardExperiment"; experiment: string }
   /** Start changing a base field in an arm: its row there, with the field as the base has it (`damage`, or an override, `damage@ios`). */
-  | { op: "copyToArm"; arm: string; id: string; type?: string; field: string };
+  | { op: "copyToArm"; arm: string; id: string; type?: string; field: string }
+  /** Take back an arm's removal of an entity. */
+  | { op: "restoreInArm"; arm: string; id: string; type?: string };
 
 /** What importing a translator's file did (§15.5). Lists are of the first 200. */
 export interface TranslationImport {
@@ -1395,12 +1402,16 @@ export class Sapwood {
    * entities made in the root pack, then the experiment ended, all as one change. Refused while
    * validation finds errors in the arm, so what lands is what was checked.
    */
-  promoteArm(experiment: string, arm: string): Change {
+  promoteArm(experiment: string, arm: string): Change & { moved: { id: string; type: string; pack: string }[] } {
     const { x, arm: a } = this.armNamed(`${experiment}/${arm}`);
     const rows = this.project.armRows(a.id);
     const bad = validate(this.project).issues.filter((i) => i.level === "error" && i.at && this.project.doc.sheets.get(i.at.sheet)?.pack === a.id);
     if (bad.length) throw new ApiError("bad-value", `${x.name}/${a.name} has ${bad.length} error${bad.length === 1 ? "" : "s"} (${bad[0]!.message}): fix ${bad.length === 1 ? "it" : "them"} before promoting it`);
-    return this.write(() => {
+    // What the base has before: the arm's other entities are new.
+    const armBase = new Set<string>();
+    for (const { entity: e } of rows) if (e?.id && this.baseRows(e.id, e.type).length) armBase.add(`${e.type}|${e.id}`);
+    const moved: { id: string; type: string; pack: string }[] = [];
+    const change = this.write(() => {
       const plans: (() => Planned)[] = [];
       for (const { entity: e } of rows) {
         if (!e?.active || e.id === null) continue;
@@ -1416,8 +1427,21 @@ export class Sapwood {
         } else plans.push(() => this.createOps(type, { $id: id, ...(e.cond === undefined ? {} : { $where: e.cond }), ...fields }, {}));
       }
       for (const plan of plans) for (const op of plan().ops) this.stage(op);
+      // The new entities came in at root: each used only from below goes down to the pack its users share (§7.4).
+      const fresh = new Set<string>();
+      for (const { entity: e } of rows) if (e?.active && e.id !== null && !e.removed && e.cond === undefined && !armBase.has(`${e.type}|${e.id}`)) fresh.add(`${e.type}|${e.id}`);
+      if (fresh.size) {
+        const byPack = new Map<string, EntityName[]>();
+        for (const s of suggestMoves(this.project, this.project.wb.root))
+          if (fresh.has(`${s.type}|${s.id}`)) {
+            (byPack.get(s.to) ?? byPack.set(s.to, []).get(s.to)!).push({ id: s.id, type: s.type });
+            moved.push({ id: s.id, type: s.type, pack: s.to });
+          }
+        for (const [pack, ids] of byPack) for (const op of this.moveOps(ids, pack, {}).ops) this.stage(op);
+      }
       return { ops: [...x.arms.flatMap((b) => this.armSheetsGone(b.id)), { kind: "removeExperiment", experiment: x.id }] };
     });
+    return { ...change, moved };
   }
 
   /** Set fields of an entity in an arm (§15.6): `field@ios` in its `@ios` row; null takes a change back. */
@@ -1491,7 +1515,9 @@ export class Sapwood {
       for (const k of Object.keys(fields)) if (k.startsWith("$") && k !== "$id") throw new ApiError("bad-value", `${k} can't be given in an arm`);
       const id = this.newId(fields.$id, type);
       if (this.armRows(arm, id, type).length) throw new ApiError("exists", `${spec} already has ${type} "${id}"`);
-      const e = this.armRowFor(arm, id, type, undefined, type);
+      // On the arm's sheet that has the type already, else one named after it.
+      const has = this.project.armRows(arm.id).find((r) => r.entity?.type === type)?.entity;
+      const e = this.armRowFor(arm, id, type, undefined, has ? this.project.wb.sheet(has.at.sheet).name : type);
       const ops: Op[] = [];
       for (const [name, value] of Object.entries(fields)) if (name !== "$id" && value !== null) ops.push(...(name.includes("@") ? this.overlayOps(e, name, value, fields, false) : this.fieldOps(e, name, value, false)));
       return { ops };
@@ -1516,6 +1542,18 @@ export class Sapwood {
       const e = mainRow(this.schema, base)!;
       this.armRowFor(arm, id, e.type, undefined, this.project.wb.sheet(e.at.sheet).name, true);
       return { ops: [] };
+    });
+  }
+
+  /** Take back an arm's removal of an entity (§15.6): its `-Weapon` rows go, and the arm has it as the base does. */
+  restoreInArm(spec: string, id: string, opts: { type?: string } = {}): Change {
+    return this.write(() => {
+      const { arm } = this.armNamed(spec);
+      const gone = this.armRows(arm, id, opts.type).filter((r) => r.removed);
+      if (!gone.length) throw new ApiError("not-found", `${spec} doesn't remove "${id}"`);
+      const bySheet = new Map<SheetId, RowId[]>();
+      for (const r of gone) (bySheet.get(r.at.sheet) ?? bySheet.set(r.at.sheet, []).get(r.at.sheet)!).push(r.at.row);
+      return { ops: [...bySheet].map(([sheet, ids]): Op => ({ kind: "delete", sheet, axis: "row", ids })) };
     });
   }
 
@@ -1555,6 +1593,21 @@ export class Sapwood {
     const marks = new Map<string, ArmMarkJson>();
     if (!this.project.doc.experiments.size) return [];
     const s = this.project.wb.sheet(sheet);
+    const d = this.project.doc.sheets.get(sheet);
+    if (d?.kind === "arm") {
+      const x = [...this.project.doc.experiments.values()].find((y) => y.arms.some((a) => a.id === d.pack));
+      const a = x?.arms.find((b) => b.id === d.pack);
+      if (!x || !a || s.cols.length < 2) return [];
+      const col = s.cols.idAt(2);
+      const out: ArmMarkJson[] = [];
+      for (const { entity: e } of this.project.armRows(a.id)) {
+        if (!e || e.id === null || e.at.sheet !== sheet) continue;
+        const main = mainRow(this.schema, this.baseRows(e.id, e.type));
+        const at = main ? { sheet: main.at.sheet, row: main.at.row } : { sheet, row: e.at.row, new: true as const };
+        out.push({ row: e.at.row, col, arms: [{ experiment: x.name, arm: a.name, state: x.state, ...(e.removed ? { removed: true as const } : {}), ...at }] });
+      }
+      return out;
+    }
     for (const x of this.project.doc.experiments.values())
       for (const a of x.arms)
         for (const { entity: e } of this.project.armRows(a.id)) {
@@ -2468,6 +2521,8 @@ export class Sapwood {
         return this.promoteArm(p.experiment, p.arm);
       case "discardExperiment":
         return this.discardExperiment(p.experiment);
+      case "restoreInArm":
+        return this.restoreInArm(p.arm, p.id, p.type === undefined ? {} : { type: p.type });
       case "copyToArm":
         return this.copyToArm(p.arm, p.id, p.field, p.type === undefined ? {} : { type: p.type });
       case "create": {
