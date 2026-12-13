@@ -401,52 +401,33 @@ Child rows under a parent are explicitly **not** supported.
 - **Arrays and ranges.** **Decided.** A range where one value goes reads the formula's own row of it (implicit intersection, as in Sheets), so `=C2:C50 * 2` works on every row. An array result spills into the cells below and to the right, as in Excel 365 and Sheets, but only in scratch: on a scratch sheet, or in rows of a data sheet that hold no data, outside columns A and B. A bound cell holds one value, so there an array shows its top-left value. Spilled cells hold nothing; a spill blocked by content, or by a row holding data, is `#SPILL!`. `FILTER`'s conditions, `SUMPRODUCT` and `ARRAYFORMULA` evaluate in array mode, where operators work cell by cell. Details in [formula-functions.md](formula-functions.md).
 - **Evaluation** is incremental over a dependency graph, in `@thek42/sapwood-core`, and runs on both client and server. `ENTITIES(type, field)` depends on the column as a whole, so a reader of every entity's field costs one dependency, not one per entity.
 
-#### 6.5.1 Computed lists and `JSONLIST` (proposed, 2026-12-12)
-
-**Status: a proposal.** The pattern under it works today; `JSONLIST` is not built.
+#### 6.5.1 Computed lists and `JSONLIST` (decided and built 2026-12-12)
 
 The large project (§2) uses per-page plugins for two things that are data, not export:
-- **computed back-references**: the entities whose ref points at this one, such as the quests a character gives;
+- **computed back-references**: the entities whose ref points at this one;
 - **list-valued formulas over refs**: a list made from other entities, filtered or mapped.
 
-(Nesting children into their parent at export is the third pattern; transforms cover it, §10.4.)
+In its use, both collect lists of IDs only, and the game reads them, so they must be in the export. (Nesting children into their parent at export is the third pattern; transforms cover it, §10.4.)
 
-**What works today.** A `list<T>` field in a JSON cell (§6.4) may hold a formula that returns text. The text is parsed as JSON and checked like a typed value: each element of a `list<ref<…>>` must name an entity that exists and is in reach. The result recalculates as the entities it reads change, and the grid, form, API and export all see a real list. A back-reference is written:
-
-```
-=IFERROR("[""" & TEXTJOIN(""",""", TRUE, FILTER(ENTITIES("Weapon"), ENTITIES("Weapon","ammo") = B2)) & """]", "[]")
-```
-
-This was checked on 2026-12-12, which found that `TEXTJOIN` and `CONCAT` wrote an error into their text, so `IFERROR` never saw it. They now return the error, as Excel does. The pattern has three problems:
-- **It's hard to read and write**, mostly quote escaping, and so hard for agents and designers alike.
-- **It isn't JSON-safe.** An ID or a text value holding `"` or `\` breaks the JSON. Numbers and booleans come out as text, so a `list<int>` would need different quoting.
-- **It only fits the JSON-cell layout**, not repeated columns.
-
-**Proposal: `JSONLIST(value1, [value2, …])`**, one of Sapwood's own functions next to `ENTITY` and `ENTITIES`.
-- It returns JSON text of every value given, arrays read row by row, as one flat list.
-- Blanks are skipped, so `FILTER`'s if-empty argument of `""` gives `[]`.
-- Text is quoted and escaped, numbers stay numbers, and TRUE and FALSE are `true` and `false`.
-- An entity value (`ENTITY(...)`) is its ID.
-- An error anywhere is the result, as with `TEXTJOIN`.
-
-The back-reference becomes:
+**How.** A `list<T>` field in a JSON cell (§6.4) may hold a formula that returns text. The text is parsed as JSON and checked like a typed value: each element of a `list<ref<…>>` must name an entity that exists and is in reach. The result recalculates as the entities it reads change, and the grid, form, API and export all see a real list. `JSONLIST` makes the text:
 
 ```
 =JSONLIST(FILTER(ENTITIES("Weapon"), ENTITIES("Weapon","ammo") = B2, ""))
 ```
 
-- **It's an ordinary function returning text.** No rule of the engine changes: it works in scratch too, and a bound cell still holds one value (§6.5, arrays). Agents already reach it, through a `$formula` in a patch (MCP, CLI, API). [formula-functions.md](formula-functions.md) lists it with Sapwood's own.
-- **Cost.** `ENTITIES(type, field)` is one dependency on the column (§6.5, evaluation). But every back-reference cell re-runs its `FILTER` when any entity's ref changes, so N referenced entities each scan M referrers: N×M on a full recalculation. That matters at the large project's size, and should be measured before the import relies on it. An indexed `REFERRERS(type, field, id)`, answered from the ref index validation already keeps, would make each cell cost its own result. It would be worth adding if the measurement says so.
+- **`JSONLIST(value1, [value2, …])`** is one of Sapwood's own functions, next to `ENTITY` and `ENTITIES`. It returns JSON text of every value given, arrays read row by row, as one flat list.
+  - Blanks are skipped, so `FILTER`'s if-empty argument of `""` gives `[]`.
+  - Text is quoted and escaped, numbers stay numbers, and TRUE and FALSE are `true` and `false`.
+  - An entity value (`ENTITY(...)`) is its ID.
+  - The first error given is the result.
+- **It's an ordinary function returning text.** No rule of the engine changes: it works in scratch too, and a bound cell still holds one value (§6.5, arrays). Agents reach it through a `$formula` in a patch (MCP, CLI, API). [formula-functions.md](formula-functions.md) documents it.
+- **Without it**, the same list can be written with `TEXTJOIN`, but that needs heavy quote escaping and breaks on text holding `"` or `\`. Building it found that `TEXTJOIN` wrote an error into its text, so `IFERROR` never saw it; it now returns the error, as Excel does.
+- **Cost, to measure on the large import.** `ENTITIES(type, field)` is one dependency on the column (§6.5, evaluation). But every back-reference cell re-runs its `FILTER` when any entity's ref changes, so N referenced entities each scan M referrers: N×M on a full recalculation. If that's too slow, an indexed `REFERRERS(type, field, id)`, answered from the ref index validation already keeps, would make each cell cost only its own result.
 
-**Considered, not proposed now:**
-- **A list cell taking an array directly**, with no text in between. It's cleaner, but it breaks "a bound cell holds one value" and makes the grid show an array in one cell. It can follow later if `JSONLIST` proves the need.
-- **Spilling across a list's repeated columns:** a row-shaped array in `projectiles[0]` would spill right into the field's own columns, and nowhere else, as the list. A list longer than the columns would be `#SPILL!`. It fits §6.4's "a layout choice" and shows each element in its own cell. It's a separate, contained change to spills and the row reader.
+**Considered, not built:**
+- **A list cell taking an array directly**, with no text in between. It's cleaner, but it breaks "a bound cell holds one value" and makes the grid show an array in one cell.
+- **Spilling across a list's repeated columns:** a row-shaped array in `projectiles[0]` would spill right into the field's own columns, and nowhere else, as the list. A list longer than the columns would be `#SPILL!`. It fits §6.4's "a layout choice", and would be a separate, contained change to spills and the row reader.
 - **A declared `backrefs<Type.field>` field type**, filled in by Sapwood and not editable. It's the clearest for designers, but it's a schema feature, and the formula covers the same need without one.
-
-**Questions for the large project** (shapes and counts only, no names in this repo):
-- A few real examples of each pattern, and how many pages or fields use them.
-- Whether the game needs the computed lists in exported files, or only while editing.
-- Whether any IDs or values hold quotes or backslashes, which today's pattern can't carry.
 
 ### 6.6 Copy/paste
 

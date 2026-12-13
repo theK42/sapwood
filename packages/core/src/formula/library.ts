@@ -202,8 +202,8 @@ const LEFT_OUT_IS_DEFAULT = new Set(["SORT", "TAKE", "DROP", "EXPAND", "CEILING.
 
 /** Functions that read a range whole wherever it goes. */
 const RANGES_ANYWHERE = new Set(["CONCAT", "TEXTJOIN", "COUNTA", "COUNTBLANK", "AGGREGATE", "XOR"]);
-/** Functions that join text, and give the first error among their arguments instead. */
-const JOINS = new Set(["CONCAT", "TEXTJOIN"]);
+/** Functions that join text, and give the first error among their arguments instead (CONCAT is our own). */
+const JOINS = new Set(["TEXTJOIN"]);
 /** Other places a range is read whole (as well as ARRAY_AT, NUMBER_LISTS and PAIRED). */
 const RANGE_AT: Record<string, At> = {
   HLOOKUP: [1], GROWTH: [0, 1, 2], TREND: [0, 1, 2], PROB: [0, 1], "T.TEST": [0, 1], TTEST: [0, 1],
@@ -399,7 +399,7 @@ function adapt(name: string, f: Raw, arity: readonly [number, number], extra?: u
       const s = isArray(v) ? null : v;
       if (isErr(s) && !TO_FJ.has(s.code)) return s;
     }
-    // CONCAT and TEXTJOIN give the first error they're given, in an array or not, as Excel
+    // TEXTJOIN gives the first error it's given, in an array or not, as Excel
     // does: formula.js writes it into the text ("Error: #CALC!"), which IFERROR can't catch.
     if (JOINS.has(name))
       for (const v of vals) {

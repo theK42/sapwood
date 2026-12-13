@@ -16,7 +16,7 @@ import { LAMBDAS } from "./lambda.ts";
 import { applyFormat, applyTextFormat } from "./numfmt.ts";
 import {
   type ArrayValue, type EntityValue, FError, type Scalar, type Value,
-  column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText,
+  column, compare, err, isArray, isEntity, isErr, scalar, toBool, toNumber, toText,
 } from "./values.ts";
 
 export interface Ctx {
@@ -1002,6 +1002,28 @@ export const FUNCTIONS: Record<string, Fn> = {
     if (isErr(field)) return field;
     const values = ctx.entitiesOfType(type, field);
     return isErr(values) ? values : column(values);
+  },
+  /**
+   * JSONLIST(value1, [value2, ...]): a JSON list of every value given, arrays row by row, as
+   * text a list field's JSON cell reads (§6.5.1). Blanks are skipped; text is quoted and
+   * escaped, numbers stay numbers, TRUE and FALSE are true and false, an entity is its ID.
+   * The first error given is the result.
+   */
+  JSONLIST: (args, ctx) => {
+    if (args.length === 0) return err("#VALUE!");
+    const out: (string | number | boolean)[] = [];
+    for (const a of args) {
+      const v = ctx.eval(a);
+      if (isEntity(v)) {
+        out.push(v.id);
+        continue;
+      }
+      for (const x of isArray(v) ? v.rows.flat() : [scalar(v)]) {
+        if (isErr(x)) return x;
+        if (x !== null && x !== "") out.push(x);
+      }
+    }
+    return JSON.stringify(out);
   },
   /**
    * REFS(refField, "otherField"): follow a ref or list<ref> field of the current entity

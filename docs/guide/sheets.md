@@ -137,6 +137,16 @@ duration, and `EDATE`, `NETWORKDAYS` and the rest work. Durations can be typed i
 `=SEQUENCE(5)`) spills it into the cells below and to the right, on scratch sheets and in
 scratch rows; in an entity's row it shows its first value.
 
+**Computed lists.** A list field's cell takes a list from a formula through `JSONLIST`,
+which turns values and arrays into the JSON list the cell reads. The weapons that use this
+row's ammo (its ID in B2):
+
+```
+=JSONLIST(FILTER(ENTITIES("Weapon"), ENTITIES("Weapon", "ammo") = B2, ""))
+```
+
+Each element is checked like a typed one, and the list updates as weapons change.
+
 **The same every time.** An export of a commit must always be the same, so there's no `NOW`
 or `TODAY`, and `RAND()` gives each cell its own fixed number. Nothing reads from outside
 the project: no `IMPORTRANGE` or web fetches.
