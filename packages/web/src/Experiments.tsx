@@ -2,10 +2,11 @@
 // (the base) and what each changes, adds and removes, with its sheets to open. An Editor makes
 // one (no schema edit), makes it live or a draft again, adds and removes arms, and ends it:
 // promoting an arm into the base, or discarding it. Each is a patch into your task, as the CLI's
-// `experiments` commands are.
+// `experiments` commands are. Archiving is remediation for a live one that can't end: its good
+// side into the base, the others kept running for good, listed apart at the bottom.
 
 import { useEffect, useState } from "react";
-import type { ExperimentsJson, Patch, SheetId } from "@thek42/sapwood-core";
+import type { ArchiveReport, ExperimentsJson, Patch, SheetId } from "@thek42/sapwood-core";
 import type { Source } from "./head.ts";
 import { plural, useSource } from "./hooks.ts";
 
@@ -69,10 +70,26 @@ export function ExperimentsPage(p: Props) {
         <p className="muted">{data}</p>
       ) : (
         <>
-          {!data.experiments.length && <p className="muted">No experiments yet.</p>}
-          {data.experiments.map((x) => (
-            <ExperimentCard key={x.name} x={x} canEdit={p.canEdit} send={send} openSheet={p.openSheet} />
-          ))}
+          {!data.experiments.some((x) => x.state !== "archived") && <p className="muted">No experiments running.</p>}
+          {data.experiments
+            .filter((x) => x.state !== "archived")
+            .map((x) => (
+              <ExperimentCard key={x.name} x={x} canEdit={p.canEdit} send={send} openSheet={p.openSheet} source={p.source} />
+            ))}
+          {data.experiments.some((x) => x.state === "archived") && (
+            <details className="experiments-archived">
+              <summary>Archived ({data.experiments.filter((x) => x.state === "archived").length})</summary>
+              <p className="muted small">
+                Kept running for good after their good side was promoted: each side's players keep what they have. They export and are checked as live ones, and no other experiment can
+                change the fields they change. End one by promoting a side or discarding it.
+              </p>
+              {data.experiments
+                .filter((x) => x.state === "archived")
+                .map((x) => (
+                  <ExperimentCard key={x.name} x={x} canEdit={p.canEdit} send={send} openSheet={p.openSheet} source={p.source} />
+                ))}
+            </details>
+          )}
         </>
       )}
       {p.canEdit && (
@@ -103,15 +120,19 @@ export function ExperimentsPage(p: Props) {
   );
 }
 
-function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patch[], done: string): Promise<boolean>; openSheet(id: SheetId): void }) {
+function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patch[], done: string): Promise<boolean>; openSheet(id: SheetId): void; source: Source }) {
   const { x } = p;
   const [adding, setAdding] = useState("");
+  const [archiving, setArchiving] = useState(false);
   const live = x.state === "live";
+  const archived = x.state === "archived";
+  // Archived after an arm won, control is an arm of its own: the base is the good side.
+  const controlArm = archived && x.arms.some((a) => a.name.toLowerCase() === "control");
   const setArms = (arms: string[], done: string) => p.send([{ op: "setExperiment", experiment: x.name, arms }], done);
   return (
     <section className="card variants-dim experiment">
       <h2>
-        {x.name} <span className={`badge ${live ? "ok" : ""}`}>{x.state}</span>
+        {x.name} <span className={`badge ${live ? "ok" : archived ? "warn" : ""}`}>{x.state}</span>
         {x.errors > 0 && <span className="badge error"> {plural(x.errors, "error")}</span>}
         {x.warnings > 0 && <span className="badge warn"> {plural(x.warnings, "warning")}</span>}
       </h2>
@@ -127,18 +148,30 @@ function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patc
         <tbody>
           <tr className="deprecated">
             <td>
-              <strong>control</strong>
+              <strong>{controlArm ? "the base" : "control"}</strong>
             </td>
-            <td>the base</td>
+            <td>{controlArm ? "the good side, promoted" : archived ? "the base: the good side" : "the base"}</td>
             <td />
             {p.canEdit && <td />}
           </tr>
           {x.arms.map((a) => (
-            <ArmRow key={a.name} x={x} a={a} canEdit={p.canEdit} send={p.send} openSheet={p.openSheet} remove={() => setArms(x.arms.filter((b) => b !== a).map((b) => b.name), `Removed ${x.name}'s arm ${a.name}.`)} />
+            <ArmRow key={a.name} x={x} a={a} canEdit={p.canEdit} canRemove={!archived} send={p.send} openSheet={p.openSheet} remove={() => setArms(x.arms.filter((b) => b !== a).map((b) => b.name), `Removed ${x.name}'s arm ${a.name}.`)} />
           ))}
         </tbody>
       </table>
-      {p.canEdit && (
+      {p.canEdit && archiving && <ArchivePanel x={x} source={p.source} send={p.send} close={() => setArchiving(false)} />}
+      {p.canEdit && archived && (
+        <div className="experiment-actions">
+          <span className="spacer" />
+          <button
+            className="button small danger"
+            onClick={() => confirm(`Discard ${x.name}? Its sides go, and their players get the base.`) && p.send([{ op: "discardExperiment", experiment: x.name }], `Discarded ${x.name}.`)}
+          >
+            Discard
+          </button>
+        </div>
+      )}
+      {p.canEdit && !archived && (
         <div className="experiment-actions">
           <form
             className="variants-add"
@@ -157,6 +190,11 @@ function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patc
           <button className="button small" onClick={() => p.send([{ op: "setExperiment", experiment: x.name, state: live ? "draft" : "live" }], live ? `${x.name} is a draft again: not exported.` : `${x.name} is live: its arms are exported.`)}>
             {live ? "Back to draft" : "Make live"}
           </button>
+          {live && !archiving && (
+            <button className="button small quiet" title="For an experiment that can't end: its good side into the base, the others kept running for good" onClick={() => setArchiving(true)}>
+              Can't end it…
+            </button>
+          )}
           <button
             className="button small danger"
             onClick={() => confirm(`Discard ${x.name}? Its arms and what they change go; the base is untouched.`) && p.send([{ op: "discardExperiment", experiment: x.name }], `Discarded ${x.name}.`)}
@@ -169,7 +207,80 @@ function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patc
   );
 }
 
-function ArmRow(p: { x: Experiment; a: Arm; canEdit: boolean; send(patches: Patch[], done: string): Promise<boolean>; openSheet(id: SheetId): void; remove(): void }) {
+/**
+ * Archiving, as remediation (§15.6): pick the good side, see what's kept and which fields it
+ * blocks for good, then confirm. Promote and discard are the usual endings, and it says so.
+ */
+function ArchivePanel(p: { x: Experiment; source: Source; send(patches: Patch[], done: string): Promise<boolean>; close(): void }) {
+  const { x } = p;
+  const [winner, setWinner] = useState("");
+  const [report, setReport] = useState<ArchiveReport | string | null>(null);
+  useEffect(() => {
+    if (!winner) return setReport(null);
+    let gone = false;
+    setReport(null);
+    p.source.reads.archivePreview(x.name, winner).then(
+      (r) => !gone && setReport("validating" in r ? "Validating the project: try again when it's done." : r),
+      (e: unknown) => !gone && setReport((e as Error).message),
+    );
+    return () => void (gone = true);
+  }, [p.source, x.name, winner]);
+  return (
+    <div className="experiment-archive" role="group" aria-label={`Archive ${x.name}`}>
+      <h3>Keep {x.name} running for good</h3>
+      <p className="small">
+        Only for an experiment that has to keep running after it showed which side is good, because its players can't be moved. Otherwise <strong>promote</strong> the good arm, or{" "}
+        <strong>discard</strong> it.
+      </p>
+      <label className="small">
+        The good side{" "}
+        <select value={winner} onChange={(e) => setWinner(e.target.value)} aria-label="The good side">
+          <option value="">Choose…</option>
+          <option value="control">control (the base)</option>
+          {x.arms.map((a) => (
+            <option key={a.name} value={a.name}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {winner && report === null && <p className="muted small">Working out what it does…</p>}
+      {typeof report === "string" && <p className="small error">{report}</p>}
+      {report && typeof report !== "string" && (
+        <div className="small">
+          <p>
+            {report.winner === "control" ? "The base stays as it is." : `${report.winner}'s changes go into the base.`} Kept running for good, each as its players have it now:{" "}
+            {report.sides.map((s) => `${s.name} (${[s.changed ? `${s.changed} changed` : "", s.added ? `${s.added} added` : "", s.removed ? `${s.removed} removed` : ""].filter(Boolean).join(", ") || "as the base"})`).join("; ")}.
+          </p>
+          {report.moved.length > 0 && <p>Moved to packs: {report.moved.map((m) => `${m.id} to ${m.pack}`).join(", ")}.</p>}
+          <p>
+            <strong>While it stands, no other experiment can change {plural(report.blocks.length, "field")}</strong>
+            {report.blocks.length ? ": " : "."}
+            {report.blocks.slice(0, 30).join(", ")}
+            {report.blocks.length > 30 ? `, and ${report.blocks.length - 30} more.` : report.blocks.length ? "." : ""}
+          </p>
+        </div>
+      )}
+      <div className="experiment-actions">
+        <span className="spacer" />
+        <button className="button small quiet" onClick={p.close}>
+          Cancel
+        </button>
+        <button
+          className="button small danger"
+          disabled={!report || typeof report === "string"}
+          onClick={async () => {
+            if (await p.send([{ op: "archiveExperiment", experiment: x.name, winner }], winner === "control" ? `Archived ${x.name}: the base stays, its arms keep running.` : `Archived ${x.name}: ${winner} is the base now, the other sides keep running.`)) p.close();
+          }}
+        >
+          Archive it
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ArmRow(p: { x: Experiment; a: Arm; canEdit: boolean; canRemove: boolean; send(patches: Patch[], done: string): Promise<boolean>; openSheet(id: SheetId): void; remove(): void }) {
   const { x, a } = p;
   const what = [a.changed ? `${a.changed} changed` : "", a.added ? `${a.added} added` : "", a.removed ? `${a.removed} removed` : ""].filter(Boolean).join(", ");
   return (
@@ -198,14 +309,14 @@ function ArmRow(p: { x: Experiment; a: Arm; canEdit: boolean; send(patches: Patc
           >
             Promote
           </button>
-          <button
+          {p.canRemove && <button
             className="button small quiet"
             disabled={x.arms.length < 2}
             title={x.arms.length < 2 ? "An experiment keeps one arm besides control" : `Remove ${a.name} with what it changes`}
             onClick={() => (!what || confirm(`Remove the arm ${a.name} with what it changes?`)) && p.remove()}
           >
             Remove
-          </button>
+          </button>}
         </td>
       )}
     </tr>

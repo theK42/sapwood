@@ -272,3 +272,97 @@ describe("promoting new entities", () => {
     expect(codes(s)).toEqual([]);
   });
 });
+
+describe("promote and archive", () => {
+  const sides = ["control", "cheap", "pricey"];
+  const ids = ["w1", "w2", "w3", "w9", "a1", "a2"];
+  /** Every entity as one side's players get it: fields, overrides, where. */
+  const seen = (s: Sapwood, side: string, archived: boolean) => {
+    const out: Record<string, unknown> = {};
+    for (const id of ids) {
+      try {
+        const j = side === "control" && !archived ? s.get(id) : s.getInArm(`priceTest/${side}`, id);
+        out[id] = Object.fromEntries(Object.entries(j).filter(([k]) => !k.startsWith("$") || k === "$where"));
+      } catch {
+        out[id] = null;
+      }
+    }
+    return out;
+  };
+  const setUp = () => {
+    const s = load();
+    s.set("w1", { "damage@ios": 8 });
+    s.createExperiment("priceTest", ["cheap", "pricey"]);
+    s.setExperiment("priceTest", { state: "live" });
+    s.setInArm("priceTest/cheap", "w1", { damage: 5, "damage@ios": 4 });
+    s.setInArm("priceTest/cheap", "w2", { name: "Big axe" });
+    s.removeInArm("priceTest/cheap", "a2");
+    s.createInArm("priceTest/cheap", "Weapon", { $id: "w9", name: "Bow", damage: 3 });
+    s.setInArm("priceTest/pricey", "w1", { damage: 15 });
+    s.setInArm("priceTest/pricey", "w2", { damage: 30 });
+    expect(codes(s)).toEqual([]);
+    return s;
+  };
+
+  it("lands the good arm as the base and keeps every other side, control too, as its players had it", () => {
+    const s = setUp();
+    const before = Object.fromEntries(sides.map((x) => [x, seen(s, x, false)]));
+    s.archiveExperiment("priceTest", "cheap");
+    expect(s.get("w1")).toMatchObject({ damage: 5, "damage@ios": 4 });
+    expect(s.get("w9").name).toBe("Bow");
+    expect(() => s.get("a2")).toThrow(/No entity/);
+    const after = { control: seen(s, "control", true), cheap: seen(s, "control", false), pricey: seen(s, "pricey", true) };
+    expect(after).toEqual(before);
+    expect(s.experiments().experiments).toMatchObject([{ name: "priceTest", state: "archived", arms: [{ name: "pricey" }, { name: "control" }] }]);
+    expect(codes(s)).toEqual([]);
+    // It exports as a live one does, marked.
+    const f = new Map(s.export().map((x) => [x.path, JSON.parse(x.parts.join("")) as Record<string, unknown>]));
+    const ios = (f.get("variants/ios.json") as { experiments: Record<string, Record<string, { file: string; archived?: true }>> }).experiments.priceTest!;
+    expect(ios.pricey).toMatchObject({ archived: true });
+    expect(f.get(ios.control!.file)).toMatchObject({ experiment: "priceTest", arm: "control", archived: true, removed: { Weapon: ["w9"] }, types: { Weapon: { w1: { damage: 8 } } } });
+  });
+
+  it("with control the good side, archives with the base and the arms as they are", () => {
+    const s = setUp();
+    const before = Object.fromEntries(sides.map((x) => [x, seen(s, x, false)]));
+    s.archiveExperiment("priceTest", "control");
+    expect(Object.fromEntries(sides.map((x) => [x, seen(s, x, false)]))).toEqual(before);
+    expect(s.experiments().experiments[0]).toMatchObject({ state: "archived", arms: [{ name: "cheap" }, { name: "pricey" }] });
+    // It stays archived until it's ended the usual way.
+    expect(() => s.setExperiment("priceTest", { state: "live" })).toThrow(/archived/);
+    expect(() => s.archiveExperiment("priceTest", "cheap")).toThrow(/archived already/);
+    s.discardExperiment("priceTest");
+    expect(s.experiments().experiments).toEqual([]);
+  });
+
+  it("blocks its fields for other experiments, naming itself as the cause", () => {
+    const s = setUp();
+    s.archiveExperiment("priceTest", "cheap");
+    s.createExperiment("later", ["b"]);
+    s.setExperiment("later", { state: "live" });
+    s.setInArm("later/b", "w2", { damage: 1 });
+    expect(codes(s).filter((c) => c.startsWith("experiment.overlap")).join("\n")).toMatch(/priceTest, archived to run on for good/);
+  });
+
+  it("copies only what the winner changes, not the base's override rows for the entity", () => {
+    const s = Sapwood.load(SCHEMA, {
+      sheets: [{ name: "Weapons", layouts: { Weapon: ["damage", "name", "ammo"] }, rows: [["Weapon", "w1", 10, "Sword", ""], ["Weapon", "w1@ios", 8, "iSword", ""]] }],
+    });
+    s.createExperiment("t", ["b"]);
+    s.setExperiment("t", { state: "live" });
+    s.setInArm("t/b", "w1", { damage: 5 });
+    const r = s.previewArchive("t", "b");
+    expect(r.blocks).toEqual(["Weapon w1.damage"]);
+    expect(r.sides).toEqual([{ name: "control", changed: 1, added: 0, removed: 0 }]);
+    s.archiveExperiment("t", "b");
+    expect(s.getInArm("t/control", "w1")).toMatchObject({ damage: 10, "damage@ios": 8, name: "Sword", "name@ios": "iSword", $changed: ["damage"] });
+    expect(s.get("w1")).toMatchObject({ damage: 5, "damage@ios": 8 });
+  });
+
+    it("warns when the base moves under a kept side", () => {
+    const s = setUp();
+    s.archiveExperiment("priceTest", "cheap");
+    s.set("w1", { damage: 6 });
+    expect(codes(s).some((c) => c.startsWith("arm.stale"))).toBe(true);
+  });
+});

@@ -624,7 +624,7 @@ export function SheetView(p: SheetProps) {
             const at = { x: e.bounds.x + e.bounds.width, y: e.bounds.y };
             const n = e.location[0] === 1 ? g.newIn(e.location[1]) : null;
             const arms = armsAt(e.location[1], e.location[0]);
-            const armTip = arms ? arms.map((a) => `${a.removed ? "Removed" : "Changed"} in ${a.experiment} / ${a.arm}${a.state === "draft" ? " (draft)" : ""}`).join("; ") : null;
+            const armTip = arms ? arms.map((a) => `${a.removed ? "Removed" : "Changed"} in ${a.experiment} / ${a.arm}${a.state === "draft" ? " (draft)" : a.state === "archived" ? " (archived: kept running for good)" : ""}`).join("; ") : null;
             setTip(v.issue ? { ...at, level: v.issue.level, message: v.issue.message } : v.why ? { ...at, level: "error", message: v.why } : n ? { ...at, level: "note", message: n.tip } : armTip ? { ...at, level: "note", message: armTip } : null);
           }}
           getRowThemeOverride={(row) => {
@@ -826,6 +826,8 @@ function SheetMenu(p: {
   if (entityRow && entityId && rowId && entityType && !onArm)
     for (const x of g.project.doc.experiments.values()) {
       const items: ReactElement[] = [];
+      // Archived ones (remediation, §15.6) are only opened from here: changing them is done on their sheets.
+      const edits = p.canEdit && x.state !== "archived";
       for (const a of x.arms) {
         const arm = `${x.name}/${a.name}`;
         const mine = (m: { experiment: string; arm: string }) => m.experiment === x.name && m.arm === a.name;
@@ -835,15 +837,15 @@ function SheetMenu(p: {
         const k = (s: string) => `${arm}:${s}`;
         if (removed) {
           items.push(<span key={k("open")} style={{ display: "contents" }}>{item(`${a.name}: removes ${quote(entityId)}, open it`, true, () => p.navigate((s) => s.openArm?.(removed.sheet, removed.row)))}</span>);
-          if (p.canEdit) items.push(<span key={k("back")} style={{ display: "contents" }}>{item(`${a.name}: bring ${quote(entityId)} back`, true, () => (p.close(), p.change([{ op: "restoreInArm", arm, id: entityId, type: entityType }])))}</span>);
+          if (edits) items.push(<span key={k("back")} style={{ display: "contents" }}>{item(`${a.name}: bring ${quote(entityId)} back`, true, () => (p.close(), p.change([{ op: "restoreInArm", arm, id: entityId, type: entityType }])))}</span>);
           continue;
         }
         if (cell || row) {
           const at = cell ?? row!;
           items.push(<span key={k("open")} style={{ display: "contents" }}>{item(`${a.name}: open ${cell ? spec : quote(entityId)}`, true, () => p.navigate((s) => s.openArm?.(at.sheet, at.row)))}</span>);
         }
-        if (p.canEdit && spec && !cell) items.push(<span key={k("change")} style={{ display: "contents" }}>{item(`${a.name}: change ${spec}`, true, () => p.navigate((s) => s.changeInArm?.(g.sheet, rowId, { op: "copyToArm", arm, id: entityId, type: entityType, field: spec })))}</span>);
-        if (p.canEdit) items.push(<span key={k("remove")} style={{ display: "contents" }}>{item(`${a.name}: remove ${quote(entityId)}`, true, () => (p.close(), p.change([{ op: "delete", arm, id: entityId, type: entityType }])))}</span>);
+        if (edits && spec && !cell) items.push(<span key={k("change")} style={{ display: "contents" }}>{item(`${a.name}: change ${spec}`, true, () => p.navigate((s) => s.changeInArm?.(g.sheet, rowId, { op: "copyToArm", arm, id: entityId, type: entityType, field: spec })))}</span>);
+        if (edits) items.push(<span key={k("remove")} style={{ display: "contents" }}>{item(`${a.name}: remove ${quote(entityId)}`, true, () => (p.close(), p.change([{ op: "delete", arm, id: entityId, type: entityType }])))}</span>);
       }
       if (items.length) groups.push({ experiment: x.name, state: x.state, items });
     }
@@ -1017,7 +1019,7 @@ function ExperimentsSubmenu(p: { groups: { experiment: string; state: string; it
               {i > 0 && <hr />}
               <span className="muted small hint">
                 {x.experiment}
-                {x.state === "draft" ? " (draft)" : ""}
+                {x.state === "draft" ? " (draft)" : x.state === "archived" ? " (archived)" : ""}
               </span>
               {x.items}
             </span>
@@ -1070,13 +1072,15 @@ function drawStrike(ctx: CanvasRenderingContext2D, rect: { x: number; y: number;
 
 /**
  * A base cell an experiment arm changes (§15.6): a solid outline, apart from validation's dashed
- * one; fainter while every arm changing it is a draft. A row an arm removes: its ID struck through.
+ * one; fainter while every arm changing it is a draft, dotted when only archived ones (kept
+ * running for good) change it. A row an arm removes: its ID struck through.
  */
 export function drawArmMark(ctx: CanvasRenderingContext2D, rect: { x: number; y: number; width: number; height: number }, arms: ArmMarkJson["arms"]) {
   ctx.save();
   ctx.strokeStyle = ARM_MARK;
-  ctx.globalAlpha = arms.some((a) => a.state === "live") ? 1 : 0.55;
+  ctx.globalAlpha = arms.some((a) => a.state !== "draft") ? 1 : 0.55;
   ctx.lineWidth = 1.5;
+  if (!arms.some((a) => a.state === "live") && arms.some((a) => a.state === "archived")) ctx.setLineDash([1.5, 2.5]);
   if (arms.some((a) => a.removed)) {
     ctx.beginPath();
     ctx.moveTo(rect.x + 6, rect.y + rect.height / 2);

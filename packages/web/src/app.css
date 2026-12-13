@@ -527,6 +527,11 @@ button.link.muted:hover { text-decoration: underline; }
 .experiments-new label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .experiment-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
 .experiment-arm-actions { white-space: nowrap; text-align: right; }
+.experiment-archive { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; }
+.experiment-archive h3 { margin: 0 0 6px; font-size: 13px; }
+.experiment-archive p { margin: 6px 0; }
+.experiments-archived { margin: 18px 0; }
+.experiments-archived > summary { cursor: pointer; color: var(--muted); }
 .experiment-arm-actions .button + .button { margin-left: 6px; }
 .tag.arm-tag { color: #7c4dbf; border-color: #7c4dbf; background: none; cursor: pointer; }
 .variants-values input[type="date"] { font: inherit; font-size: 12px; }

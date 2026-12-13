@@ -16,7 +16,7 @@ import { variantsJson, type VariantsJson } from "./variants.ts";
 import { retireOps, RetireError, type RetirePlan } from "./retire.ts";
 import type { TransformLoader } from "../export/plugins.ts";
 import type { Doc } from "../ops/doc.ts";
-import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey, type ArmDoc, type ExperimentDoc } from "../ops/doc.ts";
+import { cellKey, cloneDoc, isLive, liveIds, OpError, siblingBefore, splitCellKey, type ArmDoc, type ExperimentDoc, type ExperimentState } from "../ops/doc.ts";
 import type { Expr } from "../formula/bind.ts";
 import type { SavedValue } from "../formula/engine.ts";
 import { entitiesWithId, followMove, moveReach, readsMoved, type Moved, type ReachBreak } from "./move.ts";
@@ -106,7 +106,7 @@ export class ApiError extends Error {
 export interface ExperimentsJson {
   experiments: {
     name: string;
-    state: "draft" | "live";
+    state: ExperimentState;
     /** Each arm besides control: how many entities it changes, adds and removes, and its sheets. */
     arms: { name: string; changed: number; added: number; removed: number; sheets: { id: SheetId; name: string }[] }[];
     /** Issues on its arms' sheets, overlaps with other live experiments among them. */
@@ -127,7 +127,29 @@ export interface ArmMarkJson {
    * On an arm's sheet, marking each row's ID cell: its arm, `new` for an entity the base doesn't
    * have (with the row itself), else the base's row of the entity.
    */
-  arms: { experiment: string; arm: string; state: "draft" | "live"; removed?: true; new?: true; sheet: SheetId; row: RowId }[];
+  arms: { experiment: string; arm: string; state: ExperimentState; removed?: true; new?: true; sheet: SheetId; row: RowId }[];
+}
+
+/** What archiving an experiment would do (§15.6): each kept side, and the fields it will block. */
+export interface ArchiveReport {
+  experiment: string;
+  /** The good side, landed in the base: an arm's name, or control. */
+  winner: string;
+  /** The sides kept as permanent overrides, control among them when an arm won. */
+  sides: { name: string; changed: number; added: number; removed: number }[];
+  /** `Type id.field`: each field no other experiment can change while it stands. */
+  blocks: string[];
+  moved: PromotedMove[];
+}
+
+/** No other rows: an entity read alone. */
+const NO_ROWS: ReadonlyMap<string, Entity[]> = new Map();
+
+/** An entity a promotion moved down to a pack (§7.4). */
+export interface PromotedMove {
+  id: string;
+  type: string;
+  pack: string;
 }
 
 /** One line of a patch file (`sapwood apply patch.jsonl`). */
@@ -175,6 +197,8 @@ export type Patch =
   | { op: "promoteArm"; experiment: string; arm: string }
   /** End an experiment, dropping its arms. */
   | { op: "discardExperiment"; experiment: string }
+  /** Remediation (§15.6): the good side (an arm, or control) into the base, the others kept as permanent overrides. */
+  | { op: "archiveExperiment"; experiment: string; winner: string }
   /** Start changing a base field in an arm: its row there, with the field as the base has it (`damage`, or an override, `damage@ios`). */
   | { op: "copyToArm"; arm: string; id: string; type?: string; field: string }
   /** Take back an arm's removal of an entity. */
@@ -1374,7 +1398,8 @@ export class Sapwood {
   setExperiment(name: string, opts: { state?: "draft" | "live"; name?: string; arms?: string[] }): Change {
     return this.write(() => {
       const x = this.experimentNamed(name);
-      if (opts.state !== undefined && opts.state !== "draft" && opts.state !== "live") throw new ApiError("bad-value", 'state is "draft" or "live"; ending one is promoteArm or discardExperiment');
+      if (opts.state !== undefined && opts.state !== "draft" && opts.state !== "live") throw new ApiError("bad-value", 'state is "draft" or "live"; ending one is promoteArm or discardExperiment, and archiving one is archiveExperiment');
+      if (opts.state !== undefined && x.state === "archived") throw new ApiError("bad-value", `${x.name} is archived: it stays so until it's ended with promoteArm or discardExperiment`);
       const op: Op = { kind: "setExperiment", experiment: x.id };
       if (opts.state !== undefined) op.state = opts.state;
       if (opts.name !== undefined) op.name = String(opts.name).trim();
@@ -1402,46 +1427,208 @@ export class Sapwood {
    * entities made in the root pack, then the experiment ended, all as one change. Refused while
    * validation finds errors in the arm, so what lands is what was checked.
    */
-  promoteArm(experiment: string, arm: string): Change & { moved: { id: string; type: string; pack: string }[] } {
+  promoteArm(experiment: string, arm: string): Change & { moved: PromotedMove[] } {
     const { x, arm: a } = this.armNamed(`${experiment}/${arm}`);
-    const rows = this.project.armRows(a.id);
+    const rows = this.promotable(x, a);
+    const moved: PromotedMove[] = [];
+    const change = this.write(() => {
+      this.stagePromotion(rows, moved);
+      return { ops: [...x.arms.flatMap((b) => this.armSheetsGone(b.id)), { kind: "removeExperiment", experiment: x.id }] };
+    }, false, true); // stamped, as a set is: an override written with its field isn't stale
+    return { ...change, moved };
+  }
+
+  /**
+   * Promote and archive (§15.6): remediation for an experiment that has to keep running after its
+   * good side is known. The good side (an arm, or control) becomes the base; every other side is
+   * frozen against the base as it was, so its players see what they saw; the experiment is
+   * archived, exported and checked as a live one. Control, when another side wins, becomes an arm
+   * named control. Promote and discard stay the normal endings.
+   */
+  archiveExperiment(experiment: string, winner: string): Change & { moved: PromotedMove[] } {
+    const x = this.experimentNamed(experiment);
+    if (x.state === "archived") throw new ApiError("bad-value", `${x.name} is archived already: end it with promoteArm or discardExperiment`);
+    if (String(winner).trim().toLowerCase() === "control") return { ...this.write(() => ({ ops: [{ kind: "setExperiment", experiment: x.id, state: "archived" }] })), moved: [] };
+    const { arm: w } = this.armNamed(`${x.name}/${winner}`);
+    const rows = this.promotable(x, w);
+    const schema = this.schema;
+    // What promoting the winner changes, read off the base as it is now.
+    interface Touched { id: string; type: string; sheetName: string; old: Record<string, JsonValue>; keys: Set<string> }
+    const changed = new Map<string, Touched>(), removed = new Map<string, Touched>(), added: { id: string; type: string; sheetName: string }[] = [];
+    const oldOf = (id: string, type: string): Touched | null => {
+      const main = mainRow(schema, this.baseRows(id, type));
+      return main ? { id, type, sheetName: this.project.wb.sheet(main.at.sheet).name, old: this.entityJson(main) as Record<string, JsonValue>, keys: new Set() } : null;
+    };
+    for (const { entity: e } of rows) {
+      if (!e?.active || e.id === null) continue;
+      const k = `${e.type}|${e.id}`;
+      const t = changed.get(k) ?? removed.get(k) ?? oldOf(e.id, e.type);
+      if (!t) {
+        if (e.cond === undefined) added.push({ id: e.id, type: e.type, sheetName: this.project.wb.sheet(e.at.sheet).name });
+        continue;
+      }
+      if (e.removed) removed.set(k, t);
+      else {
+        for (const f of Object.keys(this.armFields(e))) t.keys.add(e.cond === undefined ? f : `${f}@${e.cond}`);
+        changed.set(k, t);
+      }
+    }
+    const moved: PromotedMove[] = [];
+    const change = this.write(() => {
+      // Control, a side of its own now; the experiment archived.
+      const control: ArmDoc = { id: this.freshArmIds(1)[0]!, name: "control" };
+      const others = x.arms.filter((a) => a.id !== w.id);
+      this.stage({ kind: "setExperiment", experiment: x.id, state: "archived", arms: [...x.arms.map((a) => ({ ...a })), control] });
+      for (const side of [...others, control]) {
+        for (const t of changed.values()) {
+          if (removed.has(`${t.type}|${t.id}`)) continue;
+          const mine = this.armRows(side, t.id, t.type).filter((r) => r.active);
+          if (mine.some((r) => r.removed)) continue; // it has none of it: the promotion doesn't reach it
+          for (const key of t.keys) {
+            const covering = this.coveringCell(mine, t.type, key);
+            if (covering) (this.confirming ??= []).push(covering); // its own change stands, over the new base
+            else this.freezeKey(side, t, key);
+          }
+        }
+        for (const t of removed.values()) {
+          const mine = this.armRows(side, t.id, t.type).filter((r) => r.active);
+          const gone = mine.filter((r) => r.removed);
+          if (gone.length) {
+            // It removed it too: with the base's gone, there's nothing left to remove.
+            const bySheet = new Map<SheetId, RowId[]>();
+            for (const r of gone) (bySheet.get(r.at.sheet) ?? bySheet.set(r.at.sheet, []).get(r.at.sheet)!).push(r.at.row);
+            for (const [sheet, ids] of bySheet) this.stage({ kind: "delete", sheet, axis: "row", ids });
+            continue;
+          }
+          // It keeps it: in full, as a new entity of its own, its own changes kept.
+          const have = new Set<string>();
+          for (const r of mine) for (const f of Object.keys(this.armFields(r))) have.add(r.cond === undefined ? f : `${f}@${r.cond}`);
+          for (const key of Object.keys(t.old)) if (!key.startsWith("$") && !have.has(key)) this.freezeKey(side, t, key);
+          if (!mine.some((r) => r.cond === undefined)) this.armRowFor(side, t.id, t.type, undefined, t.sheetName);
+        }
+        for (const n of added) if (!this.armRows(side, n.id, n.type).some((r) => r.removed)) this.armRowFor(side, n.id, n.type, undefined, n.sheetName, true);
+      }
+      this.stagePromotion(rows, moved);
+      return { ops: [...this.armSheetsGone(w.id), { kind: "setExperiment", experiment: x.id, arms: [...others.map((a) => ({ ...a })), control] }] };
+    }, false, true); // stamped: the base's new values are what the kept sides' changes now stand over
+    return { ...change, moved };
+  }
+
+  /**
+   * What archiveExperiment would do, without doing it: the confirmation's list. `blocks` is each
+   * field the archived experiment will change, which no other experiment can change while it stands.
+   */
+  previewArchive(experiment: string, winner: string): ArchiveReport {
+    return this.trial(() => {
+      const c = this.archiveExperiment(experiment, winner);
+      const x = this.experimentNamed(experiment);
+      const blocks = new Set<string>();
+      const sides: ArchiveReport["sides"] = [];
+      for (const a of x.arms) {
+        let changed = 0, added = 0, removed = 0;
+        for (const { entity: e } of this.project.armRows(a.id)) {
+          if (!e?.active || e.id === null) continue;
+          if (e.removed) removed++;
+          else if (this.baseRows(e.id, e.type).length) {
+            changed++;
+            for (const f of Object.keys(this.armFields(e))) blocks.add(`${e.type} ${e.id}.${f.split("@")[0]}`);
+          } else if (e.cond === undefined) added++;
+        }
+        sides.push({ name: a.name, changed, added, removed });
+      }
+      return { ...c, report: { experiment: x.name, winner: String(winner).trim(), sides, blocks: [...blocks].sort(), moved: c.moved } };
+    });
+  }
+
+  /** An arm's rows, once validation finds no errors on its sheets: what promoting it writes. */
+  private promotable(x: ExperimentDoc, a: ArmDoc): { entity: Entity | null }[] {
     const bad = validate(this.project).issues.filter((i) => i.level === "error" && i.at && this.project.doc.sheets.get(i.at.sheet)?.pack === a.id);
     if (bad.length) throw new ApiError("bad-value", `${x.name}/${a.name} has ${bad.length} error${bad.length === 1 ? "" : "s"} (${bad[0]!.message}): fix ${bad.length === 1 ? "it" : "them"} before promoting it`);
+    return this.project.armRows(a.id);
+  }
+
+  /** Write an arm's rows into the base (§15.6), then move its new entities down where one pack uses them. */
+  private stagePromotion(rows: readonly { entity: Entity | null }[], moved: PromotedMove[]): void {
     // What the base has before: the arm's other entities are new.
     const armBase = new Set<string>();
     for (const { entity: e } of rows) if (e?.id && this.baseRows(e.id, e.type).length) armBase.add(`${e.type}|${e.id}`);
-    const moved: { id: string; type: string; pack: string }[] = [];
-    const change = this.write(() => {
-      const plans: (() => Planned)[] = [];
-      for (const { entity: e } of rows) {
-        if (!e?.active || e.id === null) continue;
-        const id = e.id, type = e.type;
-        if (e.removed) {
-          plans.push(() => this.deleteOpsOf(id, type));
-          continue;
+    const plans: (() => Planned)[] = [];
+    for (const { entity: e } of rows) {
+      if (!e?.active || e.id === null) continue;
+      const id = e.id, type = e.type;
+      if (e.removed) {
+        plans.push(() => this.deleteOpsOf(id, type));
+        continue;
+      }
+      const fields = this.armFields(e);
+      if (armBase.has(`${type}|${id}`)) {
+        const spec = e.cond === undefined ? fields : Object.fromEntries(Object.entries(fields).map(([k, v]) => [`${k}@${e.cond}`, v]));
+        plans.push(() => this.setOps(id, spec, true, type));
+      } else plans.push(() => this.createOps(type, { $id: id, ...(e.cond === undefined ? {} : { $where: e.cond }), ...fields }, {}));
+    }
+    for (const plan of plans) for (const op of plan().ops) this.stage(op);
+    // The new entities came in at root: each used only from below goes down to the pack its users share (§7.4).
+    const fresh = new Set<string>();
+    for (const { entity: e } of rows) if (e?.active && e.id !== null && !e.removed && e.cond === undefined && !armBase.has(`${e.type}|${e.id}`)) fresh.add(`${e.type}|${e.id}`);
+    if (!fresh.size) return;
+    const byPack = new Map<string, EntityName[]>();
+    for (const s of suggestMoves(this.project, this.project.wb.root))
+      if (fresh.has(`${s.type}|${s.id}`)) {
+        (byPack.get(s.to) ?? byPack.set(s.to, []).get(s.to)!).push({ id: s.id, type: s.type });
+        moved.push({ id: s.id, type: s.type, pack: s.to });
+      }
+    for (const [pack, ids] of byPack) for (const op of this.moveOps(ids, pack, {}).ops) this.stage(op);
+  }
+
+  /** A field key (`damage`, `damage@ios`, `name@fr`) split into its field and the row condition it's set on. */
+  private keyParts(type: string, key: string): { field: string; spec: string; cond: string | undefined } {
+    const at = key.indexOf("@");
+    const field = at < 0 ? key : key.slice(0, at);
+    const def = this.schema.types.get(type)?.fieldByName.get(field)?.def;
+    const locale = at >= 0 && !!def && isLocaleSpec(this.schema, def, key.slice(at + 1));
+    return { field, spec: at < 0 || locale ? key : field, cond: at < 0 || locale ? undefined : key.slice(at + 1).trim() };
+  }
+
+  /**
+   * The cell of a side's own change to a key: a row with the key's condition exactly, changing
+   * the field. A less specific one doesn't cover it, since the base's override for the key won
+   * over it where it holds; a more specific one still wins over what freezing writes.
+   */
+  private coveringCell(mine: readonly Entity[], type: string, key: string): { sheet: SheetId; row: RowId; col: ColId } | null {
+    const { spec, cond } = this.keyParts(type, key);
+    for (const r of mine) {
+      if (r.removed || !(spec in this.armFields(r))) continue;
+      if (cond === undefined ? r.cond !== undefined : r.cond === undefined || !sameRowCondition(this.schema, r.cond, cond)) continue;
+      const at = (spec.includes("@") ? null : r.fields.get(spec)?.cells[0]) ?? null;
+      return at?.col ? { sheet: at.sheet, row: at.row, col: at.col } : null;
+    }
+    return null;
+  }
+
+  /** Copy a key's value as the base had it before the promotion into a side's rows. */
+  private freezeKey(side: ArmDoc, t: { id: string; type: string; sheetName: string; old: Record<string, JsonValue> }, key: string): void {
+    const { field, spec, cond } = this.keyParts(t.type, key);
+    let v = t.old[key];
+    if (v === undefined && cond !== undefined) {
+      // No override of its own there: the most specific one of the base's that held there, else the field.
+      const want = rowCondition(this.schema, cond);
+      let best: { n: number; v: JsonValue } | null = null;
+      if (!("error" in want))
+        for (const [k, x] of Object.entries(t.old)) {
+          if (!k.startsWith(`${field}@`)) continue;
+          const c = rowCondition(this.schema, k.slice(field.length + 1));
+          if ("error" in c || !contains(c.condition, want.condition)) continue;
+          const n = Object.keys(c.condition.is).length + Object.keys(c.condition.ranges ?? {}).length;
+          if (!best || n > best.n) best = { n, v: x };
         }
-        const fields = this.armFields(e);
-        if (this.baseRows(id, type).length) {
-          const spec = e.cond === undefined ? fields : Object.fromEntries(Object.entries(fields).map(([k, v]) => [`${k}@${e.cond}`, v]));
-          plans.push(() => this.setOps(id, spec, true, type));
-        } else plans.push(() => this.createOps(type, { $id: id, ...(e.cond === undefined ? {} : { $where: e.cond }), ...fields }, {}));
-      }
-      for (const plan of plans) for (const op of plan().ops) this.stage(op);
-      // The new entities came in at root: each used only from below goes down to the pack its users share (§7.4).
-      const fresh = new Set<string>();
-      for (const { entity: e } of rows) if (e?.active && e.id !== null && !e.removed && e.cond === undefined && !armBase.has(`${e.type}|${e.id}`)) fresh.add(`${e.type}|${e.id}`);
-      if (fresh.size) {
-        const byPack = new Map<string, EntityName[]>();
-        for (const s of suggestMoves(this.project, this.project.wb.root))
-          if (fresh.has(`${s.type}|${s.id}`)) {
-            (byPack.get(s.to) ?? byPack.set(s.to, []).get(s.to)!).push({ id: s.id, type: s.type });
-            moved.push({ id: s.id, type: s.type, pack: s.to });
-          }
-        for (const [pack, ids] of byPack) for (const op of this.moveOps(ids, pack, {}).ops) this.stage(op);
-      }
-      return { ops: [...x.arms.flatMap((b) => this.armSheetsGone(b.id)), { kind: "removeExperiment", experiment: x.id }] };
-    });
-    return { ...change, moved };
+      v = best ? best.v : t.old[field];
+    }
+    // What players got: a formula's value, not the formula, which may read differently from the arm.
+    if (v !== null && typeof v === "object" && !Array.isArray(v) && "$invalid" in v) return;
+    const got = v !== null && typeof v === "object" && !Array.isArray(v) && "$value" in v ? (v as { $value: JsonValue }).$value : v;
+    const value: JsonValue = got === undefined || got === null ? { $formula: "=BLANK()" } : got;
+    const e = this.armRowFor(side, t.id, t.type, cond, t.sheetName);
+    for (const op of spec.includes("@") ? this.overlayOps(e, spec, value, { [spec]: value }, true) : this.fieldOps(e, spec, value, true)) this.stage(op);
   }
 
   /** Set fields of an entity in an arm (§15.6): `field@ios` in its `@ios` row; null takes a change back. */
@@ -1642,7 +1829,8 @@ export class Sapwood {
 
   /** What an arm's row fills in, as `set` takes it: values, or `{ $formula }` for a formula. */
   private armFields(e: Entity): Record<string, JsonValue> {
-    const j = this.entityJson(e) as Record<string, JsonValue>;
+    // Its own cells only: with no index, the base's override rows for the ID would be read as its own.
+    const j = this.entityJson(e, NO_ROWS) as Record<string, JsonValue>;
     const out: Record<string, JsonValue> = {};
     for (const [k, v] of Object.entries(j)) if (!k.startsWith("$") && v !== null && v !== undefined) out[k] = v;
     return out;
@@ -2521,6 +2709,8 @@ export class Sapwood {
         return this.promoteArm(p.experiment, p.arm);
       case "discardExperiment":
         return this.discardExperiment(p.experiment);
+      case "archiveExperiment":
+        return this.archiveExperiment(p.experiment, p.winner);
       case "restoreInArm":
         return this.restoreInArm(p.arm, p.id, p.type === undefined ? {} : { type: p.type });
       case "copyToArm":

@@ -167,7 +167,7 @@ export function FormPanel(p: Props) {
                     {x.condition ? ` @${x.condition}` : ""}
                   </button>
                   {x.removed ? " removes it" : ""}
-                  {x.state === "draft" ? <span className="muted"> (draft)</span> : null}
+                  {x.state === "draft" ? <span className="muted"> (draft)</span> : x.state === "archived" ? <span className="muted" title="Kept running for good after its good side was promoted: these players don't get the base's changes to what it changes"> (archived)</span> : null}
                 </span>
               ))}
             </p>
@@ -338,7 +338,7 @@ function ArmValues(p: { schema: ResolvedSchema; def: FieldDef; list: FormArmJson
         return (
           <div key={`${arm}|${a.condition ?? ""}`} className="vf-field">
             <label className="vf-row">
-              <span className="vf-name" title={`${def.name} in ${a.experiment} / ${a.arm}${a.condition ? `, where ${a.condition} holds` : ""}${a.state === "draft" ? " (a draft)" : ""}`}>
+              <span className="vf-name" title={`${def.name} in ${a.experiment} / ${a.arm}${a.condition ? `, where ${a.condition} holds` : ""}${a.state === "draft" ? " (a draft)" : a.state === "archived" ? " (archived: kept running for good)" : ""}`}>
                 {a.experiment} / {a.arm}
                 {a.condition && <span className="muted"> @{a.condition}</span>}
               </span>

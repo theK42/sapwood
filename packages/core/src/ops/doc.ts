@@ -80,11 +80,17 @@ export interface ArmDoc {
   name: string;
 }
 
+/**
+ * An experiment's state (§15.6): a draft isn't exported; a live one is; an archived one ran on
+ * after its good side was promoted (remediation), exported and checked as a live one.
+ */
+export type ExperimentState = "draft" | "live" | "archived";
+
 /** An experiment (§15.6): arms besides control, which is the base and holds nothing. */
 export interface ExperimentDoc {
   id: string;
   name: string;
-  state: "draft" | "live";
+  state: ExperimentState;
   arms: ArmDoc[];
 }
 

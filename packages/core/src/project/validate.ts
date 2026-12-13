@@ -454,6 +454,7 @@ export function validate(project: Project): Validation {
 /** One arm's change to a field, for finding live experiments that change the same thing. */
 interface ArmChange {
   experiment: string;
+  archived: boolean;
   arm: string;
   where: Condition;
   at: Location;
@@ -465,7 +466,8 @@ interface ArmChange {
  * pack, required fields and all; a removal must remove something, and nothing in the base may
  * refer to what it removes. Refs from an arm reach the base and the arm's own new entities, not
  * what it removes. New IDs are unique across the base and every arm. Two live experiments
- * changing one field of one entity where both can hold are an error (`experiment.overlap`).
+ * (or archived ones, which run on for good) changing one field of one entity where both can hold
+ * are an error (`experiment.overlap`).
  */
 function experimentIssues(project: Project, h: Held): Issue[] {
   const out: Issue[] = [];
@@ -475,7 +477,7 @@ function experimentIssues(project: Project, h: Held): Issue[] {
   const reach = new Map<string, boolean>();
   const root = project.wb.root;
   const live = new Map<string, ArmChange[]>(); // `${type}|${id}|${field}` -> live arms' changes
-  const made = new Map<string, { name: string; at: Location }[]>(); // new IDs (lower) -> where
+  const made = new Map<string, { name: string; experiment: string; at: Location }[]>(); // new IDs (lower) -> where
   const idAt = (e: Entity): Location => {
     const b = colB(project, e.at);
     return b ? { ...e.at, ...b } : e.at;
@@ -534,7 +536,7 @@ function experimentIssues(project: Project, h: Held): Issue[] {
           if (clash) out.push({ level: "error", code: "id.duplicate", message: `${label} adds ${e.type} "${e.id}", but the base has a ${clash.type} "${clash.id}"`, at: idAt(e) });
           const l = made.get(lower) ?? made.set(lower, []).get(lower)!;
           if (l.some((m) => m.name === label) && e.cond === undefined) out.push({ level: "error", code: "id.duplicate", message: `${label} adds "${e.id}" twice`, at: idAt(e) });
-          l.push({ name: label, at: idAt(e) });
+          l.push({ name: label, experiment: x.name, at: idAt(e) });
         }
         const refs: RefUse[] = [];
         const t = schema.types.get(e.type)!;
@@ -554,9 +556,9 @@ function experimentIssues(project: Project, h: Held): Issue[] {
             if (basis !== null && basis !== valueBasis(baseValue(e, f.def.name)))
               out.push({ level: "warning", code: "arm.stale", message: `${f.def.name} of ${e.id} was changed in ${label} over another value than the base has now: check it, then edit it or confirm it still stands`, at: cell });
           }
-          if (x.state === "live" && !fresh && (entry?.value !== undefined || entry?.formula)) {
+          if (x.state !== "draft" && !fresh && (entry?.value !== undefined || entry?.formula)) {
             const k = `${e.type}|${e.id}|${f.def.name}`;
-            (live.get(k) ?? live.set(k, []).get(k)!).push({ experiment: x.name, arm: arm.name, where, at: entry!.cells[0] ?? e.at });
+            (live.get(k) ?? live.set(k, []).get(k)!).push({ experiment: x.name, archived: x.state === "archived", arm: arm.name, where, at: entry!.cells[0] ?? e.at });
           }
         }
         for (const u of refs) {
@@ -573,15 +575,26 @@ function experimentIssues(project: Project, h: Held): Issue[] {
       }
     }
   for (const [lower, l] of made) {
+    // Arms of one experiment may share one: no player gets two of them, and promoting one ends the rest.
+    if (new Set(l.map((m) => m.experiment)).size < 2) continue;
     const arms = new Set(l.map((m) => m.name));
-    if (arms.size > 1) for (const m of l) out.push({ level: "error", code: "id.duplicate", message: `"${lower}" is added by ${[...arms].join(" and ")}: an ID new in an arm is unique across every arm, so promoting either never collides`, at: m.at });
+    for (const m of l) out.push({ level: "error", code: "id.duplicate", message: `"${lower}" is added by ${[...arms].join(" and ")}: an ID new in an arm is unique across experiments, so promoting either never collides`, at: m.at });
   }
   for (const [k, l] of live) {
     const [type, id, field] = k.split("|");
     for (const c of l) {
       const other = l.find((o) => o.experiment !== c.experiment && intersect(o.where, c.where) !== null);
       if (other)
-        out.push({ level: "error", code: "experiment.overlap", message: `${field} of ${type} ${id} is changed by two live experiments, ${c.experiment} and ${other.experiment}: a player in both would get either. Change it in one of them only`, at: c.at });
+        out.push({
+          level: "error",
+          code: "experiment.overlap",
+          message: other.archived
+            ? `${field} of ${type} ${id} is changed by ${other.experiment}, archived to run on for good: no other experiment can change it while it stands. End ${other.experiment} (promote or discard), or leave ${field} out of ${c.experiment}`
+            : c.archived
+              ? `${field} of ${type} ${id} is changed by ${c.experiment}, archived, and by ${other.experiment}: leave ${field} out of ${other.experiment}, or end ${c.experiment}`
+              : `${field} of ${type} ${id} is changed by two live experiments, ${c.experiment} and ${other.experiment}: a player in both would get either. Change it in one of them only`,
+          at: c.at,
+        });
     }
   }
   return out;

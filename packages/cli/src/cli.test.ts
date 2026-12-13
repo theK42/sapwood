@@ -336,6 +336,23 @@ wizards:
     expect((await sw("experiments")).out).toBe("No experiments: make one with sapwood experiments new <name> <arm>…");
   });
 
+  it("experiments: archived, as remediation, after saying what it keeps and blocks", async () => {
+    const { sw, json } = await setup();
+    await sw("experiments", "new", "t", "b", "c");
+    await sw("set", "w1", "damage=5", "--arm", "t/b");
+    await sw("set", "w1", "damage=7", "--arm", "t/c");
+    const preview = await sw("experiments", "archive", "t", "b");
+    expect(preview.code).toBe(2);
+    expect(preview.out).toContain("Archiving t: b goes into the base, and c, control keep running for good");
+    expect(preview.out).toContain("no other experiment can change 1 field: Weapon w1.damage.");
+    expect(preview.err).toContain("Add --yes");
+    expect((await json("get", "w1")).damage).toBe(10);
+    expect((await sw("experiments", "archive", "t", "b", "--yes")).out).toContain("Archived t.");
+    expect((await json("get", "w1")).damage).toBe(5);
+    expect((await json("get", "w1", "--arm", "t/control")).damage).toBe(10);
+    expect((await sw("experiments")).out).toBe("t (archived)\n  c: 1 changed\n  control: 1 changed");
+  });
+
   it("export runs the schema's export plugins, from the project's folder", async () => {
     const { dir, sw } = await setup();
     mkdirSync(join(dir, "plugins"));

@@ -132,6 +132,10 @@ Experiments (§15.6: arms that change, add or remove entities over the base)
                                   The arm's changes into the base, as one change; the
                                   experiment is gone after
   experiments discard <name>      The experiment and its arms, as one change
+  experiments archive <name> <good-side> [--preview | --yes]
+                                  Remediation for one that can't end: the good side (an
+                                  arm, or control) into the base, the others kept running
+                                  for good. Says what it keeps and blocks; --yes does it
 Schema
   schema get                      The schema as YAML
   schema apply <file> [--force]   Apply an edited schema file
@@ -396,6 +400,21 @@ async function command(argv: string[], io: Io): Promise<number> {
         else for (const line of experimentLines(x)) io.out(line);
         return 0;
       }
+      if (sub === "archive") {
+        // Remediation (§15.6): the good side into the base, the others kept running for good.
+        const p = parse(rest, { task: { type: "string" }, preview: { type: "boolean" }, yes: { type: "boolean" } });
+        const [name, winner] = positionals(p, ["name", "good-side"]);
+        const { b } = backend(p, io);
+        const r = await b.previewArchive(name!, winner!);
+        io.out(`Archiving ${r.experiment}: ${r.winner === "control" ? "the base stays as it is" : `${r.winner} goes into the base`}, and ${r.sides.map((x) => x.name).join(", ")} keep${r.sides.length === 1 ? "s" : ""} running for good, as their players have them now.`);
+        for (const x of r.sides) io.out(`  ${x.name}: ${x.changed} changed, ${x.added} added, ${x.removed} removed`);
+        if (r.moved.length) io.out(`  Moved to packs: ${r.moved.map((m) => `${m.id} to ${m.pack}`).join(", ")}`);
+        io.out(`While it stands, no other experiment can change ${r.blocks.length} field${r.blocks.length === 1 ? "" : "s"}${r.blocks.length ? `: ${r.blocks.slice(0, 20).join(", ")}${r.blocks.length > 20 ? `, and ${r.blocks.length - 20} more` : ""}` : ""}.`);
+        io.out("This is for an experiment that can't end; promote or discard is the usual ending.");
+        if (p.values.preview) return 0;
+        if (!p.values.yes) throw new UsageError("Add --yes to archive it, or --preview to only see this");
+        return wrote(await b.patch([{ op: "archiveExperiment", experiment: name!, winner: winner! }]), `Archived ${r.experiment}.`);
+      }
       const p = parse(rest, { task: { type: "string" } });
       if (sub === "new" || sub === "arms") {
         const [name, ...arms] = positionals(p, ["name", "arm"], true);
@@ -416,7 +435,7 @@ async function command(argv: string[], io: Io): Promise<number> {
         const [name] = positionals(p, ["name"]);
         return wrote(await backend(p, io).b.patch([{ op: "discardExperiment", experiment: name! }]), `Discarded ${name}.`);
       }
-      throw new UsageError("Expected experiments, or experiments new, live, draft, arms, promote or discard");
+      throw new UsageError("Expected experiments, or experiments new, live, draft, arms, promote, discard or archive");
     }
 
     case "query": {

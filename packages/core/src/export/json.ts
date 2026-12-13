@@ -224,7 +224,7 @@ interface Built {
   /** The plugins that ran, in order. */
   ran: string[];
   /** Each live experiment's arms (§15.6): for each variant (or the one export), the arm's delta. */
-  experiments: { experiment: string; arm: string; deltas: JsonOut[] }[];
+  experiments: { experiment: string; arm: string; archived: boolean; deltas: JsonOut[] }[];
 }
 
 function buildExport(project: Project, opts: ExportOptions): Built {
@@ -428,7 +428,7 @@ function buildExport(project: Project, opts: ExportOptions): Built {
   for (const e of v.projection.entities) if (e.active && e.id !== null) inBase.add(`${e.type}|${e.id}`);
   const experiments: Built["experiments"] = [];
   for (const x of project.doc.experiments.values()) {
-    if (x.state !== "live") continue;
+    if (x.state === "draft") continue; // live or archived (§15.6)
     for (const arm of x.arms) {
       const rows: { e: Entity; where: ReturnType<typeof rowCondition> | null; rank: number }[] = [];
       for (const { entity: e } of project.armRows(arm.id)) {
@@ -473,13 +473,14 @@ function buildExport(project: Project, opts: ExportOptions): Built {
           if (!Object.keys(res).length && !fresh) types.get(e.type)!.delete(id);
         }
         const d: { [k: string]: JsonOut } = { experiment: x.name, arm: arm.name };
+        if (x.state === "archived") d.archived = true; // ran on after its good side was promoted
         if (opts.commit !== undefined) d.commit = opts.commit;
         d.types = sorted(types, (byId) => sorted(byId, (r) => r));
         d.removed = sorted(removed, (ids) => [...ids].sort());
         if (locale !== null) d.locales = sorted(texts, (byType) => sorted(byType, (byId) => sorted(byId, (r) => r)));
         return d;
       });
-      experiments.push({ experiment: x.name, arm: arm.name, deltas });
+      experiments.push({ experiment: x.name, arm: arm.name, archived: x.state === "archived", deltas });
     }
   }
   return { project, opts, v, locale, variants, files, ran: [], experiments };
@@ -543,7 +544,7 @@ function writeExport(b: Built): ExportFile[] {
       let f = fileOf(`experiments/${x.experiment}/${x.arm}.json`, parts);
       if (b.variants) f = { ...f, path: `experiments/${x.experiment}/${x.arm}.${f.sha256.slice(0, HASHED)}.json` };
       if (!paths.has(f.path)) (paths.add(f.path), files.push(f));
-      (m[x.experiment] ??= {})[x.arm] = { file: f.path, sha256: f.sha256 };
+      (m[x.experiment] ??= {})[x.arm] = { file: f.path, sha256: f.sha256, ...(x.archived ? { archived: true } : {}) };
     }
     return m;
   };

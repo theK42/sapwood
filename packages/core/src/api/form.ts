@@ -5,6 +5,7 @@
 // 5). An entity is read by its row (rowView), and IDs come from what validation holds, so
 // neither reads every row.
 
+import type { ExperimentState } from "../ops/doc.ts";
 import { display } from "../formula/values.ts";
 import type { ColId, PackId, RowId, SheetId } from "../formula/model.ts";
 import { valueJson, type JsonOut } from "../export/json.ts";
@@ -49,7 +50,7 @@ export interface FormFieldJson {
 export interface FormArmJson {
   experiment: string;
   arm: string;
-  state: "draft" | "live";
+  state: ExperimentState;
   /** The arm row's condition (`ios`), for a change that holds only there. */
   condition?: string;
   value?: JsonOut;
@@ -101,7 +102,7 @@ export interface FormJson {
   /** In the schema's order. */
   fields: FormFieldJson[];
   /** The experiment arms with a row for it (§15.6): changing it, or removing it. */
-  experiments?: { experiment: string; arm: string; state: "draft" | "live"; removed?: true; condition?: string; sheet: SheetId; row: RowId; rowPos: number }[];
+  experiments?: { experiment: string; arm: string; state: ExperimentState; removed?: true; condition?: string; sheet: SheetId; row: RowId; rowPos: number }[];
   /** Issues on the row that no field's cell has: the ID, a missing required field. */
   rowIssues: Issue[];
   /** While a long validation is under way, no issues: how far it has got. */

@@ -272,14 +272,14 @@ function op(x: unknown, at: At): Op {
     case "setPackParent":
       return { kind, pack: str(o, "pack", at), parent: str(o, "parent", at) };
     case "createExperiment":
-      return { kind, experiment: str(o, "experiment", at), name: str(o, "name", at), state: oneOf(o, "state", ["draft", "live"] as const, at), arms: arms(o.arms, at.in("arms")), ...(o.after !== undefined ? { after: strOrNull(o, "after", at) } : {}) };
+      return { kind, experiment: str(o, "experiment", at), name: str(o, "name", at), state: oneOf(o, "state", ["draft", "live", "archived"] as const, at), arms: arms(o.arms, at.in("arms")), ...(o.after !== undefined ? { after: strOrNull(o, "after", at) } : {}) };
     case "removeExperiment":
       return { kind, experiment: str(o, "experiment", at) };
     case "setExperiment":
       return {
         kind, experiment: str(o, "experiment", at),
         ...(o.name !== undefined ? { name: str(o, "name", at) } : {}),
-        ...(o.state !== undefined ? { state: oneOf(o, "state", ["draft", "live"] as const, at) } : {}),
+        ...(o.state !== undefined ? { state: oneOf(o, "state", ["draft", "live", "archived"] as const, at) } : {}),
         ...(o.arms !== undefined ? { arms: arms(o.arms, at.in("arms")) } : {}),
       };
     case "renameId":

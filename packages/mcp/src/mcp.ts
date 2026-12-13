@@ -136,6 +136,9 @@ const PATCH = z.discriminatedUnion("op", [
     "Make an arm's changes the base, as one change: its fields set, its new entities made, its removals deleted. The experiment is gone after. Refused while the arm has validation errors.",
   ),
   z.object({ op: z.literal("discardExperiment"), experiment: z.string() }).describe("Remove an experiment and its arms; the base is untouched."),
+  z.object({ op: z.literal("archiveExperiment"), experiment: z.string(), winner: z.string() }).describe(
+    "Remediation for an experiment that has to keep running after its good side is known (not a usual ending: promoteArm or discardExperiment is). winner is the good side, an arm's name or control: it goes into the base; every other side, control included, keeps running for good as its players have it now. Show the user archive_preview first and have them confirm.",
+  ),
   z.object({ op: z.literal("restoreInArm"), arm: z.string().describe('The arm ("priceTest/cheap")'), id: z.string(), type: z.string().optional() }).describe(
     "Take back an arm's removal of an entity (a delete with arm): the arm has it as the base does again.",
   ),
@@ -503,11 +506,23 @@ export function createServer(conn: Connection): McpServer {
     {
       title: "List the experiments",
       description:
-        "Each experiment (§15.6): its state (draft or live), its arms besides control with how many entities each changes, adds and removes, and the errors and warnings on them (overlaps with other live experiments among them).",
+        "Each experiment (§15.6): its state (draft, live, or archived: kept running for good after its good side was promoted), its arms besides control with how many entities each changes, adds and removes, and the errors and warnings on them (overlaps with other live experiments among them).",
       inputSchema: {},
       annotations: READ,
     },
     guard(async () => json(await conn.backend().experiments())),
+  );
+
+  server.registerTool(
+    "archive_preview",
+    {
+      title: "Preview archiving an experiment",
+      description:
+        "What patch's archiveExperiment would do: the sides kept running for good and what each changes, entities moved to packs, and blocks, the fields no other experiment can change while it stands. Changes nothing: show it to the user before archiving.",
+      inputSchema: { experiment: z.string(), winner: z.string() },
+      annotations: READ,
+    },
+    guard(async ({ experiment, winner }) => json(await conn.backend().previewArchive(experiment, winner))),
   );
 
   server.registerTool(

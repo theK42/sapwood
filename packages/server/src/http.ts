@@ -789,6 +789,13 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (wait) return (want(p), c.json(wait));
     return c.json(p.s.experiments());
   });
+  /** What archiving an experiment would do (§15.6): `?experiment=&winner=`. */
+  app.get(`${prefix}/experiments/archive-preview`, (c) => {
+    const p = place(c);
+    const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
+    if (wait) return (want(p), c.json(wait));
+    return c.json(p.s.previewArchive(c.req.query("experiment") ?? "", c.req.query("winner") ?? ""));
+  });
   /** What retiring a value would do: `?dimension=&value=`. */
   app.get(`${prefix}/variants/retire-preview`, (c) => {
     const p = place(c);
