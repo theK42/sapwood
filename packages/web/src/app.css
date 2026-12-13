@@ -531,6 +531,8 @@ button.link.muted:hover { text-decoration: underline; }
 .experiment-archive h3 { margin: 0 0 6px; font-size: 13px; }
 .experiment-archive p { margin: 6px 0; }
 .experiments-archived { margin: 18px 0; }
+.experiment-end-choices { display: grid; gap: 6px; border: none; margin: 8px 0; padding: 0; }
+.experiment-end-choices label { display: block; }
 .experiments-archived > summary { cursor: pointer; color: var(--muted); }
 .experiment-arm-actions .button + .button { margin-left: 6px; }
 .tag.arm-tag { color: #7c4dbf; border-color: #7c4dbf; background: none; cursor: pointer; }

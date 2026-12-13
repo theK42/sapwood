@@ -1,7 +1,7 @@
 // The experiments page (DESIGN §15.6): each experiment, draft or live, its arms besides control
 // (the base) and what each changes, adds and removes, with its sheets to open. An Editor makes
-// one (no schema edit), makes it live or a draft again, adds and removes arms, and ends it:
-// promoting an arm into the base, or discarding it. Each is a patch into your task, as the CLI's
+// one (no schema edit), makes it live (or a draft again, until that's landed), adds and removes
+// arms, and ends it: promoting an arm into the base, or keeping the base and dropping the arms. Each is a patch into your task, as the CLI's
 // `experiments` commands are. Archiving is remediation for a live one that can't end: its good
 // side into the base, the others kept running for good, listed apart at the bottom.
 
@@ -81,7 +81,7 @@ export function ExperimentsPage(p: Props) {
               <summary>Archived ({data.experiments.filter((x) => x.state === "archived").length})</summary>
               <p className="muted small">
                 Kept running for good after their good side was promoted: each side's players keep what they have. They export and are checked as live ones, and no other experiment can
-                change the fields they change. End one by promoting a side or discarding it.
+                change the fields they change. End one from its End… button.
               </p>
               {data.experiments
                 .filter((x) => x.state === "archived")
@@ -123,7 +123,7 @@ export function ExperimentsPage(p: Props) {
 function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patch[], done: string): Promise<boolean>; openSheet(id: SheetId): void; source: Source }) {
   const { x } = p;
   const [adding, setAdding] = useState("");
-  const [archiving, setArchiving] = useState(false);
+  const [panel, setPanel] = useState<"archive" | "end" | null>(null);
   const live = x.state === "live";
   const archived = x.state === "archived";
   // Archived after an arm won, control is an arm of its own: the base is the good side.
@@ -159,16 +159,16 @@ function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patc
           ))}
         </tbody>
       </table>
-      {p.canEdit && archiving && <ArchivePanel x={x} source={p.source} send={p.send} close={() => setArchiving(false)} />}
+      {p.canEdit && panel === "archive" && <ArchivePanel x={x} source={p.source} send={p.send} close={() => setPanel(null)} />}
+      {p.canEdit && panel === "end" && <EndPanel x={x} send={p.send} close={() => setPanel(null)} />}
       {p.canEdit && archived && (
         <div className="experiment-actions">
           <span className="spacer" />
-          <button
-            className="button small danger"
-            onClick={() => confirm(`Discard ${x.name}? Its sides go, and their players get the base.`) && p.send([{ op: "discardExperiment", experiment: x.name }], `Discarded ${x.name}.`)}
-          >
-            Discard
-          </button>
+          {panel === null && (
+            <button className="button small" onClick={() => setPanel("end")}>
+              End…
+            </button>
+          )}
         </div>
       )}
       {p.canEdit && !archived && (
@@ -187,23 +187,83 @@ function ExperimentCard(p: { x: Experiment; canEdit: boolean; send(patches: Patc
             </button>
           </form>
           <span className="spacer" />
-          <button className="button small" onClick={() => p.send([{ op: "setExperiment", experiment: x.name, state: live ? "draft" : "live" }], live ? `${x.name} is a draft again: not exported.` : `${x.name} is live: its arms are exported.`)}>
-            {live ? "Back to draft" : "Make live"}
-          </button>
-          {live && !archiving && (
-            <button className="button small quiet" title="For an experiment that can't end: its good side into the base, the others kept running for good" onClick={() => setArchiving(true)}>
-              Can't end it…
+          {!live && (
+            <button className="button small" onClick={() => p.send([{ op: "setExperiment", experiment: x.name, state: "live" }], `${x.name} is live: its arms are exported.`)}>
+              Make live
             </button>
           )}
-          <button
-            className="button small danger"
-            onClick={() => confirm(`Discard ${x.name}? Its arms and what they change go; the base is untouched.`) && p.send([{ op: "discardExperiment", experiment: x.name }], `Discarded ${x.name}.`)}
-          >
-            Discard
-          </button>
+          {/* Only while going live hasn't landed: once it has, players may have its arms, and ending it is how it stops. */}
+          {live && x.landed !== "live" && x.landed !== "archived" && (
+            <button
+              className="button small quiet"
+              title="Going live isn't landed yet: undo it before anyone gets the arms"
+              onClick={() =>
+                confirm(
+                  `Make ${x.name} a draft again?\n\nIts arms stop being exported. If any build or server has already shipped them, those players lose what their arm changes. Do this only to take back making it live before it reached anyone; otherwise end it.`,
+                ) && p.send([{ op: "setExperiment", experiment: x.name, state: "draft" }], `${x.name} is a draft again: not exported.`)
+              }
+            >
+              Back to draft
+            </button>
+          )}
+          {live && panel === null && (
+            <button className="button small quiet" title="Only for an experiment that can't end: its good side into the base, the others kept running for good" onClick={() => setPanel("archive")}>
+              Archive…
+            </button>
+          )}
+          {panel === null && (
+            <button className="button small" onClick={() => setPanel("end")}>
+              End…
+            </button>
+          )}
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Ending an experiment (§15.6): promote one side into the base, or keep the base and discard the
+ * arms. Either way it's gone, and every player gets the base.
+ */
+function EndPanel(p: { x: Experiment; send(patches: Patch[], done: string): Promise<boolean>; close(): void }) {
+  const { x } = p;
+  const archived = x.state === "archived";
+  // "" keeps the base; otherwise the arm to promote.
+  const [pick, setPick] = useState<string | null>(null);
+  const describe = (a: Arm) => [a.changed ? `${a.changed} changed` : "", a.added ? `${a.added} added` : "", a.removed ? `${a.removed} removed` : ""].filter(Boolean).join(", ") || "no changes";
+  return (
+    <div className="experiment-archive" role="group" aria-label={`End ${x.name}`}>
+      <h3>End {x.name}</h3>
+      <p className="small">Which side do all players get from now on? The experiment and its arms go, as one change; history keeps them.</p>
+      <fieldset className="experiment-end-choices">
+        {x.arms.map((a) => (
+          <label key={a.name} className="small">
+            <input type="radio" name={`end-${x.name}`} checked={pick === a.name} onChange={() => setPick(a.name)} /> Promote <strong>{a.name}</strong>: its changes become the base ({describe(a)})
+          </label>
+        ))}
+        <label className="small">
+          <input type="radio" name={`end-${x.name}`} checked={pick === ""} onChange={() => setPick("")} /> {archived ? <>Keep <strong>the base</strong>, the good side promoted when it was archived: the other sides' changes are dropped</> : <>Keep <strong>control</strong>, the base as it is: the arms' changes are dropped</>}
+        </label>
+      </fieldset>
+      {x.errors > 0 && pick && <p className="small error">Fix the experiment's errors before promoting an arm.</p>}
+      <div className="experiment-actions">
+        <span className="spacer" />
+        <button className="button small quiet" onClick={p.close}>
+          Cancel
+        </button>
+        <button
+          className="button small danger"
+          disabled={pick === null || (!!pick && x.errors > 0)}
+          onClick={async () => {
+            const done = pick ? await p.send([{ op: "promoteArm", experiment: x.name, arm: pick }], `Ended ${x.name}: ${pick} is the base now.`) : await p.send([{ op: "discardExperiment", experiment: x.name }], `Ended ${x.name}: everyone gets the base.`);
+            if (done) p.close();
+          }}
+        >
+          End it
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -229,8 +289,8 @@ function ArchivePanel(p: { x: Experiment; source: Source; send(patches: Patch[],
     <div className="experiment-archive" role="group" aria-label={`Archive ${x.name}`}>
       <h3>Keep {x.name} running for good</h3>
       <p className="small">
-        Only for an experiment that has to keep running after it showed which side is good, because its players can't be moved. Otherwise <strong>promote</strong> the good arm, or{" "}
-        <strong>discard</strong> it.
+        Only for an experiment that has to keep running after it showed which side is good, because its players can't be moved. Otherwise <strong>end</strong> it, promoting the good
+        side.
       </p>
       <label className="small">
         The good side{" "}
@@ -301,14 +361,6 @@ function ArmRow(p: { x: Experiment; a: Arm; canEdit: boolean; canRemove: boolean
       </td>
       {p.canEdit && (
         <td className="experiment-arm-actions">
-          <button
-            className="button small"
-            disabled={x.errors > 0}
-            title={x.errors > 0 ? "Fix the experiment's errors first" : "Make this arm's changes the base; the experiment is gone after"}
-            onClick={() => confirm(`Promote ${x.name} / ${a.name}? Its changes become the base, and the experiment goes.`) && p.send([{ op: "promoteArm", experiment: x.name, arm: a.name }], `Promoted ${x.name} / ${a.name} into the base.`)}
-          >
-            Promote
-          </button>
           {p.canRemove && <button
             className="button small quiet"
             disabled={x.arms.length < 2}

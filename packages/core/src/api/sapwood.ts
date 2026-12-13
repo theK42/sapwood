@@ -112,6 +112,11 @@ export interface ExperimentsJson {
     /** Issues on its arms' sheets, overlaps with other live experiments among them. */
     errors: number;
     warnings: number;
+    /**
+     * Its state as landed on the branch, which players may have: null when it isn't on the
+     * branch yet. Given by a server; absent where there are no branches.
+     */
+    landed?: ExperimentState | null;
   }[];
 }
 

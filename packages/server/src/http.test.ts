@@ -93,6 +93,18 @@ describe("the HTTP API", () => {
     expect((await vic(`GET /api/commits/${log[0].id}/diff?limit=x`)).status).toBe(400);
   });
 
+  it("says each experiment's state as landed on the branch, so going live can be taken back only before it lands", async () => {
+    const { bob } = setup();
+    const w = await bob("POST /api/branches/main/patches", [{ op: "createExperiment", name: "t", arms: ["b"] }, { op: "setExperiment", experiment: "t", state: "live" }]);
+    const id = w.json.task.id;
+    const at = async (place: string) => (await bob(`GET ${place}/experiments?wait=1`)).json.experiments.map((x: { state: string; landed: string | null }) => [x.state, x.landed]);
+    expect(await at(`/api/tasks/${id}`)).toEqual([["live", null]]);
+    expect((await bob(`POST /api/tasks/${id}/land`, { message: "t live" })).status).toBe(201);
+    expect(await at("/api/branches/main")).toEqual([["live", "live"]]);
+    const next = (await bob("POST /api/branches/main/patches", [{ op: "setExperiment", experiment: "t", arms: ["b", "c"] }])).json.task.id;
+    expect(await at(`/api/tasks/${next}`)).toEqual([["live", "live"]]);
+  });
+
   it("refusals carry a code and status", async () => {
     const { bob, vic } = setup();
     expect((await vic("POST /api/branches/main/patches", [{ op: "set", id: "w1", fields: { damage: 1 } }])).status).toBe(403);
