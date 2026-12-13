@@ -152,8 +152,9 @@ export class SheetGrid {
     return this.project.wb.sheet(this.sheet).name;
   }
 
+  /** An arm's sheet (§15.6) has bound rows, as a data sheet does. */
   get kind(): "data" | "scratch" {
-    return this.project.wb.sheet(this.sheet).kind;
+    return this.project.wb.sheet(this.sheet).kind === "scratch" ? "scratch" : "data";
   }
 
   /** Rows and columns the sheet has. */

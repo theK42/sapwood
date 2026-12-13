@@ -909,6 +909,8 @@ Manifest:
 - **Sorting is the plugin's choice.** A plain string sort puts `step_10` before `step_2`; an array whose order matters sorts by the number in the ID, or by a field.
 - **Run wherever export runs:** the server (installed by an Admin) and the CLI (installed in the project). The same commit and the same plugin version give the same bytes.
 
+**Parked (2026-12-12): whole exporters.** The large project's needs are met by what's built: a file per pack and one per pack per locale, `ids: auto` arrays, and transforms for the rest. A whole exporter waits until a game can't read that layout.
+
 Later, when someone needs a binary format or codegen, a whole **exporter** that writes its own files:
 
 ```ts
@@ -1122,7 +1124,6 @@ KRBSG's `CollisionShapes` and `Starfield` designs are explicitly **not** models 
 
 From the variants proposal (§15):
 
-- **Q18.** May an experiment arm override a value only for some platforms or versions, or only for all of them? The proposal: for all of them, until a need shows up.
 
 ### Resolved
 
@@ -1145,12 +1146,13 @@ From the variants proposal (§15):
 | Q15 | Rows that change between client versions | One entity per ID. Its rows are layers, a plain ID or the ID with a condition (`s3@clientVersion>=1.4`), and where it exists is the union of their conditions (§15.3) |
 | Q16 | Exporting platform and version variants | Pre-resolved, like locale: one file per pack per unique variant, named by content hash (§15.7) |
 | Q17 | Which override wins | The most specific; an overlap neither settles is an error (§15.2) |
+| Q18 | May an experiment arm change a value only for some platforms or versions | Yes: an arm's row may carry a condition (§15.6), decided 2026-12-12 |
 | — | Keyless types | Dropped. Every entity has an ID (§5.2) |
 | — | Blank optional fields | Omitted from export |
 
 ## 15. Variants (proposed, 2026-12-07)
 
-**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), reading as a variant in the CLI and MCP (§15.10), the variants page with deprecating and retiring (§15.8), stale overrides (§15.4), and commenting out an entity with its override rows are built: step 2 is done. Q15 and Q17 are decided (§15.3, §15.2); Q18 in §14 is still open.
+**Status: a proposal, partly built.** Locale is built (step 1 of §15.11, as §15.5 says). Of step 2, override columns and rows, where an entity exists, refs by where they hold, export per variant (§15.7), reading as a variant in the CLI and MCP (§15.10), the variants page with deprecating and retiring (§15.8), stale overrides (§15.4), and commenting out an entity with its override rows are built: step 2 is done. Q15, Q17 and Q18 are decided (§15.3, §15.2, §15.6). Experiments (§15.6) are designed, not built.
 
 A game's data often differs by where it's used: by the player's language, platform, or client version, and by the experiment arm the player is in. The large project (§2) does all of this with one mechanism: a page of its config has variant "maps", each a whole-page revision with filters (locale, app, client version range, player state), test groups and a priority. The server picks one revision per page per player. Rows can be limited to some maps, and a column named for a list of maps overrides a field in them. Its live config has about 14,400 page variants across 3,800 pages:
 - about 2,900 pages have just the default;
@@ -1306,39 +1308,72 @@ Localization is the `locale` dimension, plus the following:
 
 ### 15.6 Experiments
 
-An experiment is an object in the branch, versioned and landed like the rest. It has:
-- an ID;
-- arms: `control` is the base, plus one or more others;
-- a state: draft, live or ended.
+**Decided (2026-12-12), replacing the first proposal.** Experiments change data as variants do, but they aren't variants: they're temporary, they're kept apart from the sheets they change, and they export as deltas, not inside the pack files. An experiment is like a special pack whose contents modify the packs, rather than adding to them.
 
-**What an arm can hold.** An arm is an overlay with three kinds of change:
-- changed fields on existing entities;
-- new entities;
-- removed entities.
+**What an experiment is.** A project object, as a pack is, made and edited by ops. It's versioned with the branch and lands through tasks like everything else. **No schema edit is involved** in making, changing or ending one. It has:
+- a name (an identifier, unique among experiments);
+- arms: `control` is the base and holds nothing; the others, one or more, each hold changes;
+- a state: **draft** or **live**. Ending one (promote or discard) removes it; history keeps what it was.
 
-Its limits:
-- **It never goes outside the schema.**
-- **IDs** of new entities are unique across the base and every arm, so promoting an arm never collides.
-- **References.** An arm's entities may refer to the base and to their own arm. The base never refers to an arm's entities, since it must be valid without any of them.
-- **Packs.** Each new entity belongs to a pack, as any entity does, and the §7.2 rules apply.
+**An arm's changes are sheets of its own**, edited in the same grid, form, CLI and MCP as any sheet:
+- **A row whose ID the base has modifies that entity**: each cell filled in replaces the field's value, and blank cells change nothing. `=BLANK()` takes a value away.
+- **A row with an ID the base doesn't have is a new entity**, existing only in that arm. It belongs to the root pack.
+- **A row whose column A is `-` and the type** (`-Weapon`) removes the entity in that arm, as `#Weapon` marks a commented-out row (§6.2). Text, so it shows in diffs and review and survives copy, paste and CSV. The grid strikes such a row through; its right-click menu ("Remove in this arm"), the form's button and `delete` with an arm write it. Only an arm's sheets may have one: elsewhere it's an error.
+- **A row may carry a condition** (`w1@ios`, `w1@clientVersion>=1.4`), as an override row does (§15.3): its changes hold only there (Q18, decided 2026-12-12: arms may be scoped by platform and version).
+- **It never goes outside the schema.** A typo'd ID is a new entity, so the grid marks new entities ("new in priceTest/cheap"), as it marks entities of their own (§15.3).
 
-**Validation** checks the base with each arm overlaid. It costs what the arm touched: the arm's own entities, plus whatever refers to an entity the arm changed or removed.
+**Where it shows in the base.** Experiments don't appear in the sheets they modify. A cell that a draft or live arm changes gets an outline, and an item in its right-click menu, "Open in priceTest / cheap", goes to the arm's row. The form lists each arm's value under the field. The entity page shows which experiments touch an entity.
 
-**Overlaps.** Two live experiments that change the same field of the same entity get a warning. Which arm a player sees there depends on the live-ops platform's assignment, which Sapwood can't know.
+**Rules.**
+- **References.** An arm's new entities are in the root pack, so their refs follow the root's reach (§7.2). A modified entity keeps its own pack's reach. An arm's rows may refer to the base and to that arm's new entities; the base and other arms never refer to them.
+- **IDs** of new entities are unique across the base and every other experiment's arms, so promoting never collides. Arms of one experiment may add the same ID: no player gets two of them, and promoting one ends the rest (an archived experiment's kept sides each add back what the winner removed).
+- **Validation** checks the base with each arm applied, draft or live, at the cost of what the arm touches: its own rows, and whatever refers to an entity it changes or removes.
+- **Overlaps are errors.** Two live experiments that change the same field of the same entity where their conditions can both hold are `experiment.overlap`, an error until there's a good reason to relax it. So a task making one live while another touches the same field can't land.
+- **Stale changes.** An arm's change remembers the base value it replaced, as an override does (§15.4), and gets a warning once the base moves under it: the experiment no longer measures what it was set up to measure.
 
-**Editing.** You pick an experiment and an arm. The sheets and forms then show that arm, with the arm's cells marked, and your edits go into the arm. Ops say which arm they act on, so arms can be changed in tasks, branched, rebased and conflicted like everything else.
+**Ending one.**
+- **Promote** writes one arm into the base in one change and removes the experiment: modified fields into the entities' cells (or override columns, for a change with a condition), removals as deletions, and new entities onto root sheets. The new entities are then reviewed for moving to a better pack (§7.4), and a move with one clear destination is applied in the same change.
+- **Discard** removes the experiment and its arms.
 
-**Ending.**
-- **Promote** applies an arm's overlay to the base in one change and ends the experiment.
-- **Discard** ends it and drops the overlay.
+**Archiving: when an experiment can't end (decided and built 2026-12-12).** Sometimes, through poor planning, an experiment has to keep running after it has shown which side is good: the players on the other side can't be moved. That side then stays as a permanent override, while the good side becomes the real data. **This is remediation for a mistake, not a third way to end an experiment**: promote and discard stay the normal endings, and the surfaces say so, offering archiving as the exception it is, with a confirmation that says what it costs (below).
+- **Promote and archive** is one change. It names the good side, which may be any arm **or control**:
+  - **An arm wins.** Its changes go into the base, as promote writes them. Every other side, control included, is frozen against the base as it was: for each field the promotion changes, the old base value is copied into that side's rows, so its players see exactly what they saw before. Control can't stay "the base" once the base has moved, so it becomes an arm of its own named `control`. An entity the winner removed is added back in full in each kept side; one the winner added is removed there (`-Item`). The winning arm goes.
+  - **Control wins.** The base doesn't change, and every arm is kept as it is.
+  - Either way the experiment becomes **archived**. Its name and its kept sides' names don't change, so the live-ops platform's assignment of players to arms keeps working.
+  - Tests check what players see: every side's export, before and after, is the same.
+- **An archived experiment behaves as a live one** for validation and export. Its errors block landing; it exports each kept side's delta as a live one does, and the manifest marks it `archived: true`.
+- **Overlaps.** It counts as live for `experiment.overlap`: a field it changes can't be changed by any other live or archived experiment. That's archiving's real cost, a permanent block on those fields. The overlap error names the archived experiment as the cause, and the confirmation before archiving lists the fields it will block.
+- **Stale changes** still warn: a base change under an archived side doesn't reach its players, which is worth knowing.
+- **Where it shows.** It leaves the main surfaces: the Experiments page lists it in a collapsed Archived section at the bottom, and the cell menu's sub-menu doesn't offer to change fields in it or remove entities there. But it **keeps the outline** on the base cells it changes and **the form's line** ("In experiments: priceTest / control (archived)"): someone editing such a field must see that part of the players won't get the change. The menu can still open its rows.
+- **Ending it later** is as for any experiment: promote one of its sides, or discard it.
+- **Not a variant.** A `cohort` dimension (`price@legacy`) could hold the same data, but it needs a schema edit, multiplies the variants exported, and loses the link to the live-ops platform's assignment.
+- **As built.** `archiveExperiment` (patch, API), with `previewArchive` for the confirmation: the kept sides and what each changes, entities moved to packs, and `blocks`, the fields it blocks. CLI `sapwood experiments archive <name> <good-side>` prints that and needs `--yes`; MCP has the patch and `archive_preview`, and asks the agent to show the preview first. The web offers it as "Can't end it…" on a live experiment only (a draft reached no players), in a panel that says to promote or discard instead, picks the good side, and shows the preview before "Archive it". An archived experiment can't go back to live or draft, only be promoted or discarded; its arms can't be added or removed from the page. A side's own change keeps over the new base where it has the key's exact condition; a less specific one doesn't cover the key, since the base's override won over it there. Frozen values are what players got, a formula's value rather than the formula. The test exports nothing to compare: it reads every entity as each side's players get it, before and after.
+- **A fix found on the way.** An arm row's fields read the base's override rows for the ID as its own, so promoting rewrote the base's overrides with their own values, and archiving would have copied them into every kept side. An arm row's fields are now its own cells only. Promote and archive are stamped as a set is, so overrides written with their field aren't stale.
 
-Either way, history keeps what the experiment was.
+**Export.** Only live experiments export, each arm as one delta file, `experiments/<experiment>/<arm>.json`, outside the pack layout:
+- changed fields and new entities by type and ID, whatever their packs, plus `$removed` IDs;
+- **all locales in the one file**: a changed localized field carries each locale's text, fallbacks applied;
+- with dimensions other than locale, one delta per arm per variant, named by content hash as pack files are (§15.7); most arms don't vary, so they come to one file;
+- the manifest lists live experiments, their arms and their files.
 
-**Export.** Each arm of a live experiment exports as one overlay file, `experiments/<experiment>/<arm>.json`:
-- changed fields and new entities in the pack shape, grouped by pack;
-- the IDs of removed entities under `$removed`.
+The game applies a delta on top of the packs it loaded. Joining the deltas of every arm a player is in into one file is delivery's job (a server, or a later bundle export), since which arms a player gets is the live-ops platform's choice.
 
-The client applies the overlay on top of the base it loaded. Experiments don't multiply the number of files: the cost is one overlay per arm, not one export per combination. The base has no experiment conditions in it.
+**Who.** Editors may do everything with experiments: make them, edit arms, make them live, promote and discard. Product managers are expected to set them up through MCP, and release managers to review them, make them live and end them.
+
+**Surfaces** (§15.10): an **Experiments page** in the top bar lists each experiment with its state, arms, number of changes and any overlaps or stale changes, and opens an arm's sheets; Make live, Promote and Discard are there. The CLI has `sapwood experiment list|create|arm|live|draft|promote|discard`, and `set`, `create` and `delete` take `--arm priceTest/cheap` to write into an arm. MCP has an `experiments` tool to read them and patch ops for the rest, with `arm` on `set`, `create` and `delete`.
+
+**As built (2026-12-12).**
+- **Storage.** The document has `experiments` (DOC_VERSION 3): each with an ID, name, state and arms (ID, name). Ops `createExperiment`, `setExperiment` and `removeExperiment`, refused while an arm being removed still has sheets. An arm's sheets have kind `arm` and the arm's ID as their pack: the workbook mirrors each arm as a hidden pack under root, so an arm's formulas see its own sheets and root's, and nothing else sees an arm's. Arm sheets are left out of the pack tree, `projectPacks()` and the base's validation index; they have layouts as data sheets do. An arm's sheet is named after the base sheet of the entity it first changes (or the type, for a new entity), with that sheet's layout.
+- **Reading.** `-Weapon` reads as a removal (`removed` on the entity); outside an arm's sheets it's `row.removed`, an error; a singleton row on one is `arm.singleton`.
+- **Validation** checks each arm, draft or live, over the base: a change as its entity's fields in its pack (blank cells change nothing; `=BLANK()` on a required field is an error); a new entity in full, in the root pack; `id.duplicate` for a new ID the base or another arm has; `arm.removed-missing`, `arm.removed-where` (a removal with a condition) and `arm.removed-referred` (the base refers to it); `ref.removed` for a ref to what the arm removes; `experiment.overlap` between live experiments; `arm.stale`, a warning, for a change whose base value has moved. It reads every arm in full rather than only what an arm touches.
+- **API and patches.** `experiments()`; `createExperiment`, `setExperiment` (state, name, arms: new names added, missing ones removed with their sheets), `promoteArm` (refused while the arm's sheets have errors), `discardExperiment`; `set`, `create` and `delete` with `arm` (`setInArm`, `createInArm`, `removeInArm`); `getInArm` (`$arm`, `$changed`, or `$new` for an entity the arm adds); `copyToArm`, which starts a change with the base's value; `$confirmed` in a set with `arm` for stale changes; `armMarks(sheet)` for the grid. The HTTP routes are `experiments`, `entities/:id?arm=` and `sheets/:sheet/arm-marks`; patches go through the task's patch route.
+- **Export.** `experiments/<experiment>/<arm>.json` holds `experiment`, `arm`, `types` (changed fields; a new entity's fields in full, defaults applied; `null` for one `=BLANK()` takes away), `removed` (IDs by type) and, with locales, `locales` (each locale's text for the localized fields it changes or adds, fallbacks applied). With dimensions, a delta per variant (rows whose condition holds there; narrower ones win), named by hash and listed in each variant's manifest; without, listed in `manifest.json` under `experiments`.
+- **CLI:** `sapwood experiments [--json]`, `experiments new <name> <arm>…`, `live`, `draft`, `arms <name> <arm>…`, `promote <experiment/arm>`, `discard`, and `--arm` on `get`, `set`, `create` and `delete`. **MCP:** the `experiments` tool, `arm` on `get`, and the patches above.
+- **Web:** the Experiments tab (make one, add and remove arms, make live or draft, promote, discard, open an arm's sheets); in a base sheet a changed cell's solid purple outline (faint while only drafts change it), a removed entity's ID struck through, and a tooltip naming the arms. The cell menu has an **Experiments sub-menu** (the user's choice over items in the menu itself), each experiment's arms under its name: "cheap: open price" (or the entity's row), "cheap: change price" (`copyToArm`, then the arm's row), "cheap: remove "shield"", and for a removal "open it" and "bring "shield" back" (`restoreInArm`). An arm's sheet is tagged with its arm and links to the page; its `-Item` rows are struck through, an ID the base doesn't have is tagged "new in this arm", and a row's menu has "Go to "shield" in the base" and "Remove "shield" in this arm" (or "Bring … back", or "Delete …, new in this arm"); moving to a pack, New, and wizards aren't offered there.
+- **The form** (sheet panel and entity page) says which arms have a row for the entity ("In experiments: priceTest / cheap", "… removes it"), each opening the arm's row, and lists each arm's value under the field ("In experiments: 1"), edited into the arm, × taking the change back, with "Confirm it still stands" for a stale one.
+- **Promote** moves each new entity used only from below root down to the pack its users share (§7.4's suggestion, one destination each), in the same change; one used by nothing stays in root. The API returns them as `moved`.
+- **Cost.** Validation checks every arm each time, reading only arms' rows and looking the base up in its index: with a 2,000-change arm over 50k rows, validating after an edit takes 13–25 ms. Experiment ops don't make the base be read again.
+- **New entities** in an arm go on the arm's sheet that already has their type, else one named after it.
 
 ### 15.7 Exporting platform and version
 
@@ -1442,7 +1477,7 @@ Variants are run from all three, as everything else in Sapwood is. Each action i
 | List stale overrides and missing translations | Validation, and the page's completeness counts | `sapwood validate` | `validate` |
 | Export translations, and import them back | Buttons on the variants page (built so far: on the home page) | `sapwood translations export\|import` | patch op `importTranslations` for a file's text; export, none: these are files for translators |
 | Export | The export button | `sapwood export`, now per variant | none, as today |
-| Experiments: create, edit arms, promote, discard | An experiments panel | `sapwood experiment …` | patch ops |
+| Experiments: create, edit arms, make live, promote, discard | The Experiments page | `sapwood experiment …`, `--arm` on `set`, `create`, `delete` | `experiments` tool, patch ops, `arm` on `set`, `create`, `delete` |
 
 Retiring takes a Developer's token on every surface, as on the page. The `--preview` output and the `variants_preview` tool return what the dialog shows: overrides folded into the base, entities deleted, and formulas that would read `#REF!`. An agent can show it to the user before retiring anything.
 

@@ -59,8 +59,8 @@ function treeOf(doc: Doc, bySheet: (id: string) => Counts, project: Counts, rows
     const p = doc.packs.get(id)!;
     const sheets: SheetNode[] = [];
     for (const s of doc.sheets.values()) {
-      if (s.pack !== id) continue;
-      sheets.push({ id: s.id, name: s.name, kind: s.kind, rows: rows(s), ...bySheet(s.id) });
+      if (s.pack !== id || s.kind === "arm") continue; // an arm's sheets are the Experiments page's (§15.6)
+      sheets.push({ id: s.id, name: s.name, kind: s.kind === "scratch" ? "scratch" : "data", rows: rows(s), ...bySheet(s.id) });
     }
     const packs = [...doc.packs.values()].filter((q) => q.parent === id).map((q) => node(q.id));
     const sum = (k: keyof Counts) => sheets.reduce((n, s) => n + s[k], 0) + packs.reduce((n, q) => n + q[k], 0);

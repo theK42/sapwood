@@ -96,6 +96,7 @@ const MAX_LIMIT = 1000;
 const fields = z.record(z.string(), z.unknown()).describe('Field name to value. Null clears a field; {"$formula": "=…"} writes a formula.');
 /** An entity by ID, or by ID and type where types share the ID. */
 const ENTITY = z.union([z.string(), z.object({ id: z.string(), type: z.string() })]);
+const ARM = 'Into this experiment arm ("priceTest/cheap"), not the base';
 const PATCH = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("set"),
@@ -103,6 +104,7 @@ const PATCH = z.discriminatedUnion("op", [
     type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
     fields: fields.describe('Fields to change; the rest stay. "$id" renames the entity (mentions are rewritten), "$active": false comments it out. "name@fr" is a translation; "damage@ios" or "damage@ios clientVersion>=1.4" is an override; null takes it out. "$confirmed": ["name@fr", "damage@ios"] says stale ones still stand. "$where": "clientVersion>=1.4" makes it exist only there (null: everywhere).'),
     force: z.boolean().optional().describe("Overwrite a field backed by a formula"),
+    arm: z.string().optional().describe(ARM),
   }),
   z.object({
     op: z.literal("create"),
@@ -111,8 +113,42 @@ const PATCH = z.discriminatedUnion("op", [
     sheet: z.string().optional().describe("The sheet to put it on (default: after the last entity of its type)"),
     pack: z.string().optional(),
     after: ENTITY.optional().describe("Put it right after this entity: its ID, or { id, type } when entities of several types share the ID"),
+    arm: z.string().optional().describe(ARM + ": a new entity there, in the root pack"),
   }),
-  z.object({ op: z.enum(["commentOut", "uncomment", "delete"]), id: z.string(), type: z.string().optional().describe("The entity's type, when entities of several types share the ID") }),
+  z.object({ op: z.enum(["commentOut", "uncomment"]), id: z.string(), type: z.string().optional().describe("The entity's type, when entities of several types share the ID") }),
+  z.object({
+    op: z.literal("delete"),
+    id: z.string(),
+    type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
+    arm: z.string().optional().describe(ARM + ": removed there (the base keeps it); for an entity the arm added, it's gone"),
+  }),
+  z.object({ op: z.literal("createExperiment"), name: z.string().describe("Its name, an identifier"), arms: z.array(z.string()).min(1).describe('Its arms besides control (the base): ["cheap", "pricey"]') }).describe(
+    "Make an experiment, a draft: no schema edit needed. Fill its arms with set, create and delete with arm.",
+  ),
+  z.object({
+    op: z.literal("setExperiment"),
+    experiment: z.string(),
+    state: z.enum(["draft", "live"]).optional().describe("live: its arms are exported as deltas, and checked against other live experiments' (two changing one field is an error)"),
+    name: z.string().optional().describe("A new name"),
+    arms: z.array(z.string()).min(1).optional().describe("Its arms now: new names are added; arms left out are removed with what they hold"),
+  }),
+  z.object({ op: z.literal("promoteArm"), experiment: z.string(), arm: z.string() }).describe(
+    "Make an arm's changes the base, as one change: its fields set, its new entities made, its removals deleted. The experiment is gone after. Refused while the arm has validation errors.",
+  ),
+  z.object({ op: z.literal("discardExperiment"), experiment: z.string() }).describe("Remove an experiment and its arms; the base is untouched."),
+  z.object({ op: z.literal("archiveExperiment"), experiment: z.string(), winner: z.string() }).describe(
+    "Remediation for an experiment that has to keep running after its good side is known (not a usual ending: promoteArm or discardExperiment is). winner is the good side, an arm's name or control: it goes into the base; every other side, control included, keeps running for good as its players have it now. Show the user archive_preview first and have them confirm.",
+  ),
+  z.object({ op: z.literal("restoreInArm"), arm: z.string().describe('The arm ("priceTest/cheap")'), id: z.string(), type: z.string().optional() }).describe(
+    "Take back an arm's removal of an entity (a delete with arm): the arm has it as the base does again.",
+  ),
+  z.object({
+    op: z.literal("copyToArm"),
+    arm: z.string().describe('The arm ("priceTest/cheap")'),
+    id: z.string(),
+    type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
+    field: z.string().describe('The field ("price"), or an override ("price@ios")'),
+  }).describe("Start changing a field in an arm: the field's base value is copied into the arm's row, to edit there. A set with arm does the same with a new value."),
   z.object({
     op: z.literal("setSingleton"),
     type: z.string().describe("The singleton's type: singletons have no ID"),
@@ -240,6 +276,7 @@ const INSTRUCTIONS = `Sapwood holds a game's data: entities of types the schema 
 - Localized fields (the schema's locale dimension; a text field with varies: [locale], or with a translation column): the field holds the base locale's text, and each other locale's translation is "field@locale" ("displayName@fr"), read and set like a field. A list<string> field can be localized too: each locale's translation is a whole list ("words@ja": ["…"]). "$stale" lists translations made from text that has since changed: fix them, or confirm they still stand with "$confirmed": ["displayName@fr"] in a set. get and query take a locale to see the text as players of it do, fallbacks applied.
 - Overrides (any field, by the schema's platform, clientVersion or other dimensions; no declaration needed): the field holds the base value, and "field@condition" its value where the condition holds, read and set like the field: "damage@ios", "damage@clientVersion>=1.4" (from 1.4 on), "damage@clientVersion<2.0", "damage@ios clientVersion>=1.4". The most specific that holds wins. Two that overlap with neither inside the other ("damage@ios" and "damage@clientVersion>=1.4") are an error until one for the overlap ("damage@ios clientVersion>=1.4") is added. {"$formula": "=BLANK()"} takes the value away where it holds; null removes the override. An override remembers the value it replaced: once that changes, it's listed in "$stale" (and validate warns); edit it, or confirm it still stands with "$confirmed": ["damage@ios"]. An entity can also exist only in some places: "$where" says where ("clientVersion>=1.4", "ios"), absent for everywhere; set it, or give it on create, to change that. get and query take a variant ("ios,1.4") to see the data as that variant's players do: overrides applied, only what exists there.
 - The variants tool lists each dimension's values, their states and what depends on each. Adding a value, deprecating one (patch's addVariantValue, setVariantState) and retiring one (retireVariantValue, after variants_preview, shown to the user) need a Developer's token. Retire client versions oldest first.
+- Experiments (A/B tests) change fields, add entities or remove them for some players, over the base, with no schema edit: patch's createExperiment makes one (a draft) with its arms; set, create and delete with "arm": "priceTest/cheap" fill an arm (set takes field@condition there too); get with arm shows an entity as the arm has it. setExperiment with state "live" exports its arms as deltas; two live experiments changing one field of one entity is an error. When it ends, promoteArm makes an arm the base, or discardExperiment drops it. The experiments tool lists them. An arm's change remembers the base value it replaced: once that moves, validate warns; edit it, or confirm with "$confirmed" in a set with arm.
 - IDs are unique among every entity, unless the schema's idScope says within a type: then two types may share one. When they do, get and patches naming the entity by ID need its "type", and ENTITY("fire", "Item") says which in a formula.
 - Types with ids: auto (array tables) have no IDs to give: create them without $id; each has a hidden $id ("~…") to get or set it by, which can't be renamed, and nothing may refer to it.
 - Packs: entities in a pack may refer to entities in it and in the packs above it, not below. To add content in a new pack (a DLC), make the pack and a sheet in it (createPack, createSheet), then create entities with that sheet and pack. Making a pack needs a Developer's token.
@@ -312,10 +349,11 @@ export function createServer(conn: Connection): McpServer {
         locale: z.string().optional().describe("See its localized fields as this locale's players do, fallbacks applied"),
         variant: z.string().optional().describe(VARIANT),
         type: z.string().optional().describe("The entity's type, when entities of several types share the ID"),
+        arm: z.string().optional().describe('As this experiment arm has it ("priceTest/cheap"): "$changed" lists what the arm changes; "$new" marks one it adds'),
       },
       annotations: READ,
     },
-    guard(async ({ id, locale, variant, type }) => json(await conn.backend().get(id, { locale, variant, type }))),
+    guard(async ({ id, locale, variant, type, arm }) => json(await conn.backend().get(id, { locale, variant, type, arm }))),
   );
 
   server.registerTool(
@@ -461,6 +499,30 @@ export function createServer(conn: Connection): McpServer {
       annotations: READ,
     },
     guard(async () => json(await conn.backend().variants())),
+  );
+
+  server.registerTool(
+    "experiments",
+    {
+      title: "List the experiments",
+      description:
+        "Each experiment (§15.6): its state (draft, live, or archived: kept running for good after its good side was promoted), its arms besides control with how many entities each changes, adds and removes, and the errors and warnings on them (overlaps with other live experiments among them).",
+      inputSchema: {},
+      annotations: READ,
+    },
+    guard(async () => json(await conn.backend().experiments())),
+  );
+
+  server.registerTool(
+    "archive_preview",
+    {
+      title: "Preview archiving an experiment",
+      description:
+        "What patch's archiveExperiment would do: the sides kept running for good and what each changes, entities moved to packs, and blocks, the fields no other experiment can change while it stands. Changes nothing: show it to the user before archiving.",
+      inputSchema: { experiment: z.string(), winner: z.string() },
+      annotations: READ,
+    },
+    guard(async ({ experiment, winner }) => json(await conn.backend().previewArchive(experiment, winner))),
   );
 
   server.registerTool(

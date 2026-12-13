@@ -11,6 +11,7 @@ describe("addresses", () => {
       { kind: "commit", id: "78ffa689" },
       { kind: "changes", task: 6 },
       { kind: "variants" },
+      { kind: "experiments" },
     ];
     for (const r of all) expect(routeFromPath(routePath("feature/x y", r))).toEqual(r);
     expect(routePath("main", { kind: "changes", task: 6 })).toBe("/branches/main/tasks/6/changes");
@@ -18,6 +19,8 @@ describe("addresses", () => {
     expect(routeFromPath("/")).toEqual({ kind: "home" });
     expect(routePath("main", { kind: "variants" })).toBe("/branches/main/variants");
     expect(tabOf({ kind: "variants" })).toBe("variants");
+    expect(routePath("main", { kind: "experiments" })).toBe("/branches/main/experiments");
+    expect(tabOf({ kind: "experiments" })).toBe("experiments");
   });
 });
 

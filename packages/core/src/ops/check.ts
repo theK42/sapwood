@@ -241,7 +241,7 @@ function op(x: unknown, at: At): Op {
       return { kind, sheet: sheet(), axis: axis(), ids: ids(o, "ids", at) };
     case "createSheet":
       return {
-        kind, sheet: sheet(), name: str(o, "name", at), pack: str(o, "pack", at), sheetKind: oneOf(o, "sheetKind", ["data", "scratch"] as const, at),
+        kind, sheet: sheet(), name: str(o, "name", at), pack: str(o, "pack", at), sheetKind: oneOf(o, "sheetKind", ["data", "scratch", "arm"] as const, at),
         ...(o.after !== undefined ? { after: strOrNull(o, "after", at) } : {}),
         ...(o.contents !== undefined ? { contents: contents(o.contents, at.in("contents")) } : {}),
       };
@@ -271,12 +271,32 @@ function op(x: unknown, at: At): Op {
       return { kind, pack: str(o, "pack", at), name: str(o, "name", at) };
     case "setPackParent":
       return { kind, pack: str(o, "pack", at), parent: str(o, "parent", at) };
+    case "createExperiment":
+      return { kind, experiment: str(o, "experiment", at), name: str(o, "name", at), state: oneOf(o, "state", ["draft", "live", "archived"] as const, at), arms: arms(o.arms, at.in("arms")), ...(o.after !== undefined ? { after: strOrNull(o, "after", at) } : {}) };
+    case "removeExperiment":
+      return { kind, experiment: str(o, "experiment", at) };
+    case "setExperiment":
+      return {
+        kind, experiment: str(o, "experiment", at),
+        ...(o.name !== undefined ? { name: str(o, "name", at) } : {}),
+        ...(o.state !== undefined ? { state: oneOf(o, "state", ["draft", "live", "archived"] as const, at) } : {}),
+        ...(o.arms !== undefined ? { arms: arms(o.arms, at.in("arms")) } : {}),
+      };
     case "renameId":
       return o.type === undefined ? { kind, from: str(o, "from", at), to: str(o, "to", at) } : { kind, from: str(o, "from", at), to: str(o, "to", at), type: str(o, "type", at) };
     default:
       if (SCHEMA_OP_KINDS.has(kind as Op["kind"])) return fail(at.in("kind"), `${String(kind)} changes the schema: send the schema as YAML instead`);
       return fail(at.in("kind"), "not an op");
   }
+}
+
+/** An experiment's arms: `[{ id, name }]`. */
+function arms(x: unknown, at: At): { id: string; name: string }[] {
+  if (!Array.isArray(x)) return fail(at, "expected a list of arms");
+  return x.map((a, i) => {
+    if (!a || typeof a !== "object" || Array.isArray(a)) return fail(at.in(i), "expected { id, name }");
+    return { id: str(a as Obj, "id", at.in(i)), name: str(a as Obj, "name", at.in(i)) };
+  });
 }
 
 /** The ops in `x`, checked and copied; an OpError naming the first thing wrong otherwise. */

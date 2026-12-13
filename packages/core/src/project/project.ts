@@ -65,6 +65,8 @@ export interface Entity {
   id: string | null;
   /** On an override row, its condition as written after the @ (`clientVersion>=1.4`): the row is a layer of its entity, not one of its own. */
   cond?: string;
+  /** An experiment arm's `-Weapon` row (§15.6): the entity is removed in that arm. */
+  removed?: true;
   pack: PackId;
   at: Location;
   active: boolean;
@@ -210,6 +212,7 @@ export interface ReadChanges {
 /** Ops that change no sheet's or pack's name, place or existence, nor the schema: the rest move `Workbook.names` on. */
 const CELLS_AND_AXES: ReadonlySet<Op["kind"]> = new Set(["setCell", "setFormat", "insert", "purge", "delete", "restore", "move", "setRowFlag", "setLayout"]);
 const EVERYTHING_READ_AGAIN: ReadonlySet<Op["kind"]> = new Set(["orderSheet", "renameSheet", "setSheetPack", "orderPack", "renamePack", "setPackParent"]);
+// Experiment ops (§15.6) aren't here: the base reads the same without them, and validation checks every arm each time.
 /**
  * Past this many rows, ReadChanges says "all". Reading again only the rows changed costs about
  * what reading them all does, row for row (at 2M rows, about 0.3 s for 20k changed against 18 s
@@ -386,6 +389,7 @@ export class Project {
           ops.push({ kind: "createPack", pack: x.id, name: x.name, parent: x.parent });
           placed.add(x.id);
         }
+    for (const x of doc.experiments.values()) ops.push({ kind: "createExperiment", experiment: x.id, name: x.name, state: x.state, arms: x.arms.map((a) => ({ ...a })) });
     for (const s of doc.sheets.values()) {
       ops.push({ kind: "createSheet", sheet: s.id, name: s.name, pack: s.pack, sheetKind: s.kind });
       for (const axis of ["row", "col"] as const) {
@@ -561,6 +565,10 @@ export class Project {
         return e.sheetsChanged(); // SHEET("Pack/Sheet")
       case "setPackParent":
         return e.setPackParent(op.pack, op.parent);
+      case "createExperiment":
+      case "removeExperiment":
+      case "setExperiment":
+        return this.syncArms();
       case "addSchema":
       case "removeSchema":
       case "setSchema":
@@ -580,6 +588,15 @@ export class Project {
   }
 
   /** The workbook's sheets and packs in the document's order (which orderSheet and orderPack set). */
+  /** The workbook's arm packs (§15.6), one for each arm of the document's experiments, under root. */
+  private syncArms(): void {
+    const want = new Set<string>();
+    for (const x of this.doc.experiments.values()) for (const a of x.arms) want.add(a.id);
+    for (const [id, p] of this.wb.packs) if (p.arm && !want.has(id)) this.wb.packs.delete(id);
+    for (const id of want) if (!this.wb.packs.has(id)) this.wb.packs.set(id, { id, name: id, parent: this.wb.root, arm: true });
+    this.engine.sheetsChanged();
+  }
+
   private syncOrder(): void {
     for (const [map, order] of [
       [this.wb.sheets, [...this.doc.sheets.keys()]],
@@ -618,7 +635,7 @@ export class Project {
     const entityTypes = [...changed.keys()].some((t) => was.get(t)?.startsWith("e") !== now.get(t)?.startsWith("e"));
     const types = new Set([...now].filter(([, v]) => v.startsWith("e")).map(([t]) => t));
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data") continue;
+      if (s.kind === "scratch") continue;
       this.engine.keepLayouts(s.id, types);
       this.syncLayouts(s.id, false);
     }
@@ -653,7 +670,7 @@ export class Project {
       return d;
     };
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data" || s.cols.length < 1) continue;
+      if (s.kind === "scratch" || s.cols.length < 1) continue;
       for (const text of this.columnATexts(s.id))
         if (differs(text)) {
           out.add(s.id);
@@ -674,7 +691,7 @@ export class Project {
   /** The entity types with rows on a data sheet, commented out or not, as column A reads now. */
   entityTypesOn(sheet: SheetId): Set<string> {
     const out = new Set<string>();
-    if (this.wb.sheet(sheet).kind !== "data" || this.wb.sheet(sheet).cols.length < 1) return out;
+    if (this.wb.sheet(sheet).kind === "scratch" || this.wb.sheet(sheet).cols.length < 1) return out;
     for (const text of this.columnATexts(sheet)) {
       const rc = classify(this.schema, text);
       if (rc.kind === "entity") out.add(rc.type);
@@ -788,7 +805,7 @@ export class Project {
   /** A row whose ID says where it holds (`s3@ios`, §15.3): its cells are overrides, whose basis validation reads. */
   private isOverrideRow(sheet: SheetId, row: RowId): boolean {
     const s = this.wb.sheets.get(sheet);
-    if (!s || s.kind !== "data" || !this.schema.dimensions.length || s.cols.length < 2) return false;
+    if (!s || s.kind === "scratch" || !this.schema.dimensions.length || s.cols.length < 2) return false;
     const id = this.engine.cellById(sheet, row, s.cols.idAt(2)).value;
     return typeof id === "string" && id.includes("@");
   }
@@ -892,7 +909,7 @@ export class Project {
     const out: Op[] = [];
     const run = (op: Op) => (out.push(op), applyOp(doc, op));
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data" || s.cols.length < 1) continue;
+      if (s.kind === "scratch" || s.cols.length < 1) continue;
       // The types of its rows once the edit is done: by ID, so a rename keeps them.
       const types = new Set<string>();
       for (const text of this.columnATexts(s.id)) {
@@ -966,7 +983,7 @@ export class Project {
     let doc: Doc | null = null;
     for (const [id, rows] of written) {
       const s = this.wb.sheets.get(id);
-      if (!s || s.kind !== "data" || s.cols.length < 1) continue;
+      if (!s || s.kind === "scratch" || s.cols.length < 1) continue;
       const colA = s.cols.idAt(1);
       const typeAt = (row: RowId) => {
         const rc = classify(schema, String(this.engine.cellById(id, row, colA).value ?? ""));
@@ -1000,7 +1017,7 @@ export class Project {
     // now; the rename moves them.
     const byId = new Map([...next.types.values()].map((t) => [t.def.id, t]));
     for (const s of this.wb.sheets.values()) {
-      if (s.kind !== "data" || s.cols.length < 1) continue;
+      if (s.kind === "scratch" || s.cols.length < 1) continue;
       const doc = this.doc.sheets.get(s.id)!;
       // Each type to pin, by the name its layout is kept under: the type's name now, or, for
       // rows that only become it in this edit (their type removed, and another renamed to its
@@ -1224,7 +1241,7 @@ export class Project {
   pinColumns(sheet: SheetId): Edit {
     return this.edit(() => {
       const s = this.wb.sheet(sheet);
-      if (s.kind !== "data" || s.cols.length < 1) return [];
+      if (s.kind === "scratch" || s.cols.length < 1) return [];
       const doc = this.doc.sheets.get(sheet)!;
       const colA = s.cols.idAt(1);
       const types = new Set<string>();
@@ -1435,6 +1452,27 @@ export class Project {
     }
   }
 
+  /**
+   * The rows of an experiment's arm (§15.6), each read as an entity row is: `entity.removed` for
+   * `-Weapon`. Commented-out and blank rows are left out; issues found reading them are kept.
+   */
+  armRows(arm: string): { entity: Entity | null; issues: readonly Issue[] }[] {
+    const out: { entity: Entity | null; issues: readonly Issue[] }[] = [];
+    this.refreshReads(); // rows whose cells changed are read again
+    for (const d of this.doc.sheets.values()) {
+      if (d.kind !== "arm" || d.pack !== arm) continue;
+      const s = this.wb.sheet(d.id);
+      if (s.cols.length < 1) continue;
+      for (const row of s.rows.liveIds()) {
+        const r = this.readCached(d.id, row);
+        if (r.kind === "entity") out.push({ entity: r.entity, issues: r.issues });
+        else if (r.kind === "issue") out.push({ entity: null, issues: [r.issue] });
+        else if (r.kind === "header" || r.kind === "field") out.push({ entity: null, issues: [{ level: "error", code: "arm.singleton", message: "An experiment's arm changes entities, not singletons", at: { sheet: d.id, row } }] });
+      }
+    }
+    return out;
+  }
+
   /** A sheet's singleton entries and the issues found placing them, read by walking its rows. */
   sheetSingletons(sheet: SheetId): { singletons: SingletonEntry[]; issues: Issue[] } {
     const out: Projection = { entities: [], singletons: [], issues: [] };
@@ -1554,8 +1592,11 @@ export class Project {
       case "header":
         return { kind: "header", type: rc.type, active: rc.active };
       case "entity": {
+        if (rc.removed && this.wb.sheet(sheet).kind !== "arm")
+          return { kind: "issue", issue: { level: "error", code: "row.removed", message: `${text} removes an entity in an experiment's arm (§15.6): only an arm's sheets can have it. Write ${rc.type}, or #${rc.type} to comment it out`, at } };
         const issues: Issue[] = [];
         const entity = this.readEntity(sheet, row, colB, rc.type, rc.active, layoutOf(rc.type), issues);
+        if (rc.removed) entity.removed = true;
         return { kind: "entity", entity, issues: issues.length ? issues : NO_ISSUES };
       }
       case "field":

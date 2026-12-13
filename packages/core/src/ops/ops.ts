@@ -10,7 +10,7 @@ import { anchorIndex, type ColId, type PackId, type RowId, type SheetId, type Sh
 import type { Layout } from "../project/layout.ts";
 import { CellStore } from "./cellstore.ts";
 import { formatInterner } from "./doc.ts";
-import { axisOf, cellKey, OpError, hasId, insertInto, isLive, own, placeInMap, posIn, takeOut, sheetContents, siblingBefore, splitCellKey, type Axis, type Doc, type Format, type RowFlag, type SheetContents, type SheetDoc } from "./doc.ts";
+import { armOf, axisOf, cellKey, OpError, hasId, insertInto, isLive, own, placeInMap, posIn, takeOut, sheetContents, siblingBefore, splitCellKey, type Axis, type Doc, type ExperimentState, type Format, type RowFlag, type SheetContents, type SheetDoc } from "./doc.ts";
 import type { Id } from "../schema/model.ts";
 import { renameEnumMemberOps, renameFieldOps, renameIdWrites, renameTypeOps } from "./rename.ts";
 import { addNode, moveNode, removeNode, setNodeProp, type SchemaDef, type SchemaParent } from "./schema.ts";
@@ -53,6 +53,13 @@ export type Op =
   | { kind: "renamePack"; pack: PackId; name: string }
   /** Move a pack under another (not the root, and not under itself or its own sub-packs). */
   | { kind: "setPackParent"; pack: PackId; parent: PackId }
+  // experiments (§15.6)
+  /** A new experiment with its arms, last of them or after `after` (null: first). */
+  | { kind: "createExperiment"; experiment: string; name: string; state: ExperimentState; arms: { id: string; name: string }[]; after?: string | null }
+  /** Remove an experiment: its arms must have no sheets (remove those first). */
+  | { kind: "removeExperiment"; experiment: string }
+  /** Set an experiment's name, state or arms (an arm taken out must have no sheets). */
+  | { kind: "setExperiment"; experiment: string; name?: string; state?: ExperimentState; arms?: { id: string; name: string }[] }
   // schema (§5.9): see schema.ts
   /** Add a definition to a section, or a field to its type, trait or struct, after a sibling (null: first). */
   | { kind: "addSchema"; parent: SchemaParent; def: SchemaDef; after: Id | null }
@@ -233,7 +240,8 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
     }
     case "createSheet": {
       if (doc.sheets.has(op.sheet)) throw new OpError(`createSheet: ${op.sheet} exists`);
-      if (!doc.packs.has(op.pack)) throw new OpError(`createSheet: no pack ${op.pack}`);
+      // An arm's sheet (§15.6) is in its arm; any other in a pack.
+      if (op.sheetKind === "arm" ? !armOf(doc, op.pack) : !doc.packs.has(op.pack)) throw new OpError(`createSheet: no ${op.sheetKind === "arm" ? "experiment arm" : "pack"} ${op.pack}`);
       checkSheetName(doc, op.pack, op.name, null);
       if (op.after != null && !doc.sheets.has(op.after)) throw new OpError(`createSheet: no sheet ${op.after} to go after`);
       const c = op.contents;
@@ -282,6 +290,7 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
     case "setSheetPack": {
       const s = sheetOf(doc, op.sheet);
       if (!doc.packs.has(op.pack)) throw new OpError(`setSheetPack: no pack ${op.pack}`);
+      if (s.kind === "arm") throw new OpError("setSheetPack: an experiment arm's sheet stays in its arm");
       checkSheetName(doc, op.pack, s.name, s.id);
       const prev = s.pack;
       s.pack = op.pack;
@@ -302,7 +311,7 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
     }
     case "setLayout": {
       const s = sheetOf(doc, op.sheet);
-      if (s.kind !== "data") throw new OpError("setLayout: only data sheets have layouts");
+      if (s.kind === "scratch") throw new OpError("setLayout: only data sheets (and experiment arms' sheets) have layouts");
       for (const c of op.layout ?? []) if (!hasId(s.cols, c.col)) throw new OpError(`setLayout: no column ${c.col}`);
       if (op.layout?.some((c) => systemCols(s).includes(c.col))) throw new OpError("setLayout: columns A and B hold the type and ID");
       const prev = s.layouts.get(op.type) ?? null;
@@ -311,13 +320,46 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
       return [{ ...op, layout: prev }];
     }
     case "createPack": {
-      if (doc.packs.has(op.pack)) throw new OpError(`createPack: ${op.pack} exists`);
+      if (doc.packs.has(op.pack) || armOf(doc, op.pack)) throw new OpError(`createPack: ${op.pack} exists`);
       if (!doc.packs.has(op.parent)) throw new OpError(`createPack: no parent ${op.parent}`);
       checkPackName(doc, op.name);
       if (op.after != null && doc.packs.get(op.after)?.parent !== op.parent) throw new OpError(`createPack: ${op.after} is not a pack of that parent`);
       doc.packs.set(op.pack, { id: op.pack, name: op.name, parent: op.parent });
       if (op.after !== undefined) placeInMap(doc.packs, op.pack, op.after, (x) => x.parent === op.parent);
       return [{ kind: "removePack", pack: op.pack }];
+    }
+    case "createExperiment": {
+      if (doc.experiments.has(op.experiment)) throw new OpError(`createExperiment: ${op.experiment} exists`);
+      if (op.after != null && !doc.experiments.has(op.after)) throw new OpError(`createExperiment: no experiment ${op.after} to go after`);
+      checkExperiment(doc, op.experiment, op.name, op.arms, op.state);
+      doc.experiments.set(op.experiment, { id: op.experiment, name: op.name, state: op.state, arms: op.arms.map((a) => ({ ...a })) });
+      if (op.after !== undefined) placeInMap(doc.experiments, op.experiment, op.after, () => true);
+      return [{ kind: "removeExperiment", experiment: op.experiment }];
+    }
+    case "removeExperiment": {
+      const x = doc.experiments.get(op.experiment);
+      if (!x) throw new OpError(`removeExperiment: no experiment ${op.experiment}`);
+      for (const s of doc.sheets.values()) if (s.kind === "arm" && x.arms.some((a) => a.id === s.pack)) throw new OpError(`removeExperiment: ${x.name} still has sheets`);
+      const after = siblingBefore(doc.experiments, op.experiment, () => true);
+      doc.experiments.delete(op.experiment);
+      return [{ kind: "createExperiment", experiment: x.id, name: x.name, state: x.state, arms: x.arms.map((a) => ({ ...a })), after }];
+    }
+    case "setExperiment": {
+      const x = doc.experiments.get(op.experiment);
+      if (!x) throw new OpError(`setExperiment: no experiment ${op.experiment}`);
+      const name = op.name ?? x.name;
+      const arms = op.arms ?? x.arms;
+      checkExperiment(doc, x.id, name, arms, op.state ?? x.state);
+      if (op.arms)
+        for (const a of x.arms)
+          if (!op.arms.some((b) => b.id === a.id))
+            for (const s of doc.sheets.values()) if (s.kind === "arm" && s.pack === a.id) throw new OpError(`setExperiment: arm ${a.name} still has sheets`);
+      const back: Op = { kind: "setExperiment", experiment: x.id };
+      if (op.name !== undefined) back.name = x.name;
+      if (op.state !== undefined) back.state = x.state;
+      if (op.arms !== undefined) back.arms = x.arms.map((a) => ({ ...a }));
+      doc.experiments.set(x.id, { ...x, name, state: op.state ?? x.state, arms: arms.map((a) => ({ ...a })) });
+      return [back];
     }
     case "removePack": {
       const p = doc.packs.get(op.pack);
@@ -392,6 +434,25 @@ function checkSheetName(doc: Doc, pack: PackId, name: string, self: SheetId | nu
   const lower = name.toLowerCase();
   for (const s of doc.sheets.values())
     if (s.id !== self && s.pack === pack && s.name.toLowerCase() === lower) throw new OpError(`There is already a sheet called ${s.name} in this pack`);
+}
+
+/** An experiment's name and arms (§15.6): identifiers; arms named apart, `control` not among them; arm IDs used nowhere else. */
+function checkExperiment(doc: Doc, id: string, name: string, arms: readonly { id: string; name: string }[], state: ExperimentState): void {
+  const ident = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  if (!ident.test(name)) throw new OpError(`An experiment's name is a letter or _ then letters, digits or _: not ${JSON.stringify(name)}`);
+  for (const x of doc.experiments.values()) if (x.id !== id && x.name.toLowerCase() === name.toLowerCase()) throw new OpError(`There is already an experiment called ${x.name}`);
+  if (!arms.length) throw new OpError(`${name} needs an arm besides control`);
+  const seen = new Set<string>();
+  for (const a of arms) {
+    if (!ident.test(a.name)) throw new OpError(`An arm's name is a letter or _ then letters, digits or _: not ${JSON.stringify(a.name)}`);
+    // Archived, control is a side of its own when another won (§15.6): the base moved on.
+    if (a.name.toLowerCase() === "control" && state !== "archived") throw new OpError("control is the base: an experiment has it without naming it");
+    if (seen.has(a.name.toLowerCase())) throw new OpError(`${name} has two arms called ${a.name}`);
+    seen.add(a.name.toLowerCase());
+    if (doc.packs.has(a.id)) throw new OpError(`Arm ID ${a.id} is a pack's`);
+    for (const x of doc.experiments.values()) if (x.id !== id && x.arms.some((b) => b.id === a.id)) throw new OpError(`Arm ID ${a.id} is ${x.name}'s`);
+  }
+  if (new Set(arms.map((a) => a.id)).size !== arms.length) throw new OpError(`${name} has an arm ID twice`);
 }
 
 function checkPackName(doc: Doc, name: string): void {

@@ -7,7 +7,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type EntityName, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type RetireReport, type VariantsJson, type ValidationJson } from "@thek42/sapwood-core";
+import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type EntityName, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type RetireReport, type VariantsJson, type ExperimentsJson, type ValidationJson } from "@thek42/sapwood-core";
 import { loadDefinitionFile, writeTextSync } from "@thek42/sapwood-core/node";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
 import { Client, configPath, enc, readConfig, RemoteBackend, ServerError, serverUrl, writeConfig, type Config, type Fetch, type ReadAt, type TaskJson } from "./remote.ts";
@@ -60,10 +60,11 @@ A local project file
   init --sample [--force]         Start one from the KRBSG sample: a small space shooter's
                                   data, with traits, unions, rules and a wizard, to explore
 Data (on a server: reads show your current task, writes go into it)
-  get <id> [--locale <l>] [--variant <v>] [--type <t>]
+  get <id> [--locale <l>] [--variant <v>] [--type <t>] [--arm <experiment/arm>]
                                   An entity, or a singleton by type name, as JSON; with
                                   --locale, its text as that locale sees it; with --variant
                                   (ios,1.4 or ios,1.4,fr), as that variant's export has it;
+                                  with --arm, as that experiment arm has it;
                                   --type says which when several types share the ID
   query <type|trait> [--where <field><op><value>]… [--pack <p>] [--inactive] [--ids] [--locale <l>] [--variant <v>]
                                   Entities as JSON lines; ops = != < <= > >= ~
@@ -79,6 +80,7 @@ Data (on a server: reads show your current task, writes go into it)
                                   In root unless --pack; on the only sheet there with
                                   the type, else on the sheet named after the type
   comment-out <id>  |  uncomment <id>  |  delete <id>
+  set, create and delete take --arm <experiment/arm>: into that experiment arm, not the base
   move <id>… --to <pack> [--sheet <s>] [--type <t>] [--dry-run]
                                   To another pack, with formulas following; says
                                   what it would put out of reach first; --type says
@@ -120,6 +122,20 @@ Variants (the schema's dimensions: locale, platform, clientVersion…)
   variants retire <dimension> <value> [--preview]
                                   Remove what holds only there, as one change: client versions
                                   oldest first. --preview says what it would do
+Experiments (§15.6: arms that change, add or remove entities over the base)
+  experiments [--json]            Each experiment, its state, its arms and what they change
+  experiments new <name> <arm>…   A draft experiment with these arms (control is the base)
+  experiments live <name>  |  experiments draft <name>
+                                  Exported as deltas while live; checked for overlaps
+  experiments arms <name> <arm>…  Its arms now: new ones added, missing ones removed
+  experiments promote <experiment/arm>
+                                  The arm's changes into the base, as one change; the
+                                  experiment is gone after
+  experiments discard <name>      The experiment and its arms, as one change
+  experiments archive <name> <good-side> [--preview | --yes]
+                                  Remediation for one that can't end: the good side (an
+                                  arm, or control) into the base, the others kept running
+                                  for good. Says what it keeps and blocks; --yes does it
 Schema
   schema get                      The schema as YAML
   schema apply <file> [--force]   Apply an edited schema file
@@ -290,9 +306,9 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "get": {
-      const p = parse(args, { ...READ, locale: { type: "string" }, variant: { type: "string" }, type: { type: "string" } });
+      const p = parse(args, { ...READ, locale: { type: "string" }, variant: { type: "string" }, type: { type: "string" }, arm: { type: "string" } });
       const [id] = positionals(p, ["id"]);
-      io.out(JSON.stringify(await backend(p, io).b.get(id!, { locale: p.values.locale as string | undefined, variant: p.values.variant as string | undefined, type: p.values.type as string | undefined }), null, 2));
+      io.out(JSON.stringify(await backend(p, io).b.get(id!, { locale: p.values.locale as string | undefined, variant: p.values.variant as string | undefined, type: p.values.type as string | undefined, arm: p.values.arm as string | undefined }), null, 2));
       return 0;
     }
 
@@ -374,6 +390,54 @@ async function command(argv: string[], io: Io): Promise<number> {
       throw new UsageError("Expected variants, or variants add, deprecate, undeprecate or retire");
     }
 
+    case "experiments": {
+      const [sub, ...rest] = args;
+      if (sub === undefined || sub.startsWith("-")) {
+        const p = parse(args, { ...READ, json: { type: "boolean" } });
+        positionals(p, []);
+        const x = await backend(p, io).b.experiments();
+        if (p.values.json) io.out(JSON.stringify(x, null, 2));
+        else for (const line of experimentLines(x)) io.out(line);
+        return 0;
+      }
+      if (sub === "archive") {
+        // Remediation (§15.6): the good side into the base, the others kept running for good.
+        const p = parse(rest, { task: { type: "string" }, preview: { type: "boolean" }, yes: { type: "boolean" } });
+        const [name, winner] = positionals(p, ["name", "good-side"]);
+        const { b } = backend(p, io);
+        const r = await b.previewArchive(name!, winner!);
+        io.out(`Archiving ${r.experiment}: ${r.winner === "control" ? "the base stays as it is" : `${r.winner} goes into the base`}, and ${r.sides.map((x) => x.name).join(", ")} keep${r.sides.length === 1 ? "s" : ""} running for good, as their players have them now.`);
+        for (const x of r.sides) io.out(`  ${x.name}: ${x.changed} changed, ${x.added} added, ${x.removed} removed`);
+        if (r.moved.length) io.out(`  Moved to packs: ${r.moved.map((m) => `${m.id} to ${m.pack}`).join(", ")}`);
+        io.out(`While it stands, no other experiment can change ${r.blocks.length} field${r.blocks.length === 1 ? "" : "s"}${r.blocks.length ? `: ${r.blocks.slice(0, 20).join(", ")}${r.blocks.length > 20 ? `, and ${r.blocks.length - 20} more` : ""}` : ""}.`);
+        io.out("This is for an experiment that can't end; promote or discard is the usual ending.");
+        if (p.values.preview) return 0;
+        if (!p.values.yes) throw new UsageError("Add --yes to archive it, or --preview to only see this");
+        return wrote(await b.patch([{ op: "archiveExperiment", experiment: name!, winner: winner! }]), `Archived ${r.experiment}.`);
+      }
+      const p = parse(rest, { task: { type: "string" } });
+      if (sub === "new" || sub === "arms") {
+        const [name, ...arms] = positionals(p, ["name", "arm"], true);
+        const patch: Patch = sub === "new" ? { op: "createExperiment", name: name!, arms } : { op: "setExperiment", experiment: name!, arms };
+        return wrote(await backend(p, io).b.patch([patch]), sub === "new" ? `Made experiment ${name}, a draft, with arms ${arms.join(", ")}.` : `${name}'s arms are now ${arms.join(", ")}.`);
+      }
+      if (sub === "live" || sub === "draft") {
+        const [name] = positionals(p, ["name"]);
+        return wrote(await backend(p, io).b.patch([{ op: "setExperiment", experiment: name!, state: sub }]), sub === "live" ? `${name} is live: its arms are exported.` : `${name} is a draft again.`);
+      }
+      if (sub === "promote") {
+        const [spec] = positionals(p, ["experiment/arm"]);
+        const cut = spec!.indexOf("/");
+        if (cut < 0) throw new UsageError("Expected experiment/arm, as in priceTest/cheap");
+        return wrote(await backend(p, io).b.patch([{ op: "promoteArm", experiment: spec!.slice(0, cut), arm: spec!.slice(cut + 1) }]), `Promoted ${spec} into the base.`);
+      }
+      if (sub === "discard") {
+        const [name] = positionals(p, ["name"]);
+        return wrote(await backend(p, io).b.patch([{ op: "discardExperiment", experiment: name! }]), `Discarded ${name}.`);
+      }
+      throw new UsageError("Expected experiments, or experiments new, live, draft, arms, promote, discard or archive");
+    }
+
     case "query": {
       const p = parse(args, { ...READ, where: { type: "string", multiple: true }, pack: { type: "string" }, inactive: { type: "boolean" }, ids: { type: "boolean" }, locale: { type: "string" }, variant: { type: "string" } });
       const [type] = positionals(p, ["type"]);
@@ -387,23 +451,25 @@ async function command(argv: string[], io: Io): Promise<number> {
     }
 
     case "set": {
-      const p = parse(args, { task: { type: "string" }, force: { type: "boolean" } });
+      const p = parse(args, { task: { type: "string" }, force: { type: "boolean" }, arm: { type: "string" } });
       const [id, ...rest] = positionals(p, ["id", "field=value"], true);
       const { b } = backend(p, io);
-      const current = await b.get(id!);
+      const arm = p.values.arm as string | undefined;
+      const current = await b.get(id!, { arm });
       const fields = assignments(await b.schema(), current.$type, rest, current);
       const force = p.values.force === true;
-      const patch: Patch = "$id" in current && current.$id !== undefined ? { op: "set", id: id!, fields, force } : { op: "setSingleton", type: id!, fields, force };
+      const patch: Patch = "$id" in current && current.$id !== undefined ? { op: "set", id: id!, fields, force, ...(arm === undefined ? {} : { arm }) } : { op: "setSingleton", type: id!, fields, force };
       const renamed = typeof fields.$id === "string" && fields.$id !== id ? ` (now ${fields.$id})` : "";
       return wrote(await b.patch([patch]), `Set ${Object.keys(fields).join(", ")} on ${id}${renamed}.`);
     }
 
     case "create": {
-      const p = parse(args, { task: { type: "string" }, sheet: { type: "string" }, pack: { type: "string" }, after: { type: "string" }, "after-type": { type: "string" } });
+      const p = parse(args, { task: { type: "string" }, sheet: { type: "string" }, pack: { type: "string" }, after: { type: "string" }, "after-type": { type: "string" }, arm: { type: "string" } });
       const [type, id, ...rest] = positionals(p, ["type", "id"], true);
       const { b } = backend(p, io);
       const patch: Patch = { op: "create", type: type!, fields: { ...assignments(await b.schema(), type!, rest), $id: id! } };
-      for (const k of ["sheet", "pack"] as const) if (p.values[k] !== undefined) patch[k] = p.values[k] as string;
+      for (const k of ["sheet", "pack", "arm"] as const) if (p.values[k] !== undefined) patch[k] = p.values[k] as string;
+      if (patch.arm !== undefined) return wrote(await b.patch([patch]), `Created ${type} ${id} in ${patch.arm}.`);
       const after = p.values.after as string | undefined, afterType = p.values["after-type"] as string | undefined;
       if (afterType !== undefined && after === undefined) throw new UsageError("--after-type goes with --after: the entity to go after, and its type");
       if (after !== undefined) patch.after = afterType === undefined ? after : { id: after, type: afterType };
@@ -487,8 +553,10 @@ async function command(argv: string[], io: Io): Promise<number> {
     case "comment-out":
     case "uncomment":
     case "delete": {
-      const p = parse(args, { task: { type: "string" } });
+      const p = parse(args, cmd === "delete" ? { task: { type: "string" }, arm: { type: "string" } } : { task: { type: "string" } });
       const [id] = positionals(p, ["id"]);
+      const arm = p.values.arm as string | undefined;
+      if (arm !== undefined) return wrote(await backend(p, io).b.patch([{ op: "delete", id: id!, arm }]), `Removed ${id} in ${arm}.`);
       const op = cmd === "delete" ? "delete" : cmd === "uncomment" ? "uncomment" : "commentOut";
       const w = await backend(p, io).b.patch([{ op, id: id! }]);
       return wrote(w, `${cmd === "delete" ? "Deleted" : cmd === "uncomment" ? "Uncommented" : "Commented out"} ${id}.`);
@@ -1076,6 +1144,20 @@ function conflictLines(cs: ConflictJson[]): string[] {
   });
 }
 /** A move's report, as lines: where each goes, then what it would break. */
+function experimentLines(x: ExperimentsJson): string[] {
+  if (!x.experiments.length) return ["No experiments: make one with sapwood experiments new <name> <arm>…"];
+  const out: string[] = [];
+  for (const e of x.experiments) {
+    const issues = [e.errors ? plural(e.errors, "error") : "", e.warnings ? plural(e.warnings, "warning") : ""].filter(Boolean).join(", ");
+    out.push(`${e.name} (${e.state})${issues ? `: ${issues}` : ""}`);
+    for (const a of e.arms) {
+      const what = [a.changed ? `${a.changed} changed` : "", a.added ? `${a.added} added` : "", a.removed ? `${a.removed} removed` : ""].filter(Boolean).join(", ");
+      out.push(`  ${a.name}: ${what || "no changes yet"}`);
+    }
+  }
+  return out;
+}
+
 function variantLines(v: VariantsJson): string[] {
   const out: string[] = [];
   if (!v.dimensions.length) return ["No dimensions: the schema's dimensions section declares them (locale, platform, clientVersion…)."];

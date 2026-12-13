@@ -14,8 +14,8 @@ import {
   CompactSelection, DataEditor, GridCellKind,
   type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type DrawHeaderCallback, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Highlight, type Item, type Theme,
 } from "@glideapps/glide-data-grid";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { EntityName, FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Project, SheetEdit, WizardCursor } from "@thek42/sapwood-core";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import type { ArmMarkJson, EntityName, FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Project, RowId, SheetEdit, SheetId, WizardCursor } from "@thek42/sapwood-core";
 import { isTranslatable, numberToCol } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste } from "./clipboard.ts";
 import { SheetGrid, typeColor, type Axis, type CellEdit, type CellView, type Rect } from "./grid.ts";
@@ -66,6 +66,11 @@ export interface SheetProps {
   history?(of: HistoryOf): void;
   /** Run a wizard, at the selected row for one that goes at the cursor. */
   runWizard?(name: string, cursor?: WizardCursor): void;
+  /** Open an experiment arm's row (§15.6); the experiments page. */
+  openArm?(sheet: SheetId, row: RowId): void;
+  openExperiments?(): void;
+  /** Copy a base field into an arm (a copyToArm patch), then open the arm's row. */
+  changeInArm?(sheet: SheetId, row: RowId, patch: Patch): void;
 }
 
 /** How long a cell flashes for (§6.7: a brief pulse, once). */
@@ -98,6 +103,29 @@ export function SheetView(p: SheetProps) {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const theme = useTheme();
   useEffect(() => setTip(null), [g]); // an edit may have settled the issue under the pointer
+  // What experiment arms change here (§15.6): outlined, and the cell's menu opens the arm.
+  const [marks, setMarks] = useState<ReadonlyMap<string, ArmMarkJson["arms"]>>(new Map());
+  const anyExperiments = exists && outline.project.doc.experiments.size > 0;
+  useEffect(() => {
+    if (!anyExperiments) return setMarks(new Map());
+    let gone = false;
+    p.source.reads.armMarks(p.sheet).then((m) => !gone && setMarks(new Map(m.map((x) => [`${x.row}|${x.col}`, x.arms]))), () => {});
+    return () => void (gone = true);
+  }, [p.source, p.sheet, tick, anyExperiments]);
+  /** Every arm with a row for the entity on this row (changing some cell of it, or removing it). */
+  const armsOnRow = (row: number): ArmMarkJson["arms"] => {
+    const r = marks.size && g ? g.rowId(row) : undefined;
+    if (!r) return [];
+    const out: ArmMarkJson["arms"] = [];
+    for (const [k, arms] of marks) if (k.startsWith(`${r}|`)) for (const a of arms) if (!out.some((b) => b.experiment === a.experiment && b.arm === a.arm && !!b.removed === !!a.removed)) out.push(a);
+    return out;
+  };
+  const armsAt = (row: number, col: number) => {
+    if (!marks.size || !g) return undefined;
+    const r = g.rowId(row), c = g.colId(col);
+    return r && c ? marks.get(`${r}|${c}`) : undefined;
+  };
+  const armSheet = exists && outline.project.doc.sheets.get(p.sheet)?.kind === "arm" ? armOfSheet(outline.project, p.sheet) : null;
 
   // The flash: cells by position, and when it started. Drawn by drawCell, frame by frame.
   const pulse = useRef<{ cells: Map<string, { col: number; row: number; color: string }>; start: number } | null>(null);
@@ -208,32 +236,21 @@ export function SheetView(p: SheetProps) {
       }
       // An ID that's an entity of its own only somewhere, not an override (§15.3): "new in ≥1.4".
       if (args.col === 1) {
-        const n = g!.newIn(args.row);
-        if (n) {
-          const { ctx, rect } = args;
-          ctx.save();
-          ctx.font = "10px system-ui, sans-serif";
-          const w = ctx.measureText(n.mark).width + 8;
-          const x = rect.x + rect.width - w - 3;
-          ctx.globalAlpha = 0.9;
-          ctx.fillStyle = theme.glide.bgCell!;
-          ctx.fillRect(x - 2, rect.y + 1, w + 4, rect.height - 2);
-          ctx.fillStyle = theme.glide.accentLight!;
-          ctx.beginPath();
-          ctx.roundRect(x, rect.y + 5, w, rect.height - 10, 4);
-          ctx.fill();
-          ctx.fillStyle = theme.glide.accentColor!;
-          ctx.textBaseline = "middle";
-          ctx.fillText(n.mark, x + 4, rect.y + rect.height / 2 + 0.5);
-          ctx.restore();
-        }
+        const n = armSheet ? null : g!.newIn(args.row);
+        if (n) drawPill(args.ctx, args.rect, n.mark, theme.glide.bgCell!, theme.glide.accentLight!, theme.glide.accentColor!);
       }
+      const arms = armsAt(args.row, args.col);
+      if (armSheet) {
+        // An arm's sheet (§15.6): a -Weapon row struck through; an ID the base doesn't have marked new.
+        if (/^-/.test(g!.cell(args.row, 0).input.trim())) drawStrike(args.ctx, args.rect, theme.glide.textLight!);
+        if (args.col === 1 && arms?.some((a) => a.new)) drawPill(args.ctx, args.rect, "new in this arm", theme.glide.bgCell!, "rgba(124, 77, 191, 0.16)", ARM_MARK);
+      } else if (arms) drawArmMark(args.ctx, args.rect, arms);
       const issue = g!.cell(args.row, args.col).issue;
       if (issue) drawIssue(args.ctx, args.rect, issue.level);
       const fl = pulse.current?.cells.get(`${args.row},${args.col}`);
       if (fl) drawPulse(args.ctx, args.rect, fl.color, (performance.now() - pulse.current!.start) / PULSE_MS);
     },
-    [g, theme],
+    [g, theme, marks, armSheet],
   );
 
   const drawHeader = useCallback<DrawHeaderCallback>(
@@ -456,6 +473,11 @@ export function SheetView(p: SheetProps) {
         </button>
         <strong>{g.name}</strong>
         {g.kind === "scratch" && <span className="tag">scratch</span>}
+        {armSheet && (
+          <button className="tag arm-tag" onClick={p.openExperiments} title="This sheet is an experiment arm's: its rows change, add, or with -Type remove entities over the base. Open the experiments page">
+            {armSheet}
+          </button>
+        )}
         {(g.errors > 0 || g.warnings > 0) && (
           <button className={g.errors ? "badge error" : "badge warn"} onClick={p.showIssues} title="Show the issues">
             {[g.errors && plural(g.errors, "error"), g.warnings && plural(g.warnings, "warning")].filter(Boolean).join(", ")}
@@ -601,7 +623,9 @@ export function SheetView(p: SheetProps) {
             const v = g.cell(e.location[1], e.location[0]);
             const at = { x: e.bounds.x + e.bounds.width, y: e.bounds.y };
             const n = e.location[0] === 1 ? g.newIn(e.location[1]) : null;
-            setTip(v.issue ? { ...at, level: v.issue.level, message: v.issue.message } : v.why ? { ...at, level: "error", message: v.why } : n ? { ...at, level: "note", message: n.tip } : null);
+            const arms = armsAt(e.location[1], e.location[0]);
+            const armTip = arms ? arms.map((a) => `${a.removed ? "Removed" : "Changed"} in ${a.experiment} / ${a.arm}${a.state === "draft" ? " (draft)" : a.state === "archived" ? " (archived: kept running for good)" : ""}`).join("; ") : null;
+            setTip(v.issue ? { ...at, level: v.issue.level, message: v.issue.message } : v.why ? { ...at, level: "error", message: v.why } : n ? { ...at, level: "note", message: n.tip } : armTip ? { ...at, level: "note", message: armTip } : null);
           }}
           getRowThemeOverride={(row) => {
             const l = g.rowLevel(row);
@@ -631,6 +655,8 @@ export function SheetView(p: SheetProps) {
           navigate={(f) => (setMenu(null), f(p))}
           openPanel={() => (setMenu(null), menu.cell && openPanel(menu.cell.row, menu.cell.col))}
           columnType={menu.cell ? g.rowType(menu.cell.row) : headerType}
+          arms={menu.cell ? armsAt(menu.cell.row, menu.cell.col) : undefined}
+          rowArms={menu.cell ? armsOnRow(menu.cell.row) : []}
         />
       )}
       {tip && (
@@ -727,6 +753,10 @@ function SheetMenu(p: {
   close(): void;
   change(e: SheetEdit | Patch[]): void;
   clear(r: Rect): void;
+  /** The experiment arms that change the cell (or remove its row). */
+  arms?: ArmMarkJson["arms"] | undefined;
+  /** Those with a row for the row's entity. */
+  rowArms: ArmMarkJson["arms"];
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: p.at.x, top: p.at.y });
@@ -782,7 +812,59 @@ function SheetMenu(p: {
   const rowType = c ? g.rowType(c.row) : null;
   const type = rowType && !g.project.schema.types.get(rowType)?.def.singleton ? rowType : null;
   const quote = (id: string) => `“${id.length > 24 ? id.slice(0, 23) + "…" : id}”`;
+  // Experiments (§15.6): a sub-menu, each experiment's arms: open the arm's row, start changing
+  // the field there, remove the entity there or take that back. On an arm's own sheet: remove
+  // the row's entity in this arm, or take that back, and go to it in the base.
+  const onArm = g.project.doc.sheets.get(g.sheet)?.kind === "arm";
+  const entityRow = !!c && g.kind === "data" && g.rowClass(c.row).kind === "entity";
+  const rowId = c ? g.rowId(c.row) : undefined;
+  const entityId = entityRow ? g.cell(c!.row, 1).input.trim().replace(/@.*$/, "") : "";
+  const entityType = c ? g.rowType(c.row) : null;
+  const field = entityRow && c!.col >= 2 && !onArm ? (g.columnName(entityType, c!.col) ?? "").split(".")[0]!.replace(/@.*$/, "") : "";
+  const spec = field && c ? (g.columnName(entityType, c.col) ?? "").replace(/^[^@.]*(\.[^@]*)?/, field) : "";
+  const groups: { experiment: string; state: string; items: ReactElement[] }[] = [];
+  if (entityRow && entityId && rowId && entityType && !onArm)
+    for (const x of g.project.doc.experiments.values()) {
+      const items: ReactElement[] = [];
+      // Archived ones (remediation, §15.6) are only opened from here: changing them is done on their sheets.
+      const edits = p.canEdit && x.state !== "archived";
+      for (const a of x.arms) {
+        const arm = `${x.name}/${a.name}`;
+        const mine = (m: { experiment: string; arm: string }) => m.experiment === x.name && m.arm === a.name;
+        const cell = p.arms?.find(mine);
+        const row = p.rowArms.find((m) => mine(m) && !m.removed);
+        const removed = p.rowArms.find((m) => mine(m) && m.removed);
+        const k = (s: string) => `${arm}:${s}`;
+        if (removed) {
+          items.push(<span key={k("open")} style={{ display: "contents" }}>{item(`${a.name}: removes ${quote(entityId)}, open it`, true, () => p.navigate((s) => s.openArm?.(removed.sheet, removed.row)))}</span>);
+          if (edits) items.push(<span key={k("back")} style={{ display: "contents" }}>{item(`${a.name}: bring ${quote(entityId)} back`, true, () => (p.close(), p.change([{ op: "restoreInArm", arm, id: entityId, type: entityType }])))}</span>);
+          continue;
+        }
+        if (cell || row) {
+          const at = cell ?? row!;
+          items.push(<span key={k("open")} style={{ display: "contents" }}>{item(`${a.name}: open ${cell ? spec : quote(entityId)}`, true, () => p.navigate((s) => s.openArm?.(at.sheet, at.row)))}</span>);
+        }
+        if (edits && spec && !cell) items.push(<span key={k("change")} style={{ display: "contents" }}>{item(`${a.name}: change ${spec}`, true, () => p.navigate((s) => s.changeInArm?.(g.sheet, rowId, { op: "copyToArm", arm, id: entityId, type: entityType, field: spec })))}</span>);
+        if (edits) items.push(<span key={k("remove")} style={{ display: "contents" }}>{item(`${a.name}: remove ${quote(entityId)}`, true, () => (p.close(), p.change([{ op: "delete", arm, id: entityId, type: entityType }])))}</span>);
+      }
+      if (items.length) groups.push({ experiment: x.name, state: x.state, items });
+    }
+  const armSpec = onArm ? armOfSheet(g.project, g.sheet)?.replace(" / ", "/") : undefined;
+  const armRemoved = onArm && c ? /^-/.test(g.cell(c.row, 0).input.trim()) : false;
+  const armEntityId = onArm && c ? g.cell(c.row, 1).input.trim().replace(/@.*$/, "") : "";
+  const armType = onArm && c ? g.cell(c.row, 0).input.trim().replace(/^[-#]/, "") : "";
+  // Its mark says where the base has it, or that it's new in the arm.
+  const armMark = onArm ? p.rowArms[0] : undefined;
+  const armNew = !!armMark?.new;
+  const armItems = !armSpec || !armEntityId || !armType ? [] : [
+    ...(armMark && !armNew ? [item(`Go to ${quote(armEntityId)} in the base`, true, () => p.navigate((s) => s.openArm?.(armMark.sheet, armMark.row)))] : []),
+    ...(p.canEdit ? [armRemoved
+      ? item(`Bring ${quote(armEntityId)} back in this arm`, true, () => (p.close(), p.change([{ op: "restoreInArm", arm: armSpec, id: armEntityId, type: armType }])))
+      : item(armNew ? `Delete ${quote(armEntityId)}, new in this arm` : `Remove ${quote(armEntityId)} in this arm`, true, () => (p.close(), p.change([{ op: "delete", arm: armSpec, id: armEntityId, type: armType }])))] : []),
+  ];
   const about = [
+    ...(groups.length ? [<ExperimentsSubmenu key="experiments" groups={groups} />] : []),
+    ...armItems,
     ...(c && g.cell(c.row, c.col).panel ? [item(p.canEdit ? "Edit in the panel" : "Show in the panel", true, p.openPanel)] : []),
     ...(ids.defines ? [item(`Find references to ${quote(ids.defines)}`, true, () => p.navigate((s) => s.findRefs(ids.defines!, ids.types[ids.defines!])))] : []),
     ...ids.names.slice(0, 3).flatMap((id) => [
@@ -790,12 +872,12 @@ function SheetMenu(p: {
       item(`Find references to ${quote(id)}`, true, () => p.navigate((s) => s.findRefs(id, ids.types[id]))),
     ]),
     ...(c && g.rowClass(c.row).kind === "entity" ? [item("Open in the form", true, () => p.navigate((s) => s.openForm?.({ sheet: g.sheet, row: g.rowId(c.row)! })))] : []),
-    ...(type && p.canEdit ? [item(`New ${type}…`, true, () => p.navigate((s) => s.newEntity?.(type, g.project.wb.sheet(g.sheet).pack)))] : []),
+    ...(type && p.canEdit && !onArm ? [item(`New ${type}…`, true, () => p.navigate((s) => s.newEntity?.(type, g.project.wb.sheet(g.sheet).pack)))] : []),
     ...(type ? [item(`Show every ${type}`, true, () => p.navigate((s) => s.openType(type)))] : []),
     // History: of the entity on this row, and of this cell.
     ...(c && g.rowClass(c.row).kind === "entity" && g.cell(c.row, 1).input.trim() ? [item(`History of “${g.cell(c.row, 1).input.trim()}”`, true, () => p.navigate((s) => s.history?.({ kind: "entity", id: g.cell(c.row, 1).input.trim() })))] : []),
     // Wizards that go where you are: at this row.
-    ...(p.canEdit && g.kind === "data" && p.at.whole !== "col"
+    ...(p.canEdit && g.kind === "data" && !onArm && p.at.whole !== "col"
       ? g.project.schema.schema.wizards
           .filter((w) => w.position === "cursor")
           .map((w) => item(`Run “${w.title ?? w.name}” here…`, true, () => p.navigate((s) => s.runWizard?.(w.name, { sheet: g.name, pack: g.project.wb.packName(g.project.wb.sheet(g.sheet).pack), row: r.row + 1 }))))
@@ -803,7 +885,7 @@ function SheetMenu(p: {
     ...(c && c.row < g.liveRows && g.colId(c.col) ? [item("History of this cell", true, () => p.navigate((s) => s.history?.({ kind: "cell", sheet: g.sheet, row: g.rowId(c.row)!, col: g.colId(c.col)!, label: `${g.name}!${g.address(c.row, c.col)}` })))] : []),
     // The entities in the rows the menu is for: moved to another pack, together.
     ...(() => {
-      if (!p.canEdit || g.kind !== "data" || p.at.whole === "col") return [];
+      if (!p.canEdit || g.kind !== "data" || onArm || p.at.whole === "col") return []; // an arm's entities aren't in packs
       const ids: string[] = [];
       // Each with its row's type: types may share an ID.
       const ents: { id: string; type: string }[] = [];
@@ -912,6 +994,101 @@ function SheetMenu(p: {
       )}
     </div>
   );
+}
+
+/** The cell menu's Experiments item: its sub-menu opens beside it, on hover or click. */
+function ExperimentsSubmenu(p: { groups: { experiment: string; state: string; items: ReactElement[] }[] }) {
+  const [open, setOpen] = useState(false);
+  const [left, setLeft] = useState(false);
+  const sub = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = sub.current;
+    if (!open || !el) return;
+    // Beside the menu, to the left if there's no room to the right.
+    setLeft(el.getBoundingClientRect().right > innerWidth - 8);
+  }, [open]);
+  return (
+    <span className="submenu-anchor" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+      <button role="menuitem" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(true)}>
+        Experiments <span className="submenu-arrow">▸</span>
+      </button>
+      {open && (
+        <div className={`menu-list sheet-submenu${left ? " left" : ""}`} role="menu" ref={sub}>
+          {p.groups.map((x, i) => (
+            <span key={x.experiment} style={{ display: "contents" }}>
+              {i > 0 && <hr />}
+              <span className="muted small hint">
+                {x.experiment}
+                {x.state === "draft" ? " (draft)" : x.state === "archived" ? " (archived)" : ""}
+              </span>
+              {x.items}
+            </span>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
+/** An experiment arm's name for one of its sheets: `priceTest / cheap`. */
+function armOfSheet(project: Project, sheet: SheetId): string | null {
+  const pack = project.doc.sheets.get(sheet)?.pack;
+  for (const x of project.doc.experiments.values()) for (const a of x.arms) if (a.id === pack) return `${x.name} / ${a.name}`;
+  return null;
+}
+
+const ARM_MARK = "#7c4dbf";
+
+/** A small tag at a cell's right: "new in ≥1.4", "new in this arm". */
+function drawPill(ctx: CanvasRenderingContext2D, rect: { x: number; y: number; width: number; height: number }, text: string, bg: string, fill: string, ink: string) {
+  ctx.save();
+  ctx.font = "10px system-ui, sans-serif";
+  const w = ctx.measureText(text).width + 8;
+  const x = rect.x + rect.width - w - 3;
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = bg;
+  ctx.fillRect(x - 2, rect.y + 1, w + 4, rect.height - 2);
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.roundRect(x, rect.y + 5, w, rect.height - 10, 4);
+  ctx.fill();
+  ctx.fillStyle = ink;
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x + 4, rect.y + rect.height / 2 + 0.5);
+  ctx.restore();
+}
+
+/** A line through a cell: a row that removes its entity. */
+function drawStrike(ctx: CanvasRenderingContext2D, rect: { x: number; y: number; width: number; height: number }, color: string) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(rect.x, rect.y + rect.height / 2 + 0.5);
+  ctx.lineTo(rect.x + rect.width, rect.y + rect.height / 2 + 0.5);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * A base cell an experiment arm changes (§15.6): a solid outline, apart from validation's dashed
+ * one; fainter while every arm changing it is a draft, dotted when only archived ones (kept
+ * running for good) change it. A row an arm removes: its ID struck through.
+ */
+export function drawArmMark(ctx: CanvasRenderingContext2D, rect: { x: number; y: number; width: number; height: number }, arms: ArmMarkJson["arms"]) {
+  ctx.save();
+  ctx.strokeStyle = ARM_MARK;
+  ctx.globalAlpha = arms.some((a) => a.state !== "draft") ? 1 : 0.55;
+  ctx.lineWidth = 1.5;
+  if (!arms.some((a) => a.state === "live") && arms.some((a) => a.state === "archived")) ctx.setLineDash([1.5, 2.5]);
+  if (arms.some((a) => a.removed)) {
+    ctx.beginPath();
+    ctx.moveTo(rect.x + 6, rect.y + rect.height / 2);
+    ctx.lineTo(rect.x + rect.width - 6, rect.y + rect.height / 2);
+    ctx.stroke();
+  }
+  if (arms.some((a) => !a.removed)) ctx.strokeRect(rect.x + 1.5, rect.y + 1.5, rect.width - 3, rect.height - 3);
+  ctx.restore();
 }
 
 /** The reserved validation channel (§6.7): an inset dashed outline and a corner flag. */

@@ -16,7 +16,7 @@ import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChan
 import { checkJsonSchema } from "./jsonSchema.ts";
 import { datetime, duration, Ref, type FieldValue, type Json } from "./values.ts";
 import { isStale, rowTranslations, translationValue } from "./translations.ts";
-import { entityOverrides, isStaleOverride, mainRow, overrideRowLayers, staleMessage, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
+import { basisAt, entityOverrides, isStaleOverride, mainRow, valueBasis, overrideRowLayers, staleMessage, rowCondition, rowOverrides, rowsWhere, sameRowCondition, unsettled, type Override } from "./overrides.ts";
 import { contains, EVERYWHERE, formatCondition, intersect, onlyDeprecated, sameCondition, uncovered, type Condition } from "../schema/condition.ts";
 
 export interface Validation {
@@ -428,6 +428,9 @@ export function validate(project: Project): Validation {
   // ---- arrays (§5.2): an ids: auto type's rows on one sheet, unless it says they may be split
   for (const i of splitArrays(project)) issues.push(i);
 
+  // ---- experiments (§15.6): each arm over the base, and live ones apart from each other
+  for (const i of experimentIssues(project, h)) issues.push(i);
+
   // ---- custom rules (§5.7)
   const rules = project.schema.schema.rules;
   if (rules.length) {
@@ -446,6 +449,155 @@ export function validate(project: Project): Validation {
     errors,
     warnings: issues.length - errors,
   };
+}
+
+/** One arm's change to a field, for finding live experiments that change the same thing. */
+interface ArmChange {
+  experiment: string;
+  archived: boolean;
+  arm: string;
+  where: Condition;
+  at: Location;
+}
+
+/**
+ * Experiments' arms over the base (§15.6). Each arm's rows: a change to a base entity is
+ * checked as that entity's fields are, in its pack; a new entity as any entity is, in the root
+ * pack, required fields and all; a removal must remove something, and nothing in the base may
+ * refer to what it removes. Refs from an arm reach the base and the arm's own new entities, not
+ * what it removes. New IDs are unique across the base and every arm. Two live experiments
+ * (or archived ones, which run on for good) changing one field of one entity where both can hold
+ * are an error (`experiment.overlap`).
+ */
+function experimentIssues(project: Project, h: Held): Issue[] {
+  const out: Issue[] = [];
+  const doc = project.doc;
+  if (!doc.experiments.size) return out;
+  const schema = project.schema;
+  const reach = new Map<string, boolean>();
+  const root = project.wb.root;
+  const live = new Map<string, ArmChange[]>(); // `${type}|${id}|${field}` -> live arms' changes
+  const made = new Map<string, { name: string; experiment: string; at: Location }[]>(); // new IDs (lower) -> where
+  const idAt = (e: Entity): Location => {
+    const b = colB(project, e.at);
+    return b ? { ...e.at, ...b } : e.at;
+  };
+  for (const x of doc.experiments.values())
+    for (const arm of x.arms) {
+      const label = `${x.name}/${arm.name}`;
+      const rows = project.armRows(arm.id);
+      const mine = new Map<string, Entity>(); // its new entities, by ID (lower)
+      const gone = new Set<string>(); // what it removes, by ID (lower)
+      const baseOf = (e: Entity) => (e.id === null ? [] : idList(h, e.id.toLowerCase()).filter((r) => r.active && r.id === e.id && r.type === e.type));
+      for (const { entity: e } of rows) {
+        if (!e?.active || e.id === null) continue;
+        if (e.removed) gone.add(e.id.toLowerCase());
+        else if (!baseOf(e).length) mine.set(e.id.toLowerCase(), e);
+      }
+      for (const { entity: e, issues } of rows) {
+        for (const i of issues) out.push(i);
+        if (!e?.active) continue;
+        if (e.id === null) {
+          out.push({ level: "error", code: "id.missing", message: `An arm's row needs the ID of the ${e.type} it changes, removes or adds`, at: idAt(e) });
+          continue;
+        }
+        let where: Condition = EVERYWHERE;
+        if (e.cond !== undefined) {
+          const c = rowCondition(schema, e.cond);
+          if ("error" in c) {
+            out.push({ level: "error", code: "id.condition", message: `${e.id}@${e.cond}: ${c.error}`, at: idAt(e) });
+            continue;
+          }
+          where = c.condition;
+        }
+        const base = baseOf(e);
+        if (e.removed) {
+          if (!base.length) {
+            out.push({ level: "error", code: "arm.removed-missing", message: `${label} removes ${e.type} "${e.id}", which the base doesn't have`, at: idAt(e) });
+            continue;
+          }
+          if (e.cond !== undefined) out.push({ level: "error", code: "arm.removed-where", message: `-${e.type} ${e.id}@${e.cond}: an arm removes an entity everywhere, not only where a condition holds`, at: idAt(e) });
+          const users = h.refsTo.get(e.id.toLowerCase());
+          const list = users === undefined ? [] : users instanceof Set ? [...users] : [users];
+          const by = list.filter((r) => r.active && r.refs.some((u) => u.id === e.id)).map((r) => r.id ?? "?");
+          if (by.length)
+            out.push({ level: "error", code: "arm.removed-referred", message: `${label} removes ${e.id}, but ${by.slice(0, 3).join(", ")}${by.length > 3 ? ` and ${by.length - 3} more` : ""} refer${by.length === 1 ? "s" : ""} to it in the base`, at: idAt(e) });
+          continue;
+        }
+        const fresh = !base.length;
+        const pack = fresh ? root : mainRow(schema, base)!.pack;
+        const baseValue = (_: Entity, name: string) => {
+          const m = mainRow(schema, base)!;
+          return project.rowView(m.at.sheet, m.at.row)?.entity?.fields.get(name)?.value;
+        };
+        if (fresh) {
+          const lower = e.id.toLowerCase();
+          const clash = idList(h, lower).find((r) => idClash(schema, r.type, e.type) !== null);
+          if (clash) out.push({ level: "error", code: "id.duplicate", message: `${label} adds ${e.type} "${e.id}", but the base has a ${clash.type} "${clash.id}"`, at: idAt(e) });
+          const l = made.get(lower) ?? made.set(lower, []).get(lower)!;
+          if (l.some((m) => m.name === label) && e.cond === undefined) out.push({ level: "error", code: "id.duplicate", message: `${label} adds "${e.id}" twice`, at: idAt(e) });
+          l.push({ name: label, experiment: x.name, at: idAt(e) });
+        }
+        const refs: RefUse[] = [];
+        const t = schema.types.get(e.type)!;
+        for (const f of t.fields) {
+          const entry = e.fields.get(f.def.name);
+          if (!fresh || e.cond !== undefined) {
+            // A change fills in only what it changes; =BLANK() takes a value away.
+            if (entry?.value === undefined) {
+              if (entry?.formula && !entry.invalid && f.def.required) out.push({ level: "error", code: "field.required", message: `${f.def.name} is required, but ${label} takes it away`, at: entry.cells[0] ?? e.at });
+              if (!entry?.formula || entry.invalid) continue;
+            } else checkField(project, f.def, entry, entry.cells[0] ?? e.at, pack, e.type, out, refs);
+          } else checkField(project, f.def, entry, entry?.cells[0] ?? e.at, pack, e.type, out, refs);
+          // Stale (§15.4): changed over a base value that has moved since.
+          const cell = entry?.cells[0];
+          if (!fresh && cell?.col && (entry!.value !== undefined || entry!.formula)) {
+            const basis = basisAt(project, cell.sheet, cell.row, cell.col);
+            if (basis !== null && basis !== valueBasis(baseValue(e, f.def.name)))
+              out.push({ level: "warning", code: "arm.stale", message: `${f.def.name} of ${e.id} was changed in ${label} over another value than the base has now: check it, then edit it or confirm it still stands`, at: cell });
+          }
+          if (x.state !== "draft" && !fresh && (entry?.value !== undefined || entry?.formula)) {
+            const k = `${e.type}|${e.id}|${f.def.name}`;
+            (live.get(k) ?? live.set(k, []).get(k)!).push({ experiment: x.name, archived: x.state === "archived", arm: arm.name, where, at: entry!.cells[0] ?? e.at });
+          }
+        }
+        for (const u of refs) {
+          const lower = u.id.toLowerCase();
+          if (gone.has(lower)) out.push({ level: "error", code: "ref.removed", message: `${u.field}: ${label} removes "${u.id}"`, at: u.at });
+          else if (mine.has(lower)) {
+            const target = mine.get(lower)!;
+            if (!refAccepts(schema, u.targets, target.type)) out.push({ level: "error", code: "ref.type", message: `${u.field}: "${u.id}" is a ${target.type}, not ${u.targets === "any" ? "an entity" : u.targets.join(" or ")}`, at: u.at });
+          } else {
+            const i = checkRef(project, h, u, reach);
+            if (i) out.push(i);
+          }
+        }
+      }
+    }
+  for (const [lower, l] of made) {
+    // Arms of one experiment may share one: no player gets two of them, and promoting one ends the rest.
+    if (new Set(l.map((m) => m.experiment)).size < 2) continue;
+    const arms = new Set(l.map((m) => m.name));
+    for (const m of l) out.push({ level: "error", code: "id.duplicate", message: `"${lower}" is added by ${[...arms].join(" and ")}: an ID new in an arm is unique across experiments, so promoting either never collides`, at: m.at });
+  }
+  for (const [k, l] of live) {
+    const [type, id, field] = k.split("|");
+    for (const c of l) {
+      const other = l.find((o) => o.experiment !== c.experiment && intersect(o.where, c.where) !== null);
+      if (other)
+        out.push({
+          level: "error",
+          code: "experiment.overlap",
+          message: other.archived
+            ? `${field} of ${type} ${id} is changed by ${other.experiment}, archived to run on for good: no other experiment can change it while it stands. End ${other.experiment} (promote or discard), or leave ${field} out of ${c.experiment}`
+            : c.archived
+              ? `${field} of ${type} ${id} is changed by ${c.experiment}, archived, and by ${other.experiment}: leave ${field} out of ${other.experiment}, or end ${c.experiment}`
+              : `${field} of ${type} ${id} is changed by two live experiments, ${c.experiment} and ${other.experiment}: a player in both would get either. Change it in one of them only`,
+          at: c.at,
+        });
+    }
+  }
+  return out;
 }
 
 /**

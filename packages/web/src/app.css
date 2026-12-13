@@ -522,6 +522,18 @@ button.link.muted:hover { text-decoration: underline; }
 .variants-values tr.deprecated td { color: var(--muted); }
 .variants-values tr.deprecated td strong { font-weight: 500; }
 .variants-values meter { width: 90px; vertical-align: middle; }
+.experiments-new { padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; }
+.experiments-new h2 { flex-basis: 100%; }
+.experiments-new label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.experiment-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.experiment-arm-actions { white-space: nowrap; text-align: right; }
+.experiment-archive { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; }
+.experiment-archive h3 { margin: 0 0 6px; font-size: 13px; }
+.experiment-archive p { margin: 6px 0; }
+.experiments-archived { margin: 18px 0; }
+.experiments-archived > summary { cursor: pointer; color: var(--muted); }
+.experiment-arm-actions .button + .button { margin-left: 6px; }
+.tag.arm-tag { color: #7c4dbf; border-color: #7c4dbf; background: none; cursor: pointer; }
 .variants-values input[type="date"] { font: inherit; font-size: 12px; }
 .variants-actions { text-align: right; white-space: nowrap; }
 .variants-timeline { list-style: none; display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 12px; padding: 0; }
@@ -537,3 +549,13 @@ button.link.muted:hover { text-decoration: underline; }
 .variants-dialog h3 { font-size: 13px; margin: 12px 0 4px; font-weight: 600; }
 .variants-dialog ul { margin: 0; padding-left: 18px; }
 .variants-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.submenu-anchor { position: relative; display: grid; }
+.submenu-anchor > button { font: inherit; color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; display: flex; }
+.submenu-anchor > button:hover, .submenu-anchor > button[aria-expanded="true"] { background: var(--bg); }
+.submenu-arrow { margin-left: auto; padding-left: 12px; color: var(--muted); }
+.sheet-submenu { top: -4px; left: calc(100% + 4px); right: auto; max-height: 70vh; overflow: auto; }
+.sheet-submenu.left { left: auto; right: calc(100% + 4px); }
+.sheet-submenu > span > button { font: inherit; color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; white-space: nowrap; }
+.sheet-submenu > span > button:hover { background: var(--bg); }
+.sheet-submenu > span > span > button { font: inherit; color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; white-space: nowrap; }
+.sheet-submenu > span > span > button:hover { background: var(--bg); }

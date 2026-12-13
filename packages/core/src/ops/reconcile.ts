@@ -23,6 +23,9 @@ export function reconcile(from: Doc, to: Doc): Op[] | null {
   // In any order: the order is set below.
   const packs = (d: Doc) => stableJson([...d.packs].sort(([a], [b]) => (a < b ? -1 : 1)));
   if (packs(from) !== packs(to)) return null;
+  // Experiments (§15.6): the same ones and arms, in the same order; names and states are set below.
+  const exps = (d: Doc) => JSON.stringify([...d.experiments.values()].map((x) => [x.id, x.arms.map((a) => a.id)]));
+  if (exps(from) !== exps(to)) return null;
   const ids = (d: Doc) => [...d.sheets.values()].map((s) => `${s.id}:${s.kind}`).sort().join(",");
   if (ids(from) !== ids(to)) return null;
 
@@ -50,6 +53,11 @@ export function reconcile(from: Doc, to: Doc): Op[] | null {
       if ((j > 0 ? here[j - 1]!.id : null) !== want) emit({ kind: "moveSchema", id, after: want });
     }
     if (stableJson(doc.schema) !== stableJson(to.schema)) return null;
+    for (const x of to.experiments.values()) {
+      const h = doc.experiments.get(x.id)!;
+      if (h.name !== x.name || h.state !== x.state || stableJson(h.arms) !== stableJson(x.arms))
+        emit({ kind: "setExperiment", experiment: x.id, name: x.name, state: x.state, arms: x.arms.map((a) => ({ ...a })) });
+    }
     // Packs, then sheets, in `to`'s order, each after the sibling it follows there.
     for (const p of to.packs.values()) {
       if (p.parent === null) continue;

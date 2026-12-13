@@ -25,7 +25,7 @@ interface Props {
 export function MovePanel(p: Props) {
   const tick = useSource(p.source);
   const project = p.source.outline.project;
-  const packs = [...project.wb.packs.values()];
+  const packs = project.wb.projectPacks();
   // None picked yet: the review picks the first pack they aren't all in.
   const [picked, setPack] = useState<string | null>(p.pack ?? null);
   const [sheet, setSheet] = useState("");

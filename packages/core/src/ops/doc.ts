@@ -74,12 +74,46 @@ export interface PackDoc {
   parent: PackId | null;
 }
 
+/** An experiment's arm (§15.6): its sheets are the doc's sheets of kind "arm" whose `pack` is the arm's ID. */
+export interface ArmDoc {
+  id: string;
+  name: string;
+}
+
+/**
+ * An experiment's state (§15.6): a draft isn't exported; a live one is; an archived one ran on
+ * after its good side was promoted (remediation), exported and checked as a live one.
+ */
+export type ExperimentState = "draft" | "live" | "archived";
+
+/** An experiment (§15.6): arms besides control, which is the base and holds nothing. */
+export interface ExperimentDoc {
+  id: string;
+  name: string;
+  state: ExperimentState;
+  arms: ArmDoc[];
+}
+
 export interface Doc {
   schema: Schema;
   packs: Map<PackId, PackDoc>;
   /** In tab order. */
   sheets: Map<SheetId, SheetDoc>;
+  /** In the order they were made (§15.6). */
+  experiments: Map<string, ExperimentDoc>;
 }
+
+/** The experiment an arm ID belongs to, and the arm; undefined if no experiment has it. */
+export function armOf(doc: Doc, arm: string): { experiment: ExperimentDoc; arm: ArmDoc } | undefined {
+  for (const x of doc.experiments.values()) {
+    const a = x.arms.find((a) => a.id === arm);
+    if (a) return { experiment: x, arm: a };
+  }
+  return undefined;
+}
+
+const copyExperiment = (x: ExperimentDoc): ExperimentDoc => ({ ...x, arms: x.arms.map((a) => ({ ...a })) });
+export { copyExperiment };
 
 export const cellKey = (row: RowId, col: ColId): string => `${row}|${col}`;
 export const splitCellKey = (k: string): [RowId, ColId] => {
@@ -88,7 +122,7 @@ export const splitCellKey = (k: string): [RowId, ColId] => {
 };
 
 export function emptyDoc(schema: Schema, rootPack = "root"): Doc {
-  return { schema, packs: new Map([[rootPack, { id: rootPack, name: rootPack, parent: null }]]), sheets: new Map() };
+  return { schema, packs: new Map([[rootPack, { id: rootPack, name: rootPack, parent: null }]]), sheets: new Map(), experiments: new Map() };
 }
 
 export function rootPack(doc: Doc): PackId {
@@ -250,7 +284,7 @@ export function cloneDoc(doc: Doc): Doc {
   }
   const packs = new Map<PackId, PackDoc>();
   for (const [id, p] of doc.packs) packs.set(id, { ...p });
-  return { schema: doc.schema, packs, sheets };
+  return { schema: doc.schema, packs, sheets, experiments: new Map([...doc.experiments].map(([k, x]) => [k, copyExperiment(x)])) };
 }
 
 /** Each pack's place among its parent's packs (their order is part of the document; packs under different parents don't compare). */
@@ -272,6 +306,7 @@ export function canonDoc(doc: Doc): unknown {
   return {
     schema: stableJson(doc.schema),
     packs: sorted(doc.packs, (p) => [p.name, p.parent, packPlaces(doc).get(p.id)]),
+    experiments: [...doc.experiments.values()].map((x) => stableJson(x)),
     sheets: [...doc.sheets.values()].map((s) => ({
       id: s.id,
       name: s.name,
@@ -301,6 +336,7 @@ export function docsEqual(a: Doc, b: Doc): boolean {
     const q = b.packs.get(id);
     if (!q || q.name !== p.name || q.parent !== p.parent || pa.get(id) !== pb.get(id)) return false;
   }
+  if (stableJson([...a.experiments.values()]) !== stableJson([...b.experiments.values()])) return false;
   if (a.sheets.size !== b.sheets.size) return false;
   const others = b.sheets.values();
   for (const s of a.sheets.values()) {
@@ -361,7 +397,7 @@ export function primeResolved(schema: ResolvedSchema): void {
  * step in DOC_STEPS that turns the one before into it: older documents (project files, and the
  * server's snapshots) are read through the steps, and newer ones refused.
  */
-export const DOC_VERSION = 2;
+export const DOC_VERSION = 3;
 
 /**
  * Steps between versions: DOC_STEPS[n] turns a version n document into version n + 1. Never changed once released.
@@ -370,6 +406,8 @@ export const DOC_VERSION = 2;
 const DOC_STEPS: Record<number, (json: Record<string, unknown>) => Record<string, unknown>> = {
   // 2 (2026-12-02): the lines form (doclines.ts) for files and snapshots. The document itself didn't change.
   1: (j) => j,
+  // 3 (2026-12-12): experiments (§15.6), and sheets of kind "arm". None before.
+  2: (j) => ({ ...j, experiments: [] }),
 };
 
 /**
@@ -381,6 +419,7 @@ export interface DocJson {
   version: typeof DOC_VERSION;
   schema: Schema;
   packs: PackDoc[];
+  experiments: ExperimentDoc[];
   sheets: {
     id: SheetId;
     name: string;
@@ -405,6 +444,7 @@ export function docToJson(doc: Doc): DocJson {
     version: DOC_VERSION,
     schema: doc.schema,
     packs: [...doc.packs.values()].map((p) => ({ ...p })),
+    experiments: [...doc.experiments.values()].map(copyExperiment),
     sheets: [...doc.sheets.values()].map((s) => ({
       id: s.id,
       name: s.name,
@@ -442,6 +482,7 @@ export function docFromJson(json: unknown): Doc {
     // Sections added since (wizards) are missing from older documents: empty, then.
     schema: { ...emptySchema(), ...j.schema! },
     packs: new Map(j.packs!.map((p) => [p.id, { ...p }])),
+    experiments: new Map((j.experiments ?? []).map((x) => [x.id, copyExperiment(x)])),
     sheets: new Map(
       j.sheets!.map((s) => [
         s.id,

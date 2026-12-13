@@ -73,7 +73,7 @@ export const isStaleOverride = (all: readonly Override[], base: FieldValue | und
   o.basis !== null && o.error === undefined && o.basis !== valueBasis(overridden(all, base, o));
 
 /** A cell's recorded basis, from its format. */
-function basisAt(project: Project, sheet: SheetId, row: RowId, col: ColId): string | null {
+export function basisAt(project: Project, sheet: SheetId, row: RowId, col: ColId): string | null {
   const b = project.doc.sheets.get(sheet)?.formats.get(cellKey(row, col))?.[BASIS];
   return typeof b === "string" ? b : null;
 }
