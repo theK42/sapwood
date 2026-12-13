@@ -18,6 +18,7 @@ import {
   ApiError, checkOps, docToJson, ExportNeedsPlugins, ExportPluginError, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter, type SearchLimits,
   type ApiErrorCode, type EntityName, type ExportFile, type JsonValue, type Patch, type QueryOptions,
   type RuleDef,
+  type ExperimentState,
 } from "@thek42/sapwood-core";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
 import { Events } from "./events.ts";
@@ -36,6 +37,8 @@ interface Place {
   files(allowInvalid: boolean, skipPlugins: boolean): Promise<ExportFile[]>;
   /** At a task: the task, as it is once read (a read can rebase it). */
   task?: TaskInfo;
+  /** Each experiment's state as landed on the branch, by name in lower case: at a task, its base's. Absent where all of it is landed. */
+  landedExperiments?(): Map<string, ExperimentState>;
   /**
    * Have the event stream say when a long validation here is done: at a task. (Not at a head:
    * a task over the head shares its project, and a head and a task both watched would each
@@ -719,7 +722,14 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     const t = task(c);
     may(c, "viewer", "read", t.branch);
     const s = repo.view(t.id);
-    return { s, branch: t.branch, task: repo.task(t.id), files: (any, plain) => repo.exportOf(s, { branch: t.branch, allowInvalid: any, skipPlugins: plain }), watch: () => events.watchValidation(t.id) };
+    return {
+      s,
+      branch: t.branch,
+      task: repo.task(t.id),
+      files: (any, plain) => repo.exportOf(s, { branch: t.branch, allowInvalid: any, skipPlugins: plain }),
+      watch: () => events.watchValidation(t.id),
+      landedExperiments: () => new Map([...repo.stateAt(repo.task(t.id).base).experiments.values()].map((x) => [x.name.toLowerCase(), x.state])),
+    };
   });
   reads(app, "/api/commits/:c", repo.background, (c) => {
     const info = repo.commit(c.req.param("c")!);
@@ -787,7 +797,10 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const p = place(c);
     const wait = c.req.query("wait") === "1" ? null : p.s.waitingOnValidation();
     if (wait) return (want(p), c.json(wait));
-    return c.json(p.s.experiments());
+    const x = p.s.experiments();
+    const landed = p.landedExperiments?.();
+    for (const e of x.experiments) e.landed = landed ? (landed.get(e.name.toLowerCase()) ?? null) : e.state;
+    return c.json(x);
   });
   /** What archiving an experiment would do (§15.6): `?experiment=&winner=`. */
   app.get(`${prefix}/experiments/archive-preview`, (c) => {
