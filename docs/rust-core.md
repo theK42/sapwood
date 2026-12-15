@@ -1,6 +1,6 @@
 # The Rust core: plan
 
-Status (2026-12-14): planned. Nothing is built; step 0 is a spike that can still stop it.
+Status (2026-12-14): step 0 is done and says go on ([S4](spikes/S4-rust-core.md)). Next: step 1.
 
 ## Why
 
@@ -43,7 +43,7 @@ Where a match is likeliest to fail, each needing a decision or a port of its own
 
 Core is about 27,000 lines of TypeScript besides its tests. The order follows what depends on what, and the product runs on TypeScript until a step says otherwise.
 
-**0. Spike: is it worth it?** Throwaway, with a written result as S1 to S3 had. The generated project at 2M rows, 20% formulas: read the document into a Rust store, and parse, bind and evaluate a small set of functions over it. Then search all its cells through the Node binding, on another thread, while edits go on. Measured against TypeScript on the same machine:
+**0. Spike: is it worth it?** **Done: yes** ([S4](spikes/S4-rust-core.md): a sixth of the memory, ready 10 times as fast, searches in about 80 ms. It missed on a letter nearly every cell holds, 315 ms, and on memory when no formula can be shared, 40%). Throwaway, with a written result as S1 to S3 had. The generated project at 2M rows, 20% formulas: read the document into a Rust store, and parse, bind and evaluate a small set of functions over it. Then search all its cells through the Node binding, on another thread, while edits go on. Measured against TypeScript on the same machine:
 
 | | Go on if |
 |---|---|
@@ -57,7 +57,7 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 
 **1. The document and ops:** document lines, the cell store, the schema model, ops with their inverses, rebase and reconcile.
 
-**2. The formula engine:** parsing, references, recalculation, the function library, saved values.
+**2. The formula engine:** a compact form for formulas that can't be shared (S4), parsing, references, recalculation, the function library, saved values.
 
 **3. The project and validation:** layouts, entities, refs, overrides, experiments, rules.
 
@@ -73,7 +73,7 @@ Cell search can't come sooner than step 2: it finds computed values as well as t
 
 - **Server, CLI and MCP:** a native module, built for Windows, macOS and Linux (x64 and ARM) in CI, each an optional npm package, so `npx sapwood` still compiles nothing. The Docker image builds its own.
 - **Working on Sapwood** will need Rust installed from step 4 on.
-- **The web** holds projects under 25k rows in the browser, with core. At step 6 it either runs the same crate as WebAssembly, or always reads through the server. To be decided from the spike's WebAssembly figures. DESIGN §12.2 decided against WebAssembly as a goal in itself; here it would only be how the browser runs the one core.
+- **The web** holds projects under 25k rows in the browser, with core. At step 6 it either runs the same crate as WebAssembly, or always reads through the server. The spike's figures favour WebAssembly: 189 KB gzipped for its part of the core, and quicker than TypeScript at 20k rows. DESIGN §12.2 decided against WebAssembly as a goal in itself; here it would only be how the browser runs the one core.
 
 ## Meanwhile
 
