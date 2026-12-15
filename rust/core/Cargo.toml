@@ -1,0 +1,17 @@
+[package]
+name = "sapwood-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["threads"]
+# Reads and writes documents on many threads. Left out for WebAssembly.
+threads = ["dep:rayon"]
+
+[dependencies]
+hashbrown = "0.17"
+indexmap = "2"
+memchr = "2.8"
+rayon = { version = "1.12", optional = true }
+ryu-js = "1.0"

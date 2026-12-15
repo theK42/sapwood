@@ -14,3 +14,5 @@ serve-dev.bat
 fly.toml
 Dockerfile
 .dockerignore
+**/target
+**/*.node

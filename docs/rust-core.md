@@ -1,6 +1,6 @@
 # The Rust core: plan
 
-Status (2026-12-14): step 0 is done and says go on ([S4](spikes/S4-rust-core.md)). Next: step 1.
+Status (2026-12-15): steps 0 ([S4](spikes/S4-rust-core.md)) and 1 are done. Next: step 2, the formula engine. Nothing that's shipped uses Rust yet.
 
 ## Why
 
@@ -55,7 +55,7 @@ Core is about 27,000 lines of TypeScript besides its tests. The order follows wh
 
 If it misses these, the write-up says why, and worker threads in JavaScript are looked at again.
 
-**1. The document and ops:** document lines, the cell store, the schema model, ops with their inverses, rebase and reconcile.
+**1. The document and ops:** document lines, the cell store, the schema model, ops with their inverses, rebase and reconcile. **Done** ([below](#step-1-the-document-and-ops)).
 
 **2. The formula engine:** a compact form for formulas that can't be shared (S4), parsing, references, recalculation, the function library, saved values.
 
@@ -68,6 +68,54 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 **6. The CLI, MCP and the web,** and the TypeScript core is removed.
 
 Cell search can't come sooner than step 2: it finds computed values as well as text, so it needs the engine.
+
+## Step 1: the document and ops
+
+`rust/` holds three crates: `core`, `node` (the binding) and `cli` (the debug command line).
+
+```
+npm run rust                                        # build all three; needs Rust (rustup.rs)
+npx vitest run packages/core/src/testing/rust.test.ts   # the two cores on random edits; RUNS=40000 for longer
+node --expose-gc --max-old-space-size=20000 packages/core/bench/rust.bench.ts 2000000
+rust/target/release/sapwood-rust                    # look into a document, apply ops, compare two
+```
+
+Without Rust the tests are skipped. CI builds it and runs them all, on Linux.
+
+**Compared with TypeScript:** every kind of op, applied and refused, with the same messages; inverses; rebases with every kind of conflict, settled at random; reconcile; KRBSG with every entity, type and field renamed; and the generated project at 2M rows (16M cells, 20% formulas). All the same, the documents' lines byte for byte. On that project, with 12 threads, beside TypeScript on the same machine:
+
+| | TypeScript | Rust |
+|---|---|---|
+| Read the document | 18.3 s | 3.5 s |
+| Memory for it | 1,574 MB | 472 MB |
+| 5,000 edits | 2.3 s | 78 ms |
+| Insert 100,000 rows | 1.1 s | 77 ms |
+| Rename an ID | 1.9 s | 0.6 s |
+| Rebase 3,000 edits over 3,000 | 57.5 s | 2.0 s |
+| Reconcile | 176 s | 2.9 s |
+
+One run of each. Rust's times include reading the ops from JSON and writing the inverse.
+
+**Faults this found in the TypeScript core,** fixed there too:
+
+- Removing a data sheet's column A or B (undoing its insert) while others came after it could not be undone. It's refused now; with every column after them they still go, and come back.
+- Rebase crashed when one side discarded an experiment, the other changed a sheet of one of its arms, and the change was kept. The experiment, or its arm, comes back now.
+- Reconcile, which restoring a branch to an earlier commit uses, looked through a sheet's whole row order for every row.
+
+**Differences that stay,** as they say nothing about the document:
+
+- The order in which a list of cells, formats or row flags comes, where TypeScript gives the order they happened to be written in. So too the order of cell conflicts, and which of several full cells a refused purge names.
+- Equal formats with their keys in another order: TypeScript writes them all as the first it saw, Rust each as given.
+- The wording of JSON errors.
+
+**Limits of its own:**
+
+- JSON nested more than 10,000 deep is refused, with room on the stack for all that's allowed.
+- **Text with half a surrogate pair** (broken UTF-16, which JavaScript strings can hold and UTF-8 can't) is refused with an error. To settle before step 4, when Rust is first fed real projects: whether to replace it on the way in, in both cores.
+
+**Left for later steps:** the schema's own issues, and overrides (`field@condition`) in the resolved schema (step 3); history, schema differences and change checks (`history.ts`, `schemaDiff.ts`, `check.ts`), with the reads and writes that use them.
+
+**Agents** get the command line, whose output is JSON. The crates have no MCP server of their own: they aren't a program, and Sapwood's MCP server will run on them.
 
 ## Shipping it
 

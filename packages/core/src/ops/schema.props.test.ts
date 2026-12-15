@@ -15,128 +15,15 @@ import { loadProject } from "../project/load.ts";
 import { Project, type Edit } from "../project/project.ts";
 import { keepValidation, putBackValidation, releaseValidation, validate } from "../project/validate.ts";
 import { canonDoc, cloneDoc, splitCellKey, type Doc } from "./doc.ts";
-import { applyOp, OpError, type Op } from "./ops.ts";
+import { applyOp, type Op } from "./ops.ts";
 import { conflictId, rebase, type Conflict, type Side } from "./rebase.ts";
 import { reconcile } from "./reconcile.ts";
+import { int, type Gen } from "../testing/edits.ts";
+import { genEdit, genSchemaOps as genOps, ROWS, SCHEMA, schemaStart as start, task, TYPES } from "../testing/schemaEdits.ts";
 import { isSection, LIST_KEYS, propsOf, schemaNodes } from "./schema.ts";
 
 const RUNS = Number(process.env.RUNS ?? 300);
-type Gen = fc.GeneratorValue;
-const int = (g: Gen, max: number): number => g(fc.integer, { min: 0, max });
-const pick = <T,>(g: Gen, xs: readonly T[]): T => xs[int(g, xs.length - 1)]!;
 const prop = (name: string, body: (g: Gen) => void) => it(name, () => fc.assert(fc.property(fc.gen(), body), { numRuns: RUNS }), 600_000);
-
-const SCHEMA = `
-enums:
-  Element: { members: [kinetic, fire, ice] }
-structs:
-  Cost: { fields: { currency: string, amount: int } }
-  Box: { fields: { w: float } }
-  Circle: { fields: { r: float } }
-unions:
-  Shape: { variants: [Box, Circle] }
-traits:
-  Visual: { fields: { sprite: string } }
-types:
-  Weapon:
-    traits: [Visual]
-    fields:
-      damage: float
-      element: { type: "enum<Element>", default: fire }
-      main: "ref<Projectile>"
-      cost: "struct<Cost>"
-      shape: "union<Shape>"
-  Projectile: { fields: { speed: float } }
-  GameConfig: { singleton: true, fields: { lives: int, revive: "struct<Cost>" } }
-`;
-
-const ROWS = [
-  ["Weapon", "blaster", "b.png", "3", "fire", "bolt", '{"currency": "gold", "amount": 5}', '{"kind": "Box", "w": 2}'],
-  ["#Weapon", "old", "", "1", "ice"],
-  ["Projectile", "bolt", "5"],
-  ["GameConfig"],
-  [".revive.amount", "4"],
-  ["Projectile", "dart", "=C3*2"],
-];
-
-const start = (() => {
-  const p = loadProject(SCHEMA, { sheets: [{ name: "S", rows: ROWS }, { name: "N", kind: "scratch", rows: [['=ENTITY("bolt").speed']] }] }).project;
-  return cloneDoc(p.doc);
-})();
-
-const NAMES = ["x", "y", "speed", "w"];
-const TYPENAMES = ["Alpha", "Beta", "Projectile"];
-// Members are matched by name when lists merge, so a task that removes `fire` and then
-// renames `ice` to `fire` can't be told apart from one that kept `fire`. New names here
-// never reuse the base's.
-const MEMBERS = ["acid", "void"];
-const RENAMED = ["blaze", "frost"];
-const TYPES = ["float", "int", "string", "enum<Element>", "ref<Projectile>", "list<ref<Projectile>>"];
-
-/** One random edit through the project API, or null when it doesn't apply here. */
-function genEdit(g: Gen, p: Project, types: readonly string[] = TYPES): Edit | null {
-  const s = p.doc.schema;
-  const owners = [...s.types, ...s.traits, ...s.structs];
-  // Half the time, Projectile: so both sides often touch the same fields and conflict.
-  const owner = (int(g, 1) && owners.find((o) => o.id === "t2")) || pick(g, owners);
-  const field = owner.fields.length ? pick(g, owner.fields) : null;
-  const named = [...s.types, ...s.structs, ...s.enums, ...s.traits, ...s.unions];
-  const sheet = p.sheetId("S");
-  try {
-    switch (pick(g, ["addField", "removeField", "setField", "setField", "renameField", "renameType", "members", "renameMember", "removeDef", "addDef", "cell", "cell"] as const)) {
-      case "addField":
-        return p.addField(owner.name, { name: pick(g, NAMES), type: pick(g, types) }, field && int(g, 1) ? field.name : undefined);
-      case "removeField":
-        return field && p.removeField(owner.name, field.name);
-      case "setField":
-        return field && p.setField(owner.name, field.name, pick(g, [{ min: int(g, 3) }, { min: null }, { type: pick(g, types) }, { description: pick(g, ["a", "b"]) }]));
-      case "renameField":
-        return field && p.renameField(owner.name, field.name, pick(g, NAMES));
-      case "renameType":
-        return p.renameType(pick(g, named).name, pick(g, TYPENAMES));
-      case "members": {
-        const e = s.enums[0];
-        if (!e) return null;
-        // Lists merge by name, so a member listed twice (a schema error anyway) isn't generated.
-        const fresh = MEMBERS.filter((x) => !e.members.some((m) => m.name === x));
-        const add = int(g, 1) === 1 && fresh.length > 0;
-        const members = add ? [...e.members, { name: pick(g, fresh) }] : e.members.filter((_, i) => i !== int(g, e.members.length));
-        return p.setDef(e.name, { members });
-      }
-      case "renameMember": {
-        const e = s.enums[0];
-        return e && e.members.length ? p.renameEnumMember(e.name, pick(g, e.members).name, pick(g, RENAMED)) : null;
-      }
-      case "removeDef":
-        return p.removeDef(pick(g, named).name);
-      case "addDef":
-        return p.addDef("types", { name: pick(g, TYPENAMES), traits: [], fields: [{ name: "hp", type: "int" }] });
-      case "cell":
-        return p.set(sheet, `${pick(g, ["A", "B", "C", "D", "E"])}${1 + int(g, 7)}`, pick(g, ["", "Weapon", "Projectile", "fire", "ice", "acid", "bolt", "7"]));
-    }
-  } catch (e) {
-    // Edits refused as they stand: an op that doesn't apply, or a name the API can't find.
-    if (e instanceof OpError || /^(No |.* has no field|.* already has a field|.* can't have fields|Use rename)/.test((e as Error).message)) return null;
-    throw e;
-  }
-}
-
-function task(doc: Doc, salt: string): Project {
-  const p = Project.fromDoc(cloneDoc(doc));
-  p.wb.idSalt = salt;
-  return p;
-}
-
-function genOps(g: Gen, doc: Doc, salt: string, max = 5): { p: Project; edits: Edit[]; ops: Op[] } {
-  const p = task(doc, salt);
-  const edits: Edit[] = [];
-  for (let i = int(g, max); i > 0; i--) {
-    const e = genEdit(g, p);
-    if (e) edits.push(e);
-    if (int(g, 2) === 0) validate(p); // what validation keeps must survive schema edits
-  }
-  return { p, edits, ops: edits.flatMap((e) => e.ops) };
-}
 
 /** Every formula's value, for comparing an engine kept up to date with one built afresh. */
 const formulaValues = (p: Project): string[] => {

@@ -1,0 +1,17 @@
+//! Sapwood's core in Rust (docs/rust-core.md). TypeScript's core is the specification: this does
+//! what it does, and packages/core/src/testing/rust.test.ts compares the two. No I/O, and no need of threads.
+
+pub mod apply;
+pub mod axis;
+pub mod doc;
+pub mod grid;
+pub mod json;
+pub mod lines;
+pub mod op;
+pub mod rebase;
+pub mod reconcile;
+pub mod rename;
+pub mod resolve;
+pub mod schema;
+pub mod share;
+pub mod text;

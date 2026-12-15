@@ -486,7 +486,7 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 
 ## Phase 7: The Rust core
 
-Planned (2026-12-14): core rewritten in Rust behind the same API, for threads and memory at 2M rows. The spike is done and says go on ([S4](spikes/S4-rust-core.md)). The plan, its steps and what each must show: [rust-core.md](rust-core.md).
+Planned (2026-12-14): core rewritten in Rust behind the same API, for threads and memory at 2M rows. The spike said go on ([S4](spikes/S4-rust-core.md)), and step 1, the document and ops, is done (2026-12-15). The plan, its steps and what each must show: [rust-core.md](rust-core.md).
 
 ## Stretch and later
 

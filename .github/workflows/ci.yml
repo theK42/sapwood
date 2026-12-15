@@ -29,8 +29,29 @@ jobs:
       - run: npm test
       - run: node packages/sapwood/check.ts
 
+  # The Rust core (docs/rust-core.md): its own tests, as WebAssembly, and against the TypeScript
+  # one. Nothing that's shipped uses it yet.
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          check-latest: true
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown && rustup default stable
+      - run: npm run rust
+      - run: cargo clippy --workspace --release -- -D warnings && cargo test --release && cargo build --release -p sapwood-core --target wasm32-unknown-unknown --no-default-features
+        working-directory: rust
+      - run: npx vitest run packages/core/src/testing/rust.test.ts
+        env:
+          SAPWOOD_RUST: "1"
+      - run: node --expose-gc packages/core/bench/rust.bench.ts 50000
+
   image:
-    needs: check
+    needs: [check, rust]
     runs-on: ubuntu-latest
     permissions:
       contents: read
