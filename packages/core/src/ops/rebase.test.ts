@@ -8,7 +8,7 @@ import { validate } from "../project/validate.ts";
 import { parseSchema } from "../schema/yaml.ts";
 import { canonDoc, cellKey, cloneDoc, emptyDoc, liveIds, type Doc } from "./doc.ts";
 import { CellStore } from "./cellstore.ts";
-import { applyOps, type Op } from "./ops.ts";
+import { applyOp, applyOps, type Op } from "./ops.ts";
 import { conflictId, rebase } from "./rebase.ts";
 
 const SCHEMA = parseSchema(`
@@ -249,6 +249,25 @@ describe("two tasks on KRBSG", () => {
     expect(root.types.Sprite.spr_ship).toMatchObject({ width: 48, height: 48 });
     // Both rows were appended after row 2: theirs landed first, so it comes first.
     expect([head.engine.get(weapons, "B3"), head.engine.get(weapons, "B4")]).toEqual(["Laser", "Cannon"]);
+  });
+
+  it("brings back an experiment theirs discarded with a sheet of its arm that mine changed", () => {
+    const base = loadProject("types:\n  T: { fields: { n: int } }\n", { sheets: [{ name: "S", rows: [["T", "a", 1]] }] }).project.doc;
+    for (const op of [
+      { kind: "createExperiment", experiment: "x", name: "price", state: "draft", arms: [{ id: "xa", name: "cheap" }] },
+      { kind: "createSheet", sheet: "arm", name: "A", pack: "xa", sheetKind: "arm" },
+      { kind: "insert", sheet: "arm", axis: "col", after: null, ids: ["c1", "c2"] },
+    ] as Op[]) applyOp(base, op);
+    const mine: Op[] = [{ kind: "insert", sheet: "arm", axis: "row", after: null, ids: ["r1"] }];
+    const keep = (theirs: Op[]) => rebase(base, theirs, mine, () => "mine");
+    const gone = keep([{ kind: "removeSheet", sheet: "arm" }, { kind: "removeExperiment", experiment: "x" }]);
+    expect(gone.conflicts.map((c) => c.kind)).toEqual(["sheetDeleted"]);
+    expect(gone.state.experiments).toEqual(base.experiments);
+    expect(gone.state.sheets.get("arm")!.rows.order).toEqual(["r1"]);
+    // Only the arm, when the experiment is still there.
+    const arm = keep([{ kind: "removeSheet", sheet: "arm" }, { kind: "setExperiment", experiment: "x", arms: [{ id: "xb", name: "dear" }] }]);
+    expect(arm.conflicts.map((c) => c.kind)).toEqual(["sheetDeleted"]);
+    expect(arm.state.experiments.get("x")!.arms.map((a) => a.id)).toEqual(["xb", "xa"]);
   });
 });
 

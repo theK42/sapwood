@@ -419,13 +419,22 @@ export function rebase(base: Doc, theirs: readonly Op[], mine: readonly Op[], re
       conflicts.push({ kind: "op", op, message: e.message });
     }
   };
+  /** An experiment's arm (§15.6) theirs discarded, with its experiment if that's gone too. */
+  const armBack = (arm: string) => {
+    const x = [...base.experiments.values()].find((x) => x.arms.some((a) => a.id === arm))!;
+    const now = cur.experiments.get(x.id);
+    const was = siblingBefore(base.experiments, x.id, () => true);
+    if (!now) tryEmit({ kind: "createExperiment", experiment: x.id, name: x.name, state: x.state, arms: x.arms, ...(was === null || cur.experiments.has(was) ? { after: was } : {}) });
+    else if (!now.arms.some((a) => a.id === arm)) tryEmit({ kind: "setExperiment", experiment: x.id, arms: [...now.arms, x.arms.find((a) => a.id === arm)!] });
+  };
   const sheetDrop = new Set([...T.sheetsDeleted].filter((id) => !sheetBack.includes(id)));
   // Sheets theirs removed that mine keeps come back first, as they were in the base, in their
-  // old place (their packs too, if theirs removed those).
+  // old place (their packs or experiments too, if theirs removed those).
   for (const id of sheetBack) {
     const b = base.sheets.get(id)!;
+    if (b.kind === "arm") armBack(b.pack);
     const chain: PackId[] = [];
-    for (let p: PackId | null = b.pack; p !== null && !cur.packs.has(p); p = base.packs.get(p)?.parent ?? null) chain.unshift(p);
+    for (let p: PackId | null = b.pack; p !== null && b.kind !== "arm" && !cur.packs.has(p); p = base.packs.get(p)?.parent ?? null) chain.unshift(p);
     for (const p of chain) {
       const bp = base.packs.get(p)!;
       tryEmit({ kind: "createPack", pack: p, name: bp.name, parent: bp.parent! });
@@ -539,8 +548,9 @@ export function rebase(base: Doc, theirs: readonly Op[], mine: readonly Op[], re
           (op.axis === "col" && [...s.layouts.values()].some((l) => l.some((c) => c.col === id)));
         const purge = present.filter((id) => !busy(id) && !a.dead.has(id));
         const del = present.filter((id) => busy(id) && !a.dead.has(id));
-        if (purge.length) emit({ ...op, ids: purge });
-        if (del.length) emit({ kind: "delete", sheet: op.sheet, axis: op.axis, ids: del });
+        // Not if they're columns A and B, with others after them on the head.
+        if (purge.length) tryEmit({ ...op, ids: purge });
+        if (del.length) tryEmit({ kind: "delete", sheet: op.sheet, axis: op.axis, ids: del });
         break;
       }
       case "restore": {

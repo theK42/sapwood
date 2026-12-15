@@ -178,6 +178,8 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
         if (!hasId(a, id)) throw new OpError(`purge: no ${id}`);
         if (a.dead.has(id)) throw new OpError(`purge: ${id} is deleted; restore it first`);
       }
+      const sys = op.axis === "col" ? systemCols(s).findIndex((id) => ids.has(id)) : -1;
+      if (sys >= 0 && a.order.slice(sys).some((id) => !ids.has(id))) throw new OpError("purge: columns A and B of a data sheet can't be removed while there are columns after them");
       const side = op.axis === "row" ? 0 : 1;
       // By the cells' columns and rows, not every cell (a column added to every sheet of a large type, and taken back).
       const full = s.cells.cellOn(side, ids);
@@ -188,7 +190,8 @@ export function applyPlain(doc: Doc, op: Op): Op[] {
       // The purged IDs need not be contiguous (a rebase may have put rows between them),
       // so the inverse re-inserts each after its own predecessor.
       const inverse: Op[] = [];
-      for (const id of op.ids) {
+      // Columns from the last, so A and B come back before those after them.
+      for (const id of op.axis === "col" ? [...ids].sort((x, y) => posIn(a, y) - posIn(a, x)) : ids) {
         const i = posIn(a, id);
         inverse.unshift({ kind: "insert", sheet: op.sheet, axis: op.axis, after: i > 0 ? a.order[i - 1]! : null, ids: [id] });
         takeOut(a, id);

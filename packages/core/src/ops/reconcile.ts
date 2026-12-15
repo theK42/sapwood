@@ -7,7 +7,7 @@
 // change since, one by one.
 
 import { contentKey, stableJson } from "../formula/content.ts";
-import { axisOf, cloneDoc, isLive, siblingBefore, splitCellKey, type Doc } from "./doc.ts";
+import { axisOf, cloneDoc, hasId, isLive, siblingBefore, splitCellKey, type Doc } from "./doc.ts";
 import { applyOp, OpError, type Op } from "./ops.ts";
 import { propsOf, schemaNodes, siblings, type SchemaParent } from "./schema.ts";
 
@@ -76,7 +76,7 @@ export function reconcile(from: Doc, to: Doc): Op[] | null {
         const want = axisOf(t, axis).order;
         const wanted = new Set(want);
         want.forEach((id, i) => {
-          if (!axisOf(s(), axis).order.includes(id)) emit({ kind: "insert", sheet: sh, axis, after: i ? want[i - 1]! : null, ids: [id] });
+          if (!hasId(axisOf(s(), axis), id)) emit({ kind: "insert", sheet: sh, axis, after: i ? want[i - 1]! : null, ids: [id] });
         });
         for (const id of axisOf(s(), axis).order) if (!wanted.has(id)) extra[axis].add(id);
         // Keep the longest run already in order; move the rest, each after its predecessor.

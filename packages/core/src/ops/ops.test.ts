@@ -113,6 +113,19 @@ describe("edits are ops, and every op has an exact inverse", () => {
     expect(text(p, "Sprites", "E2")).toBe("40");
   });
 
+  it("purges columns A and B only with every column after them, and brings them back", () => {
+    const doc = cloneDoc(krbsg().doc);
+    applyOp(doc, { kind: "createSheet", sheet: "new", name: "New", pack: "root", sheetKind: "data" });
+    const before = cloneDoc(doc);
+    const back = applyOp(doc, { kind: "insert", sheet: "new", axis: "col", after: null, ids: ["a", "b", "c"] });
+    const full = cloneDoc(doc);
+    for (const ids of [["a"], ["b"], ["a", "b"]]) expect(() => applyOp(doc, { kind: "purge", sheet: "new", axis: "col", ids })).toThrow(/columns A and B/);
+    const again = back.flatMap((op) => applyOp(doc, op));
+    expect(docsEqual(doc, before)).toBe(true);
+    for (const op of again) applyOp(doc, op);
+    expect(docsEqual(doc, full)).toBe(true);
+  });
+
   it("purging rows or columns needs them empty", () => {
     const p = krbsg();
     const s = p.sheetId("Sprites");
