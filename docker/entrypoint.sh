@@ -7,6 +7,11 @@ set -e
 
 serve="node /app/packages/server/src/main.ts serve"
 
+# With the database in Postgres, there's no file that lasts for Litestream to copy.
+case "$SAPWOOD_DB" in
+  postgres://* | postgresql://*) exec $serve "$@" ;;
+esac
+
 if [ -z "$SAPWOOD_LITESTREAM_URL" ]; then
   exec $serve "$@"
 fi

@@ -6,6 +6,7 @@
 
 import type { Sapwood, ValidationProgress } from "@thek42/sapwood-core";
 import { allowed, type Auth, type Principal } from "./auth.ts";
+import { NotSaved } from "./db.ts";
 import type { Repo, RepoEvent } from "./repo.ts";
 
 /** What a client gets: a repo event, a validation count, or the hello it starts with. */
@@ -84,7 +85,30 @@ export class Events {
 
   private send(branch: string, m: EventMessage): void {
     const text = JSON.stringify(m);
-    for (const l of this.listeners) if (this.reaches(l, branch)) l.send(text);
+    const tell = () => {
+      for (const l of this.listeners) if (this.reaches(l, branch)) l.send(text);
+    };
+    // What isn't sure to last yet (Repo.durable) is said once it is, and what comes after it waits its turn.
+    if (!this.unsaved && !this.repo.durable()) return tell();
+    const turn: Promise<void> = (this.unsaved ?? Promise.resolve()).then(() => this.saved()).then((ok) => {
+      if (ok) tell();
+      if (this.unsaved === turn) this.unsaved = null;
+    });
+    this.unsaved = turn;
+  }
+
+  /** The last message waiting until what it says is saved. */
+  private unsaved: Promise<void> | null = null;
+
+  /** Once every change made is saved, however long that takes; false if it never will be. */
+  private async saved(): Promise<boolean> {
+    for (;;)
+      try {
+        await this.repo.durable();
+        return true;
+      } catch (e) {
+        if (!(e instanceof NotSaved) || e.final) return false;
+      }
   }
 
   private heard(e: RepoEvent): void {

@@ -1,14 +1,17 @@
 // The sapwood-server command: set up a server's database, add users, make tokens, serve.
 // These run on the server's machine, with direct access to the database file.
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { Hono } from "hono";
 import { docFromAnyLines, docsEqual, Sapwood, SAPWOOD_VERSION, type TransformLoader } from "@thek42/sapwood-core";
 import { definitionFileDoc, readLinesSync, transformLoader } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
+import { isPostgres, PgMirror, shown, type PostgresOptions } from "./postgres.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
 import { Oidc, type OidcConfig } from "./oidc.ts";
 import { Events } from "./events.ts";
@@ -20,9 +23,21 @@ export interface AdminIo {
   env: Record<string, string | undefined>;
   out(line: string): void;
   err(line: string): void;
+  /** End the process, when a server can't go on (default process.exit). */
+  exit?(code: number): void;
   /** Where the files the server ships with are, when it doesn't run from the monorepo's source (the npm package). */
   files?: AdminFiles;
 }
+
+/** A server that's running, or (with Postgres) getting ready to. */
+export interface Running {
+  /** Stop: with Postgres, once everything is saved there. */
+  close(): void | Promise<void>;
+  /** With Postgres: once it answers requests. */
+  ready?: Promise<void>;
+}
+
+type Result = number | Running;
 
 export interface AdminFiles {
   /** The built web app's folder. */
@@ -55,7 +70,16 @@ const HELP = `Usage: sapwood-server <command> [options]
                          To restore: stop the server, delete the database's -wal and -shm
                          files, put the copy in its place, and start it again
 
-Every command takes --db <file> (default: $SAPWOOD_DB, else ./sapwood.sqlite).
+  copy <postgres url>    Copy a SQLite database (--db) into Postgres, to serve it from there:
+                         one with no project in it yet. Stop the server first
+
+Every command takes --db <file> (default: $SAPWOOD_DB, else ./sapwood.sqlite), or
+--db postgres://<user>:<password>@<host>/<database> to keep everything in Postgres. Then the
+server needs no disk that lasts: it works on a copy in the temporary folder (or
+$SAPWOOD_WORK_DIR), and says a change is saved once Postgres has it. The tables go in the
+schema sapwood, or $SAPWOOD_DB_SCHEMA. One server runs on a database at a time: another
+waits for it to stop. init, user and token need it stopped; backup doesn't, and makes a
+SQLite file.
 sapwood-server --version gives Sapwood's version.
 
 GitHub sign-in needs a GitHub OAuth app, with its device flow enabled. serve reads:
@@ -122,22 +146,41 @@ function builtWeb(files: AdminFiles | undefined): string | null {
   return existsSync(join(dir, "index.html")) ? dir : null;
 }
 
-/** Run one command. Returns the exit status (0 done, 1 failed, 2 typed wrong), or the running server for `serve`. */
-export function runAdmin(argv: string[], io: AdminIo): number | { close(): void } {
+/** Say what went wrong, for the exit status. */
+function failed(e: unknown, io: AdminIo): number {
+  if (e instanceof Usage) {
+    io.err(`sapwood-server: ${e.message}`);
+    io.err("Run sapwood-server help for the commands.");
+    return 2;
+  }
+  io.err(`sapwood-server: ${(e as Error).message || (e as { code?: string }).code}`); // (a refused connection has only a code)
+  return 1;
+}
+
+/**
+ * Run one command. Returns the exit status (0 done, 1 failed, 2 typed wrong), or the running
+ * server for `serve`. A promise of the status, for a command on Postgres.
+ */
+export function runAdmin(argv: string[], io: AdminIo): Result | Promise<Result> {
   try {
-    return admin(argv, io);
+    const r = admin(argv, io);
+    return r instanceof Promise ? r.catch((e) => failed(e, io)) : r;
   } catch (e) {
-    if (e instanceof Usage) {
-      io.err(`sapwood-server: ${e.message}`);
-      io.err("Run sapwood-server help for the commands.");
-      return 2;
-    }
-    io.err(`sapwood-server: ${(e as Error).message}`);
-    return 1;
+    return failed(e, io);
   }
 }
 
-function admin(argv: string[], io: AdminIo): number | { close(): void } {
+/** runAdmin as a process: its exit status, and stopping a server when asked to. */
+export async function mainAdmin(argv: string[], io: AdminIo): Promise<void> {
+  const r = await runAdmin(argv, io);
+  if (typeof r === "number") {
+    process.exitCode = r;
+    return;
+  }
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => void Promise.resolve(r.close()).finally(() => process.exit()));
+}
+
+function admin(argv: string[], io: AdminIo): Result | Promise<Result> {
   const [cmd, ...rest] = argv;
   const parse = (args: string[], options: NonNullable<Parameters<typeof parseArgs>[0]>["options"] = {}) => {
     try {
@@ -149,14 +192,47 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       throw new Usage((e as Error).message);
     }
   };
+  const which = (v: Record<string, unknown>) => (v.db as string | undefined) ?? io.env.SAPWOOD_DB ?? "sapwood.sqlite";
+  const postgres = (url: string): PostgresOptions => {
+    const o: PostgresOptions = { url, log: io.out };
+    if (io.env.SAPWOOD_DB_SCHEMA) o.schema = io.env.SAPWOOD_DB_SCHEMA;
+    if (io.env.SAPWOOD_WORK_DIR) o.workDir = resolve(io.cwd, io.env.SAPWOOD_WORK_DIR);
+    return o;
+  };
   const open = (v: Record<string, unknown>) => {
-    const db = new Db(resolve(io.cwd, (v.db as string | undefined) ?? io.env.SAPWOOD_DB ?? "sapwood.sqlite"));
+    const db = new Db(resolve(io.cwd, which(v)));
     const m = db.migrated;
     if (m && m.from > 0) {
       io.out(`Moved the database from version ${m.from} to ${m.to}: ${m.steps.join("; ")}.`);
       if (m.backup) io.out(`A copy from before is in ${m.backup}.`);
     }
     return db;
+  };
+  /** Do a command's work on the database, and close it: at once on a file; on Postgres, done once it's all there. */
+  const using = (v: Record<string, unknown>, work: (db: Db) => void): number | Promise<number> => {
+    if (isPostgres(which(v)))
+      return (async () => {
+        const db = await PgMirror.open({ ...postgres(which(v)), noWait: true });
+        // Said once it's saved.
+        const lines: string[] = [];
+        const out = io.out;
+        try {
+          io = { ...io, out: (l) => lines.push(l) };
+          work(db);
+          await db.durable();
+        } finally {
+          await db.mirror!.close();
+        }
+        for (const l of lines) out(l);
+        return 0;
+      })();
+    const db = open(v);
+    try {
+      work(db);
+    } finally {
+      db.close();
+    }
+    return 0;
   };
   const read = (f: unknown) => readFileSync(resolve(io.cwd, f as string), "utf8");
 
@@ -187,18 +263,14 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
           : p.values.from === undefined
           ? Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), { sheets: [] }).doc
           : definitionFileDoc(p.values.schema === undefined ? "" : read(p.values.schema), resolve(io.cwd, p.values.from as string));
-      const db = open(p.values);
-      try {
+      return using(p.values, (db) => {
         const repo = new Repo(db);
         if (repo.initialized) throw new RepoError("exists", "This database already has a project");
         const auth = new Auth(db);
         const u = auth.addUser(p.values.admin as string, "admin", "sapwood-server");
         const c = repo.init(doc, u.login);
         io.out(`Started the project on main (commit ${c.id}), with ${u.login} as Admin. Next: sapwood-server token ${u.login} --name <name>`);
-      } finally {
-        db.close();
-      }
-      return 0;
+      });
     }
 
     case "backup": {
@@ -206,6 +278,31 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       const [file, extra] = p.positionals;
       if (file === undefined || extra !== undefined) throw new Usage("Expected backup <file>");
       const target = resolve(io.cwd, file);
+      if (isPostgres(which(p.values))) {
+        if (existsSync(target)) throw new Error(`${target} exists already: back up to a new file`);
+        return (async () => {
+          const db = await PgMirror.read(postgres(which(p.values)), target);
+          const check = db.one<{ integrity_check: string }>("PRAGMA integrity_check")!.integrity_check;
+          db.close();
+          if (check !== "ok") throw new Error(`The copy failed SQLite's integrity check: ${check}`);
+          io.out(`Copied the database from Postgres to ${target} (${(statSync(target).size / 1e6).toFixed(1)} MB), a SQLite database a server can serve.`);
+          if (p.values.verify) {
+            // Against Postgres, read again.
+            const dir = mkdtempSync(join(tmpdir(), "sapwood-verify-"));
+            try {
+              const again = await PgMirror.read(postgres(which(p.values)), join(dir, "again.sqlite"));
+              try {
+                io.out(verifyBackup(again, target));
+              } finally {
+                again.close();
+              }
+            } finally {
+              rmSync(dir, { recursive: true, force: true });
+            }
+          }
+          return 0;
+        })();
+      }
       const db = open(p.values);
       try {
         db.backupTo(target);
@@ -223,14 +320,11 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       const p = parse(args, { role: { type: "string" } });
       const [login] = p.positionals;
       if (login === undefined || !isRole(p.values.role)) throw new Usage("Expected user add <login> --role <viewer|editor|developer|admin>");
-      const db = open(p.values);
-      try {
-        const u = new Auth(db).addUser(login, p.values.role, "sapwood-server");
+      const role = p.values.role;
+      return using(p.values, (db) => {
+        const u = new Auth(db).addUser(login, role, "sapwood-server");
         io.out(`Added ${u.login} as ${u.role}.`);
-      } finally {
-        db.close();
-      }
-      return 0;
+      });
     }
 
     case "token": {
@@ -252,14 +346,29 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       if (p.values["read-only"]) scopes.readOnly = true;
       if (p.values["no-land"]) scopes.noLand = true;
       if (p.values.branch) scopes.branches = p.values.branch as string[];
-      const db = open(p.values);
-      try {
+      return using(p.values, (db) => {
         const { token } = new Auth(db).createToken(login, { name: p.values.name as string, scopes, expires: (p.values.expires as string | undefined) ?? null }, "sapwood-server");
         io.out(token);
-      } finally {
-        db.close();
-      }
-      return 0;
+      });
+    }
+
+    case "copy": {
+      const p = parse(rest);
+      const [url, extra] = p.positionals;
+      if (url === undefined || extra !== undefined || !isPostgres(url)) throw new Usage("Expected copy <postgres url>");
+      if (isPostgres(which(p.values))) throw new Usage("copy is from a SQLite database: pass --db <file>");
+      if (!existsSync(resolve(io.cwd, which(p.values)))) throw new Error(`No database ${resolve(io.cwd, which(p.values))}`);
+      return (async () => {
+        const db = open(p.values);
+        try {
+          if (!new Repo(db).initialized) throw new RepoError("state", "This database has no project to copy");
+          await PgMirror.copy(db, postgres(url));
+          io.out(`Copied the database to Postgres (${shown(url)}). Serve it with --db, or $SAPWOOD_DB, set to that URL.`);
+        } finally {
+          db.close();
+        }
+        return 0;
+      })();
     }
 
     case "serve": {
@@ -313,48 +422,116 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
         if (!existsSync(dir)) throw new Usage(`No plugins folder ${dir}`);
         plugins = transformLoader(dir, { confined: true });
       }
-      const db = open(p.values);
-      const repo = new Repo(db, plugins ? { plugins } : {});
-      if (!repo.initialized && io.env.SAPWOOD_INIT_ADMIN) {
-        // First start on a host with no shell (a container): set up from the environment.
-        const kind = io.env.SAPWOOD_INIT_PROJECT ?? "empty";
-        if (kind !== "empty" && kind !== "krbsg") {
-          db.close();
-          throw new Usage(`$SAPWOOD_INIT_PROJECT is empty or krbsg (got ${kind})`);
+      /** Serve a database that's open: what answers requests, and how to stop it. */
+      const start = (db: Db): { app: ReturnType<typeof createApp>; events: Events; say(): void } => {
+        const repo = new Repo(db, plugins ? { plugins } : {});
+        if (!repo.initialized && io.env.SAPWOOD_INIT_ADMIN) {
+          // First start on a host with no shell (a container): set up from the environment.
+          const kind = io.env.SAPWOOD_INIT_PROJECT ?? "empty";
+          if (kind !== "empty" && kind !== "krbsg") {
+            throw new Usage(`$SAPWOOD_INIT_PROJECT is empty or krbsg (got ${kind})`);
+          }
+          const s = kind === "krbsg" ? Sapwood.load(...sample(io.files)) : Sapwood.load("", { sheets: [] });
+          const u = new Auth(db).addUser(io.env.SAPWOOD_INIT_ADMIN, "admin", "sapwood-server");
+          const c = repo.init(s.doc, u.login);
+          io.out(`Started the project on main (commit ${c.id}, ${kind === "krbsg" ? "the KRBSG sample" : "empty"}), with ${u.login} as Admin.`);
         }
-        const s = kind === "krbsg" ? Sapwood.load(...sample(io.files)) : Sapwood.load("", { sheets: [] });
-        const u = new Auth(db).addUser(io.env.SAPWOOD_INIT_ADMIN, "admin", "sapwood-server");
-        const c = repo.init(s.doc, u.login);
-        io.out(`Started the project on main (commit ${c.id}, ${kind === "krbsg" ? "the KRBSG sample" : "empty"}), with ${u.login} as Admin.`);
-      }
-      if (!repo.initialized) {
-        db.close();
-        throw new RepoError("state", "This database has no project: run sapwood-server init first, or set $SAPWOOD_INIT_ADMIN for the server to start one");
-      }
-      const signup = io.env.SAPWOOD_SIGNUP_ROLE;
-      if (signup !== undefined && signup !== "" && !(isRole(signup) && signup !== "admin")) {
-        db.close();
-        throw new Usage(`$SAPWOOD_SIGNUP_ROLE is viewer, editor or developer (got ${signup})`);
-      }
-      const auth = new Auth(db, { signupRole: signup ? (signup as Role) : null });
-      const events = new Events(repo, auth);
-      const server = listen(createApp(repo, auth, { ...options, events }), { port, hostname });
-      io.out(`Serving the Sapwood API on http://${hostname}:${port}/api`);
-      io.out(web !== null ? `The web app is on http://${hostname}:${port}/` : "The web app isn't built, so only the API is served: run npm run build:web in the Sapwood folder.");
-      if (options.oidc) io.out(`Single sign-on is on, as ${options.oidc.name}, with ${options.oidc.issuer}: the web, and sapwood login if it allows the device grant.`);
-      io.out(
-        !clientId
-          ? `GitHub sign-in is off ($SAPWOOD_GITHUB_CLIENT_ID isn't set)${options.oidc ? "." : ": people need tokens from sapwood-server token."}`
-          : `GitHub sign-in is on: sapwood login${options.github!.clientSecret ? ", and the web" : " (the web needs $SAPWOOD_GITHUB_CLIENT_SECRET too)"}.`,
-      );
-      if ((clientId || options.oidc) && auth.signupRole) io.out(`Sign-up is open: anyone who signs in becomes a ${auth.signupRole}.`);
-      if (io.env.SAPWOOD_BACKUP) io.out(`Backups: ${io.env.SAPWOOD_BACKUP}.`);
-      else io.out(`No backups are set up: sapwood-server backup makes one, or the Docker image can replicate with Litestream (${BACKUPS_DOC}). Set $SAPWOOD_BACKUP once they're in hand.`);
-      return {
-        close() {
-          events.stop();
-          server.close();
+        if (!repo.initialized) {
+          throw new RepoError("state", "This database has no project: run sapwood-server init first, or set $SAPWOOD_INIT_ADMIN for the server to start one");
+        }
+        const signup = io.env.SAPWOOD_SIGNUP_ROLE;
+        if (signup !== undefined && signup !== "" && !(isRole(signup) && signup !== "admin")) {
+          throw new Usage(`$SAPWOOD_SIGNUP_ROLE is viewer, editor or developer (got ${signup})`);
+        }
+        const auth = new Auth(db, { signupRole: signup ? (signup as Role) : null });
+        const events = new Events(repo, auth);
+        const app = createApp(repo, auth, { ...options, events });
+        const say = () => {
+          io.out(`Serving the Sapwood API on http://${hostname}:${port}/api`);
+          io.out(web !== null ? `The web app is on http://${hostname}:${port}/` : "The web app isn't built, so only the API is served: run npm run build:web in the Sapwood folder.");
+          if (options.oidc) io.out(`Single sign-on is on, as ${options.oidc.name}, with ${options.oidc.issuer}: the web, and sapwood login if it allows the device grant.`);
+          io.out(
+            !clientId
+              ? `GitHub sign-in is off ($SAPWOOD_GITHUB_CLIENT_ID isn't set)${options.oidc ? "." : ": people need tokens from sapwood-server token."}`
+              : `GitHub sign-in is on: sapwood login${options.github!.clientSecret ? ", and the web" : " (the web needs $SAPWOOD_GITHUB_CLIENT_SECRET too)"}.`,
+          );
+          if ((clientId || options.oidc) && auth.signupRole) io.out(`Sign-up is open: anyone who signs in becomes a ${auth.signupRole}.`);
+        };
+        return { app, events, say };
+      };
+
+      if (!isPostgres(which(p.values))) {
+        const db = open(p.values);
+        try {
+          const s = start(db);
+          const server = listen(s.app, { port, hostname });
+          s.say();
+          if (io.env.SAPWOOD_BACKUP) io.out(`Backups: ${io.env.SAPWOOD_BACKUP}.`);
+          else io.out(`No backups are set up: sapwood-server backup makes one, or the Docker image can replicate with Litestream (${BACKUPS_DOC}). Set $SAPWOOD_BACKUP once they're in hand.`);
+          return {
+            close() {
+              s.events.stop();
+              server.close();
+              db.close();
+            },
+          };
+        } catch (e) {
           db.close();
+          throw e;
+        }
+      }
+
+      // Postgres: reading the database takes a while, and so may another server letting go of it,
+      // so this listens from the start, and says it's starting until then. A host that stops the
+      // old server once the new one is healthy does so then, which is what this one waits for.
+      const starting = new Hono();
+      starting.get("/healthz", (c) => c.json({ ok: true, starting: true }));
+      starting.all("*", (c) => {
+        c.header("Retry-After", "2");
+        return c.json({ error: { code: "starting", message: "Sapwood is starting: try again in a moment" } }, 503);
+      });
+      let app: Pick<ReturnType<typeof createApp>, "fetch"> = starting;
+      const server = listen({ fetch: (...args) => app.fetch(...args) }, { port, hostname });
+      const stopping = new AbortController();
+      const exit = io.exit ?? ((code: number) => process.exit(code));
+      let running: { db: Db; events: Events } | null = null;
+      const pgOpts = postgres(which(p.values));
+      io.out(`The database is in Postgres (${shown(pgOpts.url)}).`);
+      const ready = (async () => {
+        try {
+          const db = await PgMirror.open({
+            ...pgOpts,
+            signal: stopping.signal,
+            fatal: (e) => {
+              io.err(`sapwood-server: ${e.message}. Stopping: anything not said to be saved is lost; start it again to go on from what Postgres has.`);
+              exit(1);
+            },
+          });
+          try {
+            const s = start(db);
+            await db.durable();
+            running = { db, events: s.events };
+            app = s.app;
+            s.say();
+            if (io.env.SAPWOOD_BACKUP) io.out(`Backups: ${io.env.SAPWOOD_BACKUP}.`);
+          } catch (e) {
+            await db.mirror!.close();
+            throw e;
+          }
+        } catch (e) {
+          server.close();
+          if (stopping.signal.aborted) return;
+          exit(failed(e, io));
+        }
+      })();
+      return {
+        ready,
+        async close() {
+          stopping.abort();
+          running?.events.stop();
+          server.close();
+          await ready;
+          await running?.db.mirror!.close();
         },
       };
     }
