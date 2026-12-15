@@ -327,6 +327,7 @@ Not yet, as the run showed: structs and unions (a collision shape's boxes) are t
 - **0.10.0** (2026-12-07): the large-project work (Phase 6: 2M rows, held by sheet and sent by window), single sign-on with any OpenID Connect provider (database version 6), the entity page's layout with many types and long field names, and newer Node and cross-spawn for security.
 - **0.11.0** (2026-12-12): variants (overrides by platform, client version and other dimensions; override rows; export per variant; the variants page with deprecating and retiring), export plugins, IDs unique within a type by default with `idScope` and ID patterns, lists of text translated, MCP moves and refs, and experiments (arms over the base, exported as deltas, ended by promoting or keeping the base, or archived when one can't end; document format 3).
 - **Computed lists** (2026-12-12, DESIGN §6.5.1, not yet released): `JSONLIST(...)` turns values and arrays into the JSON a list field's cell reads, so a formula can compute back-references and other lists of IDs, checked and exported. `TEXTJOIN` now returns an error it's given instead of writing it into its text.
+- **Postgres** (2026-12-14, DESIGN §12.5, not yet released): `SAPWOOD_DB` can be a `postgres://` URL, for hosts with no disk that lasts. Postgres keeps the record; the server works on a SQLite copy filled from it at start, and says a change is saved once Postgres has it. `sapwood-server copy` moves a SQLite database there. Came before the Rust core: that wouldn't have helped with storage, and the busy hour already works.
 
 **Performance pass (2026-11-26), at 100k rows on one sheet** (`npm run bench`, `npm run bench:server -- 100000`, `node packages/server/bench/history.bench.ts`):
 
@@ -493,4 +494,3 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 - Hot reload into a running client, webhooks, git mirror of exports.
 - Per-user display timezone.
 - Conditional formatting.
-- Postgres storage adapter.

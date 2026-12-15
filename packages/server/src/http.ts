@@ -27,6 +27,7 @@ import type { GitHub } from "./github.ts";
 import type { Oidc } from "./oidc.ts";
 import type { Background } from "./background.ts";
 import { DIFF_LIMIT, RepoError, type Repo, type Resolutions, type TaskInfo, type TaskState } from "./repo.ts";
+import { DbTextError, NotSaved } from "./db.ts";
 
 type Env = { Variables: { me: Principal; token: string; byCookie: boolean; free: () => Promise<void> } };
 type C = Context<Env>;
@@ -95,7 +96,7 @@ const SESSION_DAYS = 30;
 const CSRF_HEADER = "x-sapwood-request";
 
 /** Serve the app over HTTP, with its WebSocket. `close` ends open sockets too. */
-export function listen(app: Hono<Env>, opts: { port: number; hostname: string }): { server: ServerType; close(): void } {
+export function listen(app: Pick<Hono<Env>, "fetch">, opts: { port: number; hostname: string }): { server: ServerType; close(): void } {
   const wss = new WebSocketServer({ noServer: true });
   const server = serve({ fetch: app.fetch, port: opts.port, hostname: opts.hostname, websocket: { server: wss as unknown as WebSocketServerLike } }); // ws's types say noServer may be undefined
   return {
@@ -118,10 +119,24 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     if (e instanceof ExportRefused) return c.json({ error: { code: "invalid", message: e.message, errors: e.validation.errors, warnings: e.validation.warnings } }, 422);
     if (e instanceof ExportNeedsPlugins) return c.json({ error: { code: "plugins", message: e.message, plugins: e.plugins } }, 422);
     if (e instanceof ExportPluginError) return c.json({ error: { code: "plugin", message: e.message, plugin: e.plugin } }, 422);
+    if (e instanceof NotSaved) {
+      c.header("Retry-After", "5");
+      return c.json({ error: { code: "not-saved", message: e.message } }, 503);
+    }
+    if (e instanceof DbTextError) return c.json({ error: { code: "bad-request", message: e.message } }, 400);
     console.error(e);
     return c.json({ error: { code: "internal", message: "Something went wrong on the server" } }, 500);
   });
   app.notFound((c) => c.json({ error: { code: "not-found", message: `No route ${c.req.method} ${c.req.path}` } }, 404));
+
+  // Nobody is told of anything that might yet be lost: with the record in Postgres, an answer
+  // waits until every change made before it is there (one made by it, or that it may have read).
+  app.use("*", async (c, next) => {
+    await next();
+    if (c.req.path === "/healthz") return;
+    const saved = repo.durable();
+    if (saved) await saved;
+  });
 
   app.get("/healthz", (c) => c.json({ ok: true, initialized: repo.initialized, github: !!opts.github, oidc: opts.oidc?.name ?? null }));
 

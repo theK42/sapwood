@@ -1,4 +1,5 @@
 export * from "./db.ts";
+export * from "./postgres.ts";
 export * from "./repo.ts";
 export * from "./auth.ts";
 export * from "./http.ts";

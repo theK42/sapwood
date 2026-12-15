@@ -400,6 +400,11 @@ export class Repo {
   /** Long validations, run a slice at a time between requests (background.ts). */
   readonly background: Background;
 
+  /** Resolves once every change made is sure to last (Db.durable); null if it already is. */
+  durable(): Promise<void> | null {
+    return this.db.durable();
+  }
+
   get initialized(): boolean {
     return this.db.meta("initialized") !== undefined;
   }
