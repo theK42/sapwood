@@ -484,6 +484,10 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 6. **The import, again.** Import the live game's export, in full, on the branch; then decide about merging.
    - **Status (2026-12-03): a first try, after step 4's first piece.** The export (1.79M rows, about 12.7M cells, 2,439 sheets, 460 types; no formulas, as it holds computed values) went in by `sapwood-server init --from` in 346 s, with a 16.4 GB peak; a fresh server's first read took 17 s, a first validation 5.8 s, and an edit with validation well under a second. The init's time was the formula engine's entity index, rebuilt in full for each sheet as the document was read (columns A and B of a new sheet counted as a change to every sheet): a sheet's first columns now re-read only its rows. And the server's `init` stored only the document, but built the project from it too: it no longer does (`definitionFileDoc`). Generated, at 2M rows on 2,400 sheets, no formulas: reading the rows file, 12 s (at 300k rows, it was 24.6 s); with the first snapshot, 28.5 s, peaking at 3.6 GB.
 
+## Phase 7: The Rust core
+
+Planned (2026-12-14): core rewritten in Rust behind the same API, for threads and memory at 2M rows. Starts with a spike that can still stop it. The plan, its steps and what each must show: [rust-core.md](rust-core.md).
+
 ## Stretch and later
 
 - Export plugins: transforms of the JSON export from private packages, after variants step 2 (DESIGN §10.4, decided 2026-12-09); whole exporters (custom binary, codegen) later.
