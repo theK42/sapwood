@@ -226,6 +226,7 @@ describe("schema renames (§8.2)", () => {
     const p = base();
     expect(() => p.renameType("Weapon", "Projectile")).toThrow(/already used/);
     expect(() => p.renameType("Weapon", "2guns")).toThrow(/valid name/);
+    expect(() => p.apply([{ kind: "renameType", id: "$settings", name: "x" }])).toThrow(/no type/);
   });
 
   it("renameField on a struct rewrites JSON keys and singleton paths; on a type it only reports formulas", () => {

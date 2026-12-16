@@ -605,7 +605,8 @@ export class Project {
       [this.wb.packs, [...this.doc.packs.keys()]],
     ] as const) {
       const m = map as Map<string, unknown>;
-      const entries = order.filter((k) => m.has(k)).map((k) => [k, m.get(k)] as const);
+      // Experiments' arms are packs here and not in the document: they stay, after the rest.
+      const entries = [...new Set([...order.filter((k) => m.has(k)), ...m.keys()])].map((k) => [k, m.get(k)] as const);
       m.clear();
       for (const [k, v] of entries) m.set(k, v);
     }
@@ -821,8 +822,8 @@ export class Project {
 
   /** Tell the engine which column holds each single-cell field, for `ENTITY(id).field`. */
   private syncLayouts(sheet: SheetId, reread = true): void {
+    if (reread) this.forgetReads(sheet); // rows are read through the layouts, an arm's too
     if (this.wb.sheet(sheet).kind !== "data") return;
-    if (reread) this.forgetReads(sheet); // rows are read through the layouts
     for (const [name, t] of this.schema.types) {
       if (t.def.singleton) continue;
       // Every field is known to formulas; one without a single column of its own reads as blank.

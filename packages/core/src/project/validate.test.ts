@@ -292,4 +292,37 @@ describe("experiments", () => {
     p.set(a, "C2", "a1");
     expect(validate(p).issues.map((i) => i.message)).toEqual(["test/less removes a1, but a2, a3 refer to it in the base"]);
   });
+
+  it("live experiments' clash names an entity whose ID has a | in it", () => {
+    const p = loadProject(`types:\n  A: { idPattern: any, fields: { n: int } }\n`, { sheets: [{ name: "A", rows: [["A", "a|b", 1]] }] }).project;
+    for (const x of ["x1", "x2"]) {
+      p.apply([
+        { kind: "createExperiment", experiment: x, name: x, arms: [{ id: `${x}a`, name: "more" }], state: "live", after: null } as never,
+        { kind: "createSheet", sheet: `${x}s`, name: "A", pack: `${x}a`, sheetKind: "arm", after: null } as never,
+      ]);
+      p.setRows(`${x}s` as never, [["A", "a|b", "2"]], 1);
+    }
+    expect(validate(p).issues[0]!.message).toContain("n of A a|b is changed by two live experiments, x2 and x1");
+  });
+
+  it("an arm's entities are still found once sheets are put in another order", () => {
+    const p = loadProject(`types:\n  A: { fields: { n: int } }\n`, { sheets: [{ name: "A", rows: [["A", "a", 1]] }, { name: "B", rows: [["A", "b", 2]] }] }).project;
+    p.apply([
+      { kind: "createExperiment", experiment: "x1", name: "test", arms: [{ id: "x1a", name: "more" }], state: "live", after: null } as never,
+      { kind: "createSheet", sheet: "xs", name: "A", pack: "x1a", sheetKind: "arm", after: null } as never,
+    ]);
+    p.setRows("xs" as never, [["A", "a", '=COUNTA(ENTITIES("A"))']], 1);
+    const n = () => p.engine.get("xs" as never, "C1");
+    expect(n()).toBe(2);
+    p.apply([{ kind: "orderSheet", sheet: p.sheetId("A"), after: p.sheetId("B") }]);
+    p.set("xs" as never, "C1", '=COUNTA(ENTITIES("A"))+0');
+    expect(n()).toBe(2);
+  });
+});
+
+describe("limits", () => {
+  it("a number as a date's min or max limits nothing, and is a duration's seconds", () => {
+    const p = loadProject(`types:\n  A: { fields: { at: { type: datetime, min: 2 }, wait: { type: duration, max: 60 } } }\n`, { sheets: [{ name: "A", rows: [["A", "a1", "1969-01-01", "2m"]] }] }).project;
+    expect(validate(p).issues.filter((i) => i.code === "field.constraint").map((i) => i.message)).toEqual(["wait: must be at or before 60"]);
+  });
 });

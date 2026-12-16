@@ -479,7 +479,7 @@ function experimentIssues(project: Project, h: Held): Issue[] {
   const reach = new Map<string, boolean>();
   const root = project.wb.root;
   const pos = positions(project);
-  const live = new Map<string, ArmChange[]>(); // `${type}|${id}|${field}` -> live arms' changes
+  const live = new Map<string, { what: string; field: string; changes: ArmChange[] }>(); // `${type}|${id}|${field}` -> live arms' changes
   const made = new Map<string, { name: string; experiment: string; at: Location }[]>(); // new IDs (lower) -> where
   const idAt = (e: Entity): Location => {
     const b = colB(project, e.at);
@@ -561,7 +561,7 @@ function experimentIssues(project: Project, h: Held): Issue[] {
           }
           if (x.state !== "draft" && !fresh && (entry?.value !== undefined || entry?.formula)) {
             const k = `${e.type}|${e.id}|${f.def.name}`;
-            (live.get(k) ?? live.set(k, []).get(k)!).push({ experiment: x.name, archived: x.state === "archived", arm: arm.name, where, at: entry!.cells[0] ?? e.at });
+            (live.get(k) ?? live.set(k, { what: `${e.type} ${e.id}`, field: f.def.name, changes: [] }).get(k)!).changes.push({ experiment: x.name, archived: x.state === "archived", arm: arm.name, where, at: entry!.cells[0] ?? e.at });
           }
         }
         for (const u of refs) {
@@ -583,8 +583,7 @@ function experimentIssues(project: Project, h: Held): Issue[] {
     const arms = new Set(l.map((m) => m.name));
     for (const m of l) out.push({ level: "error", code: "id.duplicate", message: `"${lower}" is added by ${[...arms].join(" and ")}: an ID new in an arm is unique across experiments, so promoting either never collides`, at: m.at });
   }
-  for (const [k, l] of live) {
-    const [type, id, field] = k.split("|");
+  for (const { what, field, changes: l } of live.values()) {
     for (const c of l) {
       const other = l.find((o) => o.experiment !== c.experiment && intersect(o.where, c.where) !== null);
       if (other)
@@ -592,10 +591,10 @@ function experimentIssues(project: Project, h: Held): Issue[] {
           level: "error",
           code: "experiment.overlap",
           message: other.archived
-            ? `${field} of ${type} ${id} is changed by ${other.experiment}, archived to run on for good: no other experiment can change it while it stands. End ${other.experiment} (promote or discard), or leave ${field} out of ${c.experiment}`
+            ? `${field} of ${what} is changed by ${other.experiment}, archived to run on for good: no other experiment can change it while it stands. End ${other.experiment} (promote or discard), or leave ${field} out of ${c.experiment}`
             : c.archived
-              ? `${field} of ${type} ${id} is changed by ${c.experiment}, archived, and by ${other.experiment}: leave ${field} out of ${other.experiment}, or end ${c.experiment}`
-              : `${field} of ${type} ${id} is changed by two live experiments, ${c.experiment} and ${other.experiment}: a player in both would get either. Change it in one of them only`,
+              ? `${field} of ${what} is changed by ${c.experiment}, archived, and by ${other.experiment}: leave ${field} out of ${other.experiment}, or end ${c.experiment}`
+              : `${field} of ${what} is changed by two live experiments, ${c.experiment} and ${other.experiment}: a player in both would get either. Change it in one of them only`,
           at: c.at,
         });
     }
@@ -1096,7 +1095,8 @@ function rowClashes(project: Project, e: Rec, rows: readonly Rec[], at: () => Lo
       }
   const out: Issue[] = [];
   const told = new Set<string>();
-  const where = (r: Rec) => `${project.wb.sheet(r.at.sheet).name} row ${project.wb.sheet(r.at.sheet).rows.posOf(r.at.row)}`;
+  // By its ID, not by its place: rows coming and going above don't have it checked again.
+  const where = (r: Rec) => `${r.cond === undefined ? r.id : `${r.id}@${r.cond}`} (${project.wb.sheet(r.at.sheet).name})`;
   for (const a of all) {
     if (a.r !== e) continue;
     for (const b of all) {
@@ -1728,8 +1728,9 @@ function checkValue(
       for (const [key, cmp] of [["min", -1], ["max", 1]] as const) {
         const raw = def[key];
         if (raw === undefined) continue;
-        const lim = typeof raw === "number" ? { ok: true as const, value: raw } : parse(raw);
-        if (!lim.ok) continue; // reported as a schema problem in a later slice
+        // A number is a duration's, in seconds. One that isn't a date or a duration limits nothing.
+        const lim = typeof raw === "string" ? parse(raw) : { ok: type.kind === "duration", value: raw };
+        if (!lim.ok) continue;
         const limit = asNum(lim.value);
         if (Math.sign(asNum(v) - limit) === cmp) bad(`must be ${key === "min" ? "at or after" : "at or before"} ${raw}`);
       }

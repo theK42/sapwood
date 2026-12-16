@@ -534,7 +534,7 @@ export function idClash(schema: ResolvedSchema, a: string, b: string): string | 
 export function sharingOf(schema: ResolvedSchema, type: string): string {
   const t = schema.types.get(type);
   if (!t) return "";
-  return `${idScopeFor(schema.schema, t.def)}|${[...t.traits].sort().map((n) => (schema.traits.get(n)?.idScope === "trait" ? `${n}!` : n)).join(",")}`;
+  return `${t.def.idScope ?? ""}:${idScopeFor(schema.schema, t.def)}|${[...t.traits].sort().map((n) => (schema.traits.get(n)?.idScope === "trait" ? `${n}!` : n)).join(",")}`;
 }
 
 /**

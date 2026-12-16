@@ -258,7 +258,7 @@ function replaceTypeName(text: string, from: string, to: string): string | null 
 /** The ops renaming the definition `id` (type, trait, struct, union or enum) to `name`. */
 export function renameTypeOps(doc: Doc, id: Id, name: string): Op[] {
   const node = schemaNodes(doc.schema).get(id);
-  if (!node || !isSection(node.parent) || node.parent === "rules") throw new OpError(`renameType: no type ${id}`);
+  if (!node || !isSection(node.parent) || node.parent === "rules" || typeof node.def.name !== "string") throw new OpError(`renameType: no type ${id}`);
   const from = node.def.name as string;
   if (from === name) throw new OpError("renameType: the new name is the same as the old one");
   if (!isValidName(name)) throw new OpError(`renameType: "${name}" isn't a valid name: use letters, digits and _, not starting with a digit`);

@@ -55,6 +55,36 @@ for (const from of ["kept between edits", "restored from saved checks, then kept
       restoring = from.startsWith("restored");
     });
 
+    it("follows what its messages name: rows that clash, a type's own ID rule, and an arm's columns", () => {
+      const p = loadProject(
+        `settings: { idScope: type }
+dimensions:
+  platform: { values: [ios, android] }
+  clientVersion: { values: ["1.0", "2.0"], ordered: true }
+types:
+  W: { fields: { damage: int } }
+  A: { fields: { n: int } }
+`,
+        { sheets: [{ name: "W", rows: [["W", "w", 1], ["W", "w@ios", 2], ["W", "w@clientVersion>=2.0", 3]] }, { name: "A", rows: [["A", "w", 1]] }] },
+      ).project;
+      p.apply([
+        { kind: "createExperiment", experiment: "x1", name: "test", arms: [{ id: "x1a", name: "more" }], state: "live", after: null } as never,
+        { kind: "createSheet", sheet: "xs", name: "W", pack: "x1a", sheetKind: "arm", after: null } as never,
+      ]);
+      p.setRows("xs" as never, [["W", "w", "x"]], 1);
+      const w = p.sheetId("W");
+      const scope = (id: string, value?: string): Op => ({ kind: "setSchema", id: p.doc.schema.types.find((t) => t.name === id)!.id, key: "idScope", ...(value ? { value } : {}) }) as Op;
+      steps(
+        p,
+        (p) => p.insert(w, "row", 1, 1),
+        (p) => p.apply([scope("W", "universal")]),
+        (p) => p.apply([{ kind: "setSchema", id: "$settings", key: "idScope", value: "universal" } as Op]),
+        (p) => p.apply([scope("W")]),
+        (p) => p.insert("xs" as SheetId, "col", 1, 1),
+        (p) => p.apply([{ kind: "orderSheet", sheet: w, after: p.sheetId("A") }]),
+      );
+    });
+
     it("follows IDs and the references to them", () => {
       const p = start();
       const w = p.sheetId("Weapons");

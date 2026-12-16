@@ -2908,8 +2908,9 @@ export class Engine {
     const exact = list.filter((r) => r.id === id);
     const of = types === undefined || types === "any" || exact.length === 0 ? exact : exact.filter((r) => this.isOf(r.type, types));
     if (of.length === 0) {
-      if (exact.length) return new FError("#REF!", `"${id}" is a ${exact[0]!.type}, not ${typeof types === "string" ? types : (types as string[]).join(" or ")}`);
-      const hint = list[0] ? ` (did you mean "${list[0].id}"?)` : "";
+      // Of several, the least: which comes first in the index hangs on what was edited last.
+      if (exact.length) return new FError("#REF!", `"${id}" is a ${exact.map((r) => r.type).sort()[0]}, not ${typeof types === "string" ? types : (types as string[]).join(" or ")}`);
+      const hint = list.length ? ` (did you mean "${list.map((r) => r.id).sort()[0]}"?)` : "";
       return new FError("#REF!", `No entity "${id}"${hint}`);
     }
     let rec = of[0]!;
