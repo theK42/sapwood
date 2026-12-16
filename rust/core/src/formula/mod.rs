@@ -1,0 +1,32 @@
+//! The formula engine (docs/rust-core.md, step 2; core's formula/).
+
+pub mod arrays;
+pub mod bind;
+pub mod book;
+pub mod complex;
+pub mod convert;
+pub mod cx;
+pub mod database;
+pub mod dates;
+pub mod distributions;
+pub mod engine;
+pub mod finance;
+pub mod fitting;
+pub mod functions;
+pub mod js;
+pub mod kinds;
+pub mod lambda;
+pub mod loans;
+pub mod lookups;
+pub mod math;
+pub mod maths;
+pub mod numfmt;
+pub mod parse;
+pub mod precise;
+pub mod samples;
+pub mod shapes;
+pub mod stats;
+pub mod textfns;
+pub mod time;
+pub mod value;
+pub mod words;

@@ -58,6 +58,33 @@ pub fn is_name(s: &str) -> bool {
     !s.is_empty() && name_len(s) == s.len()
 }
 
+// Lengths and places as JavaScript counts them, in UTF-16 units. A slice that would cut a
+// character in two (an emoji's) has U+FFFD for its half: text here can't hold half of one.
+
+/// `text.length`
+pub fn units(s: &str) -> usize {
+    if s.is_ascii() { s.len() } else { s.encode_utf16().count() }
+}
+/// `text.slice(from, to)`, for `from` and `to` 0 or more.
+pub fn slice(s: &str, from: usize, to: usize) -> String {
+    if s.is_ascii() {
+        let to = to.min(s.len());
+        return s[from.min(to)..to].to_string();
+    }
+    let u: Vec<u16> = s.encode_utf16().skip(from).take(to.saturating_sub(from)).collect();
+    String::from_utf16_lossy(&u)
+}
+/// `text.indexOf(what, from)`
+pub fn index_of(s: &str, what: &str, from: usize) -> Option<usize> {
+    if s.is_ascii() {
+        let from = from.min(s.len());
+        return s[from..].find(what).map(|i| from + i);
+    }
+    let (s, what): (Vec<u16>, Vec<u16>) = (s.encode_utf16().collect(), what.encode_utf16().collect());
+    let from = from.min(s.len());
+    if what.is_empty() { Some(from) } else { s[from..].windows(what.len()).position(|w| w == what).map(|i| from + i) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

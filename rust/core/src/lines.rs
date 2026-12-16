@@ -153,9 +153,10 @@ fn piece_line(s: &Sheet, cols: &[u32], rows: &[u32], extra: &[u32]) -> String {
 pub fn write_slot(x: Slot, row: &str, o: &mut String) {
     match x {
         Slot::Bad(b) => return o.push_str(b),
-        Slot::Formula(f) => {
+        Slot::Blank => return o.push_str("null"),
+        Slot::Formula(f, rows) => {
             o.push_str("{\"f\":");
-            o.push_str(&share::formula_json(f, row));
+            o.push_str(&share::formula_json(f, rows, row));
         }
         Slot::Num(n) => {
             o.push_str("{\"v\":");
@@ -177,7 +178,7 @@ enum Held<'a> {
     Num(f64),
     Bool(bool),
     Text(Cow<'a, str>),
-    Formula(Arc<str>),
+    Formula((Arc<str>, String)),
     Bad(Str),
 }
 
@@ -305,7 +306,7 @@ fn add_piece(s: &mut Sheet, p: Piece) {
                 Held::Num(n) => Slot::Num(*n),
                 Held::Bool(b) => Slot::Bool(*b),
                 Held::Text(t) => Slot::Text(t),
-                Held::Formula(f) => Slot::Formula(f),
+                Held::Formula((f, rows)) => Slot::Formula(f, rows),
                 Held::Bad(b) => Slot::Bad(b),
             });
             s.cells.set(r, c, slot);

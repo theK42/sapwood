@@ -45,10 +45,11 @@ jobs:
       - run: npm run rust
       - run: cargo clippy --workspace --release -- -D warnings && cargo test --release && cargo build --release -p sapwood-core --target wasm32-unknown-unknown --no-default-features
         working-directory: rust
-      - run: npx vitest run packages/core/src/testing/rust.test.ts
+      - run: npx vitest run packages/core/src/testing/rust
         env:
           SAPWOOD_RUST: "1"
       - run: node --expose-gc packages/core/bench/rust.bench.ts 50000
+      - run: node --expose-gc packages/core/bench/rust.engine.bench.ts 50000
 
   image:
     needs: [check, rust]

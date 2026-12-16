@@ -130,9 +130,12 @@ pub enum Slot<'a> {
     Num(f64),
     Bool(bool),
     Text(&'a str),
-    Formula(&'a Arc<str>),
+    /// And the rows it names besides its own (share.rs).
+    Formula(&'a Arc<str>, &'a str),
     /// Formula text that didn't parse or bind: its content whole, as JSON.
     Bad(&'a str),
+    /// A formula's result that's blank. Only among values: a document keeps nothing for a blank cell.
+    Blank,
 }
 
 const NONE: u8 = 0;
@@ -142,6 +145,11 @@ const TRUE: u8 = 3;
 const TEXT: u8 = 4;
 const FORMULA: u8 = 5;
 const BAD: u8 = 6;
+const BLANK: u8 = 7;
+/// A formula's value has its place in `formulas` in these low bits, then how long its rows' text is, then where that is.
+const ROWS_AT: usize = 12;
+const PLACE: usize = (1 << ROWS_AT) - 1;
+const MAX_ROWS: usize = (1 << (32 - ROWS_AT)) - 1;
 
 #[derive(Clone, Default)]
 pub struct Cells {
@@ -166,14 +174,17 @@ impl Cells {
             Slot::Bool(b) => (if b { TRUE } else { FALSE }, 0),
             Slot::Text(s) => (TEXT, text(s)),
             Slot::Bad(s) => (BAD, text(s)),
-            Slot::Formula(f) => {
+            Slot::Blank => (BLANK, 0),
+            Slot::Formula(f, rows) => {
                 // Filled down, it's the one before.
                 let back = self.formulas.iter().rev().take(4).position(|x| Arc::ptr_eq(x, f));
                 let at = back.map_or(self.formulas.len(), |b| self.formulas.len() - 1 - b);
                 if back.is_none() {
                     self.formulas.push(f.clone());
                 }
-                (FORMULA, at as u64)
+                let rows = if rows.is_empty() { 0 } else { text(rows) };
+                assert!(at <= PLACE && rows as u32 as usize <= MAX_ROWS, "a formula too large to keep");
+                (FORMULA, rows & !(u32::MAX as u64) | (rows as u32 as u64) << ROWS_AT | at as u64)
             }
         };
         self.tags[i] = tag;
@@ -196,7 +207,11 @@ impl Chunk for Cells {
             TRUE => Slot::Bool(true),
             TEXT => Slot::Text(text()),
             BAD => Slot::Bad(text()),
-            FORMULA => Slot::Formula(&self.formulas[v() as usize]),
+            BLANK => Slot::Blank,
+            FORMULA => {
+                let (at, n) = ((v() >> 32) as usize, (v() >> ROWS_AT) as usize & MAX_ROWS);
+                Slot::Formula(&self.formulas[v() as usize & PLACE], &self.text[at..at + n])
+            }
             _ => return None,
         })
     }
@@ -208,14 +223,14 @@ impl Chunk for Cells {
         let was = self.tags[i];
         match was {
             TEXT | BAD => self.waste += self.vals[i] as u32 as usize,
-            FORMULA => self.waste += 16,
+            FORMULA => self.waste += 16 + ((self.vals[i] >> ROWS_AT) as usize & MAX_ROWS),
             _ => {}
         }
         self.tags[i] = NONE;
         if let Some(v) = v {
             self.put(i, v);
         }
-        if self.waste > 4096 && self.waste * 2 > self.text.len() + self.formulas.len() * 16 {
+        if (self.waste > 4096 && self.waste * 2 > self.text.len() + self.formulas.len() * 16) || self.formulas.len() > PLACE - CHUNK {
             let mut next = Cells { tags: vec![NONE; self.tags.len()], vals: vec![0; self.tags.len()], ..Default::default() };
             (0..self.tags.len()).for_each(|j| {
                 if let Some(v) = self.get(j) {
@@ -325,7 +340,7 @@ mod tests {
                 1 => Some(Slot::Num(i as f64)),
                 2 => Some(Slot::Bool(i % 2 == 0)),
                 3 => Some(Slot::Bad(&text)),
-                4 => Some(Slot::Formula(&f[r(5) as usize])),
+                4 => Some(Slot::Formula(&f[r(5) as usize], &text)),
                 _ => Some(Slot::Text(&text)),
             };
             g.set(at.0, at.1, v);

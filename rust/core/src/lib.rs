@@ -4,6 +4,7 @@
 pub mod apply;
 pub mod axis;
 pub mod doc;
+pub mod formula;
 pub mod grid;
 pub mod json;
 pub mod lines;

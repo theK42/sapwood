@@ -227,7 +227,8 @@ impl Sheet {
             Slot::Bool(b) => Content::Bool(b),
             Slot::Text(t) => Content::Text(t.into()),
             Slot::Bad(t) => Content::Bad(t.into()),
-            Slot::Formula(f) => Content::Formula(share::formula_json(f, self.rows.id(row)).into()),
+            Slot::Blank => unreachable!("a document keeps nothing for a blank cell"),
+            Slot::Formula(f, rows) => Content::Formula(share::formula_json(f, rows, self.rows.id(row)).into()),
         }
     }
     pub fn content_at(&self, row: &str, col: &str) -> Option<Content> {
@@ -243,7 +244,7 @@ impl Sheet {
             Some(Content::Bad(t)) => Some(Slot::Bad(t)),
             Some(Content::Formula(x)) => {
                 f = share::formula(x, self.rows.id(row))?;
-                Some(Slot::Formula(&f))
+                Some(Slot::Formula(&f.0, &f.1))
             }
         };
         self.cells.set(row, col, slot);

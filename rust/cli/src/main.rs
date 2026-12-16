@@ -3,6 +3,9 @@
 
 use sapwood_core::axis::Axis;
 use sapwood_core::doc::{Doc, Sheet};
+use sapwood_core::formula::cx::RuleEntity;
+use sapwood_core::formula::engine::{Engine, Key};
+use sapwood_core::formula::value::{Value, scalar_json};
 use sapwood_core::json::{Json, Str};
 use sapwood_core::op::Op;
 use sapwood_core::{apply, lines, obj, rebase, reconcile};
@@ -21,6 +24,11 @@ holding a JSON list of ops, or - for standard input.
   schema DOC [NAME]                 its schema, or one definition
   rows DOC SHEET [FROM] [COUNT]     rows as [ID, [cells]], 20 from the first unless told
   cell DOC SHEET ROW COL            what a cell holds, its format and its row's flags
+  value DOC SHEET ROW COL           what a cell's worked out to, its formula, what that reads, and
+                                    the formulas that read the cell (cells as SHEET|ROW|COL, by ID)
+  values DOC SHEET [FROM] [COUNT]   rows as worked out, as [ID, [values]]
+  eval DOC FORMULA [ID TYPE]        a formula's value, as a validation rule of that entity or of none
+  formulas DOC                      how many formulas, how long they took, and how many give each error
   apply DOC OPS [OUT]               apply ops; prints their inverse, writes the document to OUT
   diff DOC DOC                      the ops that take the first to the second
   rebase DOC THEIRS MINE [--mine]   rebase MINE (ops) over THEIRS; conflicts go to theirs, or to mine
@@ -58,6 +66,30 @@ fn place(a: &Axis, at: &str, what: &str) -> Out<u32> {
 }
 fn content(s: &Sheet, row: u32, col: u32) -> Json {
     s.content(row, col).map(|c| c.to_json()).into()
+}
+
+/// Rows of a sheet, 20 from the first unless told.
+fn rows(s: &Sheet, rest: &[&str], mut cell: impl FnMut(u32, u32) -> Json) -> Out<Json> {
+    let from = rest.first().map_or(Ok(None), |r| place(&s.rows, r, "row").map(Some))?;
+    let count: usize = rest.get(1).map_or(Ok(20), |n| n.parse().map_err(|_| format!("Not a count: {n}")))?;
+    let cols: Vec<Json> = s.cols.iter().map(|c| s.cols.id(c).into()).collect();
+    let rows = from.into_iter().chain(s.rows.iter_after(from)).take(count);
+    let rows: Vec<Json> = rows.map(|r| vec![Json::from(s.rows.id(r)), s.cols.iter().map(|c| cell(r, c)).collect::<Vec<_>>().into()].into()).collect();
+    Ok(obj! {"cols": cols, "rows": rows})
+}
+/// A document with its formulas worked out, and how long that took in ms.
+fn worked_out(path: &str) -> Out<(Engine, f64)> {
+    let doc = read(path)?;
+    let t = Instant::now();
+    let mut e = Engine::new(doc);
+    e.flush();
+    Ok((e, (t.elapsed().as_secs_f64() * 1000.0).round()))
+}
+fn value(v: Value) -> Json {
+    match v {
+        Value::Array(a) => a.rows.rows().map(|r| Json::from(r.iter().map(scalar_json).collect::<Vec<_>>())).collect::<Vec<_>>().into(),
+        v => scalar_json(&v.scalar()),
+    }
 }
 
 fn info(doc: &Doc, ms: f64) -> Json {
@@ -98,16 +130,7 @@ fn run(args: &[&str]) -> Out<()> {
         ["rows", doc, name, rest @ ..] if rest.len() <= 2 => {
             let d = read(doc)?;
             let s = sheet(&d, name)?;
-            let from = rest.first().map_or(Ok(None), |r| place(&s.rows, r, "row").map(Some))?;
-            let count: usize = rest.get(1).map_or(Ok(20), |n| n.parse().map_err(|_| format!("Not a count: {n}")))?;
-            let cols: Vec<Json> = s.cols.iter().map(|c| s.cols.id(c).into()).collect();
-            let rows: Vec<Json> = from
-                .into_iter()
-                .chain(s.rows.iter_after(from))
-                .take(count)
-                .map(|r| vec![Json::from(s.rows.id(r)), s.cols.iter().map(|c| content(s, r, c)).collect::<Vec<_>>().into()].into())
-                .collect();
-            say(obj! {"cols": cols, "rows": rows});
+            say(rows(s, rest, |r, c| content(s, r, c))?);
         }
         ["cell", doc, name, row, col] => {
             let d = read(doc)?;
@@ -117,6 +140,43 @@ fn run(args: &[&str]) -> Out<()> {
             let flags: Vec<Json> = s.flags_at(row).iter().map(|f: &Str| f.into()).collect();
             let format = s.format_at(row, col).map_or(Ok(Json::Null), |f| Json::parse(f))?;
             say(obj! {"row": row, "col": col, "deleted": !(s.rows.live(r) && s.cols.live(c)), "content": content(s, r, c), "format": format, "rowFlags": flags});
+        }
+        ["value", doc, name, row, col] => {
+            let (e, _) = worked_out(doc)?;
+            let s = sheet(&e.doc, name)?;
+            let k = Key::new(e.book.find(&s.id).expect("a sheet"), place(&s.rows, row, "row")?, place(&s.cols, col, "column")?);
+            let spill = e.spill_area(k).map(|(from, h, w)| obj! {"from": e.key_text(from), "rows": h, "cols": w});
+            say(obj! {
+                "cell": e.key_text(k), "value": scalar_json(&e.value(k)), "formula": e.formula_text(k), "graph": e.graph(k), "spill": spill,
+                "needs": e.spill_needs(k).map(|(h, w)| obj! {"rows": h, "cols": w}),
+            });
+        }
+        ["values", doc, name, rest @ ..] if rest.len() <= 2 => {
+            let (e, _) = worked_out(doc)?;
+            let s = sheet(&e.doc, name)?;
+            let n = e.book.find(&s.id).expect("a sheet");
+            say(rows(s, rest, |r, c| scalar_json(&e.value(Key::new(n, r, c))))?);
+        }
+        ["eval", doc, formula, of @ ..] if matches!(of.len(), 0 | 2) => {
+            let rule = Engine::rule(formula.strip_prefix('=').unwrap_or(formula))?;
+            let entity = of.first().zip(of.get(1)).map(|(id, ty)| RuleEntity { id: (*id).into(), ty: (*ty).into() });
+            say(worked_out(doc)?.0.eval_rule(&rule, entity, value));
+        }
+        ["formulas", doc] => {
+            let (e, ms) = worked_out(doc)?;
+            let (mut formulas, mut errors) = (0usize, std::collections::BTreeMap::<String, (usize, String)>::new());
+            for (id, s) in &e.doc.sheets {
+                let n = e.book.find(id).expect("a sheet");
+                for (r, c, _) in s.cells.iter().filter(|x| matches!(x.2, sapwood_core::grid::Slot::Formula(..))) {
+                    let k = Key::new(n, r, c);
+                    formulas += 1;
+                    if let Some(code) = scalar_json(&e.value(k)).get("e").and_then(|e| e.str()) {
+                        errors.entry(code.to_string()).or_insert_with(|| (0, e.key_text(k))).0 += 1;
+                    }
+                }
+            }
+            let errors: Vec<Json> = errors.into_iter().map(|(code, (n, first))| obj! {"error": code, "count": n, "first": first}).collect();
+            say(obj! {"formulas": formulas, "ms": ms, "errors": errors});
         }
         ["apply", doc, list, out @ ..] if out.len() <= 1 => {
             let mut d = read(doc)?;

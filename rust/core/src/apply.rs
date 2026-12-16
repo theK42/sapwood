@@ -43,7 +43,7 @@ pub fn apply_all(doc: &mut Doc, ops: &[Op]) -> Res<Vec<Op>> {
 }
 
 /// The inverse of a sequence, from each op's: the last op's undo comes first.
-fn undo_all(back: Vec<Vec<Op>>) -> Vec<Op> {
+pub(crate) fn undo_all(back: Vec<Vec<Op>>) -> Vec<Op> {
     back.into_iter().rev().flatten().collect()
 }
 
@@ -107,7 +107,7 @@ pub fn sheet_before(doc: &Doc, id: &str) -> Option<Str> {
 }
 
 /// Apply an op that needs no expanding.
-fn plain(doc: &mut Doc, op: &Op) -> Res<Vec<Op>> {
+pub(crate) fn plain(doc: &mut Doc, op: &Op) -> Res<Vec<Op>> {
     match op {
         Op::SetCell { sheet, row, col, content, hidden } => {
             let s = sheet_mut(doc, sheet)?;

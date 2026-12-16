@@ -1,6 +1,6 @@
 # The Rust core: plan
 
-Status (2026-12-15): steps 0 ([S4](spikes/S4-rust-core.md)) and 1 are done. Next: step 2, the formula engine. Nothing that's shipped uses Rust yet.
+Status (2026-12-16): steps 0 ([S4](spikes/S4-rust-core.md)), 1 and 2 are done. Next: step 3, the project and validation. Nothing that's shipped uses Rust yet.
 
 ## Why
 
@@ -36,7 +36,7 @@ Where a match is likeliest to fail, each needing a decision or a port of its own
 | Text lengths and positions in UTF-16 units (`LEN`, `MID`, `FIND`) | Counted the same way, with a quick path for ASCII |
 | Regular expressions, in schemas' `idPattern`, JSON schemas' `pattern`, and formulas | An ECMAScript engine, not Rust's usual one, which differs |
 | `sin`, `pow`, `exp` and the like, which may differ in the last digit | One library for native and WebAssembly. Differences in the last digits are listed, and accepted or not, as they'd show in exports |
-| formula.js and jStat, behind the long tail of functions | Ported function by function; a project using one not yet ported is refused by name, never worked out wrongly |
+| formula.js and jStat, behind the long tail of functions | jStat ported. formula.js is gone from the TypeScript core too ([below](#formulajs-is-gone)) |
 | `localeCompare`, in search's ties | A fixed order, changed in TypeScript first |
 
 ## Steps
@@ -57,7 +57,7 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 
 **1. The document and ops:** document lines, the cell store, the schema model, ops with their inverses, rebase and reconcile. **Done** ([below](#step-1-the-document-and-ops)).
 
-**2. The formula engine:** a compact form for formulas that can't be shared (S4), parsing, references, recalculation, the function library, saved values.
+**2. The formula engine:** a compact form for formulas that can't be shared (S4), parsing, references, recalculation, the function library, saved values. **Done** ([below](#step-2-the-formula-engine)).
 
 **3. The project and validation:** layouts, entities, refs, overrides, experiments, rules.
 
@@ -116,6 +116,73 @@ One run of each. Rust's times include reading the ops from JSON and writing the 
 **Left for later steps:** the schema's own issues, and overrides (`field@condition`) in the resolved schema (step 3); history, schema differences and change checks (`history.ts`, `schemaDiff.ts`, `check.ts`), with the reads and writes that use them.
 
 **Agents** get the command line, whose output is JSON. The crates have no MCP server of their own: they aren't a program, and Sapwood's MCP server will run on them.
+
+## Step 2: the formula engine
+
+In `rust/core/src/formula/`: the parser and its compact form (`parse.rs`, `bind.rs`), recalculation, spills, references and saved values (`engine.rs`), evaluation (`cx.rs`), and all 479 functions. It's the engine alone: entities and layouts are in it as far as formulas read them, and the rest of the project is step 3.
+
+```
+npx vitest run packages/core/src/testing/rust           # all comparisons; RUNS=20000 for longer, FN=SUM,MAP for some functions
+node --expose-gc --max-old-space-size=20000 packages/core/bench/rust.engine.bench.ts 2000000
+rust/target/release/sapwood-rust value DOC SHEET ROW COL   # a cell's value, its formula, what that reads and who reads the cell
+rust/target/release/sapwood-rust eval DOC '=ENTITY("sword").damage * 2'
+```
+
+`values` gives rows as worked out, and `formulas` counts a project's formulas and errors.
+
+**Compared with TypeScript:**
+
+- **Formulas as text:** parsed, bound and written back, with the same messages for those that don't read.
+- **Every function,** on 4,800 random calls each, with arguments of the kinds it takes and of those it doesn't.
+- **Projects edited at random,** by every kind of op, with formulas chosen to run into each other: spills, cycles, IDs that are formulas, deleted and returning sheets. Every value, error message, date or duration, and spill must match: after each edit, as worked out from nothing, and as restored from saved values. 120,000 projects of 12 edits each, without a difference.
+- **KRBSG,** and the generated project at 2M rows, whole, and after edits.
+
+On that project, with 12 threads, beside TypeScript on the same machine (one run of each):
+
+| | TypeScript | Rust |
+|---|---|---|
+| Work out every formula | 29.3 s | 6.3 s |
+| Memory, with the document | 4,320 MB | 1,225 MB |
+| 1,000 edits, one by one | 32 ms | 28 ms |
+| 1,000 edits at once | 23 ms | 12 ms |
+| Delete 1,000 rows | 222 ms | 4 ms |
+
+TypeScript's first row includes what else a project builds. Rust works formulas out on one thread so far.
+
+**Saved values don't pay in Rust:** reading them back takes 9.6 s, more than working everything out. They're ported, so that a project saved by one core opens in the other, but a server on Rust wouldn't need them.
+
+### formula.js is gone
+
+Comparing with formula.js meant porting it, and it was wrong too often to be worth that. So the 215 functions that came from it are now written in Sapwood's TypeScript core, to Excel's documentation, and then ported. [excel.test.ts](../packages/core/src/formula/excel.test.ts) has Excel's documented examples, and IronCalc checks them as before. jStat's distributions are still used.
+
+Some of what it gave was plainly wrong: the database functions (`DSUM`…) read their tables sideways, `SORT` sorted numbers as text, `T.TEST` ignored its tails and type, `BITAND` stopped at 32 bits, `SUBSTITUTE` ignored which instance, `CONVERT` had no temperatures, `TEXTJOIN` dropped 0 and FALSE, and small probabilities came out as 0.
+
+### Faults this found in the TypeScript core
+
+Fixed there too, with tests in [growth.test.ts](../packages/core/src/project/growth.test.ts) and excel.test.ts. `VALUES_VERSION` is 2, so values saved before are worked out again.
+
+- **A sheet couldn't be removed** while a formula on another sheet read a range of it. And once the removal was undone, formulas reading ranges of it stayed `#REF!`.
+- **Values that were different once the project was opened again:**
+  - after typing past a sheet's end, for formulas reading whole columns, and arrays waiting for room;
+  - `ENTITIES()` after sheets were put in another order;
+  - `FORMULATEXT` after a sheet was renamed or rows moved;
+  - an entity whose ID turned out to be on a cycle, which could still be found;
+  - dates typed in a field whose type changed between text and another kind;
+  - whether an ID may depend on `ENTITY()`, after the types or the formula it read changed.
+- **False or missed cycles:** a list spilled over a type was on a cycle with a pack below that read it. A range read by a formula inside it was shared with others, which then missed that they were on a cycle. A formula that ended on one left its spilled cells behind.
+- **Arrays in each other's way** could differ by the order they were worked out in. Less does now; which of two arrays wanting the same cells gets them is still whichever came first.
+- `MAP` and `LOOKUP` gave `#N/A` for a blank cell. Dates before year 100 were read as 1900s. `IPMT` and `PPMT` lost their digits at high rates.
+- **Formulas that could hang or crash the server:** very deep nesting (now at most 250 deep), `TEXT` with a fraction of many digits, and functions asked for billions of steps.
+
+### Differences that stay
+
+- `x^y` differs in the last digit about once in 3,000, and `SIN` and `COS` of angles past 823,549 about once in 1,000. V8's `pow` is the platform's own, so TypeScript differs between machines too.
+- Half a surrogate pair made by a function (`LEFT("😀", 1)`) is U+FFFD.
+- Of several cells in an array's way, the one an error names.
+
+### Still to settle
+
+**Naming a row far past a sheet's end** (`=CO9999999`) makes the sheet that long, in both cores: at 10 million rows, the most allowed, that takes gigabytes. A lower limit past the end would do, but an import may name rows of a sheet it hasn't read yet.
 
 ## Shipping it
 

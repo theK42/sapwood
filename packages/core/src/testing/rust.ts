@@ -20,9 +20,29 @@ export interface RustDoc {
   reconcile(to: RustDoc): string | null;
   rebase(theirs: string, mine: string, mineWins: string[], mineFirst: boolean): { result: string; state: RustDoc };
   write(path: string): Promise<void>;
+  parseInput(sheet: string, input: string, salt: string): string;
+  formulaText(sheet: string, row: string, col: string): string | null;
+}
+export interface RustEngine {
+  doc(): RustDoc;
+  apply(opsJson: string): string;
+  cells(sheet: string): string;
+  value(sheet: string, row: string, col: string): string;
+  spillArea(sheet: string, row: string, col: string): string | null;
+  spillNeeds(sheet: string, row: string, col: string): number[] | null;
+  takeChanged(): string[] | null;
+  saved(sheet: string): string;
+  rule(text: string, id?: string, type?: string): string;
+  graph(sheet: string, row: string, col: string): string | null;
+  readonly evaluations: number;
+  plainArrays(): void;
 }
 export interface RustCore {
+  Engine: new (doc: RustDoc, saved?: string) => RustEngine;
+  functionNames(): string[];
   Doc: { fromLines(lines: string[]): RustDoc; read(path: string): Promise<RustDoc> };
+  moveFormula(input: string, rows: number, cols: number): string;
+  formulaR1C1(input: string, row: number, col: number): string | null;
 }
 
 const path = join(import.meta.dirname, "../../../../rust/sapwood.node");
