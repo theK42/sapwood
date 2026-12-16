@@ -10,7 +10,7 @@ import { numberToCol } from "../formula/parse.ts";
 import { display, isErr, scalar, toBool, type Value } from "../formula/values.ts";
 import type { RuleEntity } from "../formula/engine.ts";
 import { readPattern, type FieldDef, type FieldType, type RuleDef } from "../schema/model.ts";
-import { idClash, refAccepts } from "../schema/resolve.ts";
+import { idClash, refAccepts, sharingOf } from "../schema/resolve.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
 import type { Entity, FieldEntry, Issue, Location, Project, Projection, ReadChanges, RowView, SingletonEntry } from "./project.ts";
 import { checkJsonSchema } from "./jsonSchema.ts";
@@ -126,6 +126,8 @@ const sameLayers = (a: readonly Layer[] | undefined, b: readonly Layer[] | undef
  * their entities, and the entities sharing or referring to their IDs.
  */
 interface Held {
+  /** The schema it was last brought up to date under. */
+  schema: ResolvedSchema;
   /** Each row's entity. */
   recs: Map<SheetId, Map<RowId, Rec>>;
   /** Rows with issues found reading them. */
@@ -232,7 +234,7 @@ function startJob(project: Project): Job {
   const changes = project.takeReadChanges();
   let job: Job;
   if (!was || changes.all) {
-    const h = emptyHeld();
+    const h = emptyHeld(project.schema);
     const sheets = [...project.wb.sheets.values()].filter((s) => s.kind === "data").map((s) => s.id);
     let rows = 0;
     for (const id of sheets) rows += project.wb.sheet(id).rows.length;
@@ -476,6 +478,7 @@ function experimentIssues(project: Project, h: Held): Issue[] {
   const schema = project.schema;
   const reach = new Map<string, boolean>();
   const root = project.wb.root;
+  const pos = positions(project);
   const live = new Map<string, ArmChange[]>(); // `${type}|${id}|${field}` -> live arms' changes
   const made = new Map<string, { name: string; experiment: string; at: Location }[]>(); // new IDs (lower) -> where
   const idAt = (e: Entity): Location => {
@@ -518,7 +521,7 @@ function experimentIssues(project: Project, h: Held): Issue[] {
           }
           if (e.cond !== undefined) out.push({ level: "error", code: "arm.removed-where", message: `-${e.type} ${e.id}@${e.cond}: an arm removes an entity everywhere, not only where a condition holds`, at: idAt(e) });
           const users = h.refsTo.get(e.id.toLowerCase());
-          const list = users === undefined ? [] : users instanceof Set ? [...users] : [users];
+          const list = users === undefined ? [] : users instanceof Set ? [...users].map((r) => [pos(r.at), r] as const).sort((a, b) => a[0] - b[0]).map(([, r]) => r) : [users];
           const by = list.filter((r) => r.active && r.refs.some((u) => u.id === e.id)).map((r) => r.id ?? "?");
           if (by.length)
             out.push({ level: "error", code: "arm.removed-referred", message: `${label} removes ${e.id}, but ${by.slice(0, 3).join(", ")}${by.length > 3 ? ` and ${by.length - 3} more` : ""} refer${by.length === 1 ? "s" : ""} to it in the base`, at: idAt(e) });
@@ -643,9 +646,9 @@ function positions(project: Project): (at: Location | undefined) => number {
   };
 }
 
-function emptyHeld(): Held {
+function emptyHeld(schema: ResolvedSchema): Held {
   return {
-    recs: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
+    schema, recs: new Map(), rowIssues: new Map(), singletonRows: new Map(), byId: new Map(), refsTo: new Map(),
     own: new Set(), idIssues: new Map(), refIssues: new Map(), singletons: new Map(), epochs: new Map(), logs: new Map(),
   };
 }
@@ -719,7 +722,7 @@ function* copyHeld(h: Held, changes: ReadChanges): Generator<void, Held, void> {
   const own = yield* copySet(h.own);
   const idIssues = yield* copyMap(h.idIssues);
   const refIssues = yield* copyMap(h.refIssues);
-  return { recs, rowIssues, singletonRows, byId, refsTo, own, idIssues, refIssues, singletons: new Map(h.singletons), epochs: new Map(h.epochs), logs: new Map() };
+  return { schema: h.schema, recs, rowIssues, singletonRows, byId, refsTo, own, idIssues, refIssues, singletons: new Map(h.singletons), epochs: new Map(h.epochs), logs: new Map() };
 }
 
 /** A copy of a map (its values copied with `copy`), validationTuning.copySlice entries between pauses. */
@@ -759,8 +762,17 @@ function* updateSteps(project: Project, was: Held, changes: ReadChanges, progres
   // leaves their checks as they were: a schema change reads every row of a type again, and
   // most of a large project may refer to it.
   const same = new Set<Rec>();
+  const before = h.schema;
+  h.schema = project.schema;
+  const others = new Map<string, boolean>(); // whether others' checks read the type as they did
+  const sharesAsBefore = (type: string): boolean => {
+    if (before === h.schema) return true;
+    let s = others.get(type);
+    if (s === undefined) others.set(type, (s = sharingOf(before, type) === sharingOf(h.schema, type)));
+    return s;
+  };
   const compare = (o: Rec | undefined, e: Rec): void => {
-    if (o && o.id === e.id && o.cond === e.cond && o.type === e.type && o.active === e.active && o.pack === e.pack && sameLayers(o.layers, e.layers) && !manyRows(o)) same.add(o).add(e);
+    if (o && o.id === e.id && o.cond === e.cond && o.type === e.type && o.active === e.active && o.pack === e.pack && sameLayers(o.layers, e.layers) && sharesAsBefore(e.type) && !manyRows(o)) same.add(o).add(e);
   };
   // An entity of several rows (§15.3): one's values decide whether another's overrides are stale (§15.4), so all are checked again.
   const manyRows = (o: Rec): boolean => o.id !== null && Array.isArray(h.byId.get(o.id.toLowerCase()));
@@ -964,6 +976,22 @@ function setIssues(m: Map<Rec, Issue[]>, e: Rec, issues: Issue[]): void {
 
 const patterns = new WeakMap<object, Map<string, { re: RegExp; says: string } | null>>();
 
+const compiled = new Map<string, { re: RegExp; says: string } | null>();
+/** A pattern, compiled once; null for one that isn't valid (an issue of the schema's, which checks nothing). */
+function patternOf(text: string): { re: RegExp; says: string } | null {
+  let p = compiled.get(text);
+  if (p === undefined) {
+    try {
+      p = readPattern(text);
+    } catch {
+      p = null;
+    }
+    if (compiled.size > 1000) compiled.clear();
+    compiled.set(text, p);
+  }
+  return p;
+}
+
 /** The pattern a type's IDs must match (its own `idPattern`, else the project's), compiled once per schema; null for none (or one the schema check refuses). */
 function idPatternOf(project: Project, type: string): { re: RegExp; says: string } | null {
   const schema = project.schema;
@@ -973,11 +1001,7 @@ function idPatternOf(project: Project, type: string): { re: RegExp; says: string
   if (p === undefined) {
     const def = schema.types.get(type)?.def;
     const text = def ? idPatternFor(schema.schema, def) : undefined;
-    try {
-      p = text === undefined ? null : readPattern(text);
-    } catch {
-      p = null;
-    }
+    p = text === undefined ? null : patternOf(text);
     m.set(type, p);
   }
   return p;
@@ -1475,7 +1499,7 @@ export function savedChecks(project: Project, sheet: SheetId): SavedChecks {
  */
 export function restoreChecks(project: Project, saved: (sheet: SheetId) => SavedChecks | undefined): void {
   project.takeReadChanges(); // everything, as just built: what's saved stands for it
-  const h = emptyHeld();
+  const h = emptyHeld(project.schema);
   const added: Rec[] = [];
   const targets = new Map<string, string[] | "any">(); // one array for each set of targets
   for (const s of project.wb.sheets.values()) {
@@ -1681,8 +1705,8 @@ function checkValue(
       if (def.minLength !== undefined && [...s].length < def.minLength) bad(`must be at least ${def.minLength} characters`);
       if (def.maxLength !== undefined && [...s].length > def.maxLength) bad(`must be at most ${def.maxLength} characters`);
       if (def.pattern !== undefined) {
-        const p = readPattern(def.pattern);
-        if (!p.re.test(s)) bad(`must ${p.says}`);
+        const p = patternOf(def.pattern);
+        if (p && !p.re.test(s)) bad(`must ${p.says}`);
       }
       return;
     }

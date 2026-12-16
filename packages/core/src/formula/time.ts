@@ -85,6 +85,7 @@ export type TimeKind = "date" | "duration";
 
 /** A serial number as a date: `2026-11-14`, or `2026-11-14 18:00` (with seconds if any). */
 export function showDate(serial: number): string {
+  if (!(Math.abs(serial) < 1e8)) return String(serial); // past any date JavaScript has
   const iso = isoText(serialMs(serial)); // 2026-11-14T18:00:00Z
   const [day, rest] = iso.slice(0, -1).split("T") as [string, string];
   if (rest === "00:00:00") return day;

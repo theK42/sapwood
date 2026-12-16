@@ -261,3 +261,35 @@ describe("validation after an edit", () => {
     expect(report(p)).toEqual(report(loadProject(schema, { sheets: [{ name: "S", rows: [["W", "w", "x"], ["P", "x", 1]] }, { name: "T", rows: [["P", "x", 2], ["W", "x"]] }] }).project));
   });
 });
+
+describe("what would have stopped validation", () => {
+  it("a field's pattern that isn't a regular expression checks nothing: the schema says so", () => {
+    const p = loadProject(`types:\n  A: { fields: { n: { type: string, pattern: "(" } } }\n`, { sheets: [{ name: "A", rows: [["A", "a1", "x"]] }] }).project;
+    expect(validate(p).issues.map((i) => i.code)).toEqual(["schema"]);
+  });
+
+  it("a formula's number past any date", () => {
+    const p = loadProject(`types:\n  A: { fields: { at: datetime } }\n`, { sheets: [{ name: "A", rows: [["A", "a1", "=1E+300"], ["A", "a2", "=46340"], ["A", "a3", "=3000000"]] }] }).project;
+    expect(report(p)).toEqual([
+      "cell.parse @A!C1: at: 1e+300 isn't a date: dates go from year 100 to 9999",
+      "cell.parse @A!C3: at: 3000000 isn't a date: dates go from year 100 to 9999",
+    ]);
+  });
+});
+
+describe("experiments", () => {
+  it("an arm removing what the base refers to names who does in the project's order, whatever was edited last", () => {
+    const p = loadProject(`types:\n  A: { fields: { to: "ref<A>" } }\n`, { sheets: [{ name: "A", rows: [["A", "a1"], ["A", "a2", "a1"], ["A", "a3", "a1"]] }] }).project;
+    p.apply([
+      { kind: "createExperiment", experiment: "x1", name: "test", arms: [{ id: "x1a", name: "less" }], state: "draft", after: null } as never,
+      { kind: "createSheet", sheet: "xs", name: "A", pack: "x1a", sheetKind: "arm", after: null } as never,
+    ]);
+    p.setRows("xs" as never, [["-A", "a1"]], 1);
+    const a = p.sheetId("A");
+    validate(p);
+    p.set(a, "C2", "a2");
+    validate(p);
+    p.set(a, "C2", "a1");
+    expect(validate(p).issues.map((i) => i.message)).toEqual(["test/less removes a1, but a2, a3 refer to it in the base"]);
+  });
+});

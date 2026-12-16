@@ -55,7 +55,7 @@ export function parseCell(schema: ResolvedSchema, type: FieldType, v: Scalar, is
     case "ref":
       return typeof v === "string" ? ok(new Ref(v)) : fail(`Expected an ID, got ${show(v)}`);
     case "datetime":
-      if (typeof v === "number") return isFormula ? ok(serialToIso(v)) : fail("Write a date as 2026-11-14 or 2026-11-14 18:00 (UTC)");
+      if (typeof v === "number") return isFormula ? serialDate(v) : fail("Write a date as 2026-11-14 or 2026-11-14 18:00 (UTC)");
       return typeof v === "string" ? datetime(v) : fail(`Expected a date, got ${show(v)}`);
     case "duration":
       if (typeof v === "number") return isFormula ? ok(round(v * 86400)) : fail("Add a unit: 90s, 5m, 1d 2h 30m or PT1H30M");
@@ -207,6 +207,12 @@ export function datetime(text: string): Parsed {
 /** A spreadsheet serial number (days since 1899-12-30) as a UTC ISO string. */
 export function serialToIso(days: number): string {
   return isoText(serialMs(days));
+}
+
+/** A formula's number as a date: one that could be written as a date, so from year 100 to 9999. */
+function serialDate(v: number): Parsed {
+  const iso = Math.abs(v) < 1e7 ? serialToIso(v) : "";
+  return isoMs(iso) === null ? fail(`${formatNumber(v)} isn't a date: dates go from year 100 to 9999`) : ok(iso);
 }
 
 /** Parse `1d 2h 30m`, `90s`, `1.5h`, `250ms` or ISO 8601 `PT1H30M` into seconds. */

@@ -528,6 +528,16 @@ export function idClash(schema: ResolvedSchema, a: string, b: string): string | 
 }
 
 /**
+ * What others' checks read of a type, as text to compare: its traits (a ref may point at any
+ * of them) and how widely its IDs are unique (idClash). Empty for a type that isn't there.
+ */
+export function sharingOf(schema: ResolvedSchema, type: string): string {
+  const t = schema.types.get(type);
+  if (!t) return "";
+  return `${idScopeFor(schema.schema, t.def)}|${[...t.traits].sort().map((n) => (schema.traits.get(n)?.idScope === "trait" ? `${n}!` : n)).join(",")}`;
+}
+
+/**
  * The entities a lookup by ID alone finds, of those with the ID: those of the types (or
  * traits) asked for, all of them when none are. When they're of more than one type, the ID
  * alone doesn't say which is meant (§5.2).

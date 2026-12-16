@@ -129,6 +129,34 @@ for (const from of ["kept between edits", "restored from saved checks, then kept
         quick(undo),
       );
     });
+
+    it("follows how widely IDs are unique, and a type's traits", () => {
+      const p = loadProject(
+        `settings: { idScope: type }
+traits:
+  Hit: { fields: {} }
+types:
+  A: { traits: [Hit], fields: { n: int } }
+  B: { traits: [Hit], fields: { to: "ref<Hit>" } }
+  C: { fields: { n: int } }
+`,
+        { sheets: [{ name: "A", rows: [["A", "a1", 1], ["A", "a2", 1]] }, { name: "B", rows: [["B", "a1", "a2"]] }, { name: "C", rows: [["C", "a2", 1]] }] },
+      ).project;
+      const s = p.doc.schema;
+      const set = (id: string, key: string, value: unknown) => (p: Project) => void p.apply([{ kind: "setSchema", id, key, value }]);
+      steps(
+        p,
+        set(s.traits[0]!.id, "idScope", "trait"), // a1 twice among the Hits
+        set(s.traits[0]!.id, "idScope", undefined),
+        set(s.types[2]!.id, "idScope", "universal"), // C's a2 clashes with A's
+        set(s.types[2]!.id, "idScope", undefined),
+        set(s.types[0]!.id, "traits", []), // a2 is no Hit: B's ref to it has the wrong type
+        set(s.types[0]!.id, "traits", ["Hit"]),
+        set("$settings", "idScope", "universal"),
+        set("$settings", "idScope", "type"),
+      );
+      expect(said(p)).toEqual([]);
+    });
   });
 
 describe("saved checks", () => {
