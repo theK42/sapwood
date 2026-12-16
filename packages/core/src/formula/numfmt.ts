@@ -359,7 +359,7 @@ function fraction(tokens: Token[], x: number): string {
     den = Number(fixedDen);
     num = Math.round(f * den);
   } else {
-    [num, den] = closest(f, 10 ** Math.max(1, denTok.length) - 1);
+    [num, den] = closest(f, 10 ** Math.min(7, Math.max(1, denTok.length)) - 1); // past 7 digits, the search could take minutes
   }
   if (hasWhole && num === den) {
     whole++;

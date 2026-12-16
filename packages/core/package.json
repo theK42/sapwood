@@ -10,7 +10,6 @@
     "./node": "./src/node.ts"
   },
   "dependencies": {
-    "@formulajs/formulajs": "^4.6.1",
     "jstat": "^1.9.6",
     "yaml": "^2.9.1"
   },

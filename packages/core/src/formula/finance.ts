@@ -1,10 +1,10 @@
-// Excel's financial functions that formula.js gets wrong, or reads dates for in the machine's
-// time zone: depreciation (DB, DDB, SYD), cash flows (IRR, MIRR, FVSCHEDULE, XNPV, XIRR),
-// fractional prices (DOLLARDE), and securities on dates (ACCRINT, DISC, PRICEDISC, TBILL*,
+// Excel's financial functions: loans and savings (PMT, FV, NPER), depreciation (DB, DDB, SYD),
+// cash flows (IRR, MIRR, NPV, XNPV, XIRR), fractional prices (DOLLARDE), and securities on dates (ACCRINT, DISC, PRICEDISC, TBILL*,
 // COUPDAYS). Dates are serial numbers, in UTC (time.ts). Each follows Excel's documentation.
 
 import { type Expr, given } from "./bind.ts";
-import { numberList } from "./library.ts";
+import { numberList } from "./args.ts";
+import { growth } from "./precise.ts";
 import { dateSerial, serialMs } from "./time.ts";
 import { type FError, type Value, err, isArray, isErr, scalar, toBool, toNumber } from "./values.ts";
 
@@ -14,6 +14,11 @@ type Fn = (args: Expr[], ctx: Ctx) => Value;
 const NUM = err("#NUM!");
 const VALUE = err("#VALUE!");
 const result = (x: number): Value => (Number.isFinite(x) ? x : NUM);
+
+/** The last day Excel has, 9999-12-31. */
+const LAST = 2_958_465;
+/** The most periods a sum here takes; past it, #NUM!. */
+const MAX_PERIODS = 1_000_000;
 
 /** The arguments as numbers, between min and max of them; or the first error. A left-out optional one is undefined, so it takes its default; a required one is blank (0). */
 function nums(args: Expr[], ctx: Ctx, min: number, max: number): number[] | FError {
@@ -143,7 +148,7 @@ function period(st: number, mt: number, f: number, b: number): { a: number; e: n
 /** settlement, maturity, frequency and basis as Excel checks them: whole days and numbers, settlement first. */
 function bondDates(s: number, m: number, frequency: number, basis: number): [number, number, number, number] | null {
   const [st, mt, f, b] = [Math.floor(s), Math.floor(m), Math.trunc(frequency), Math.trunc(basis)];
-  if (st < 0 || st >= mt || ![1, 2, 4].includes(f) || !validBasis(b)) return null;
+  if (st < 0 || st >= mt || mt > LAST || ![1, 2, 4].includes(f) || !validBasis(b)) return null;
   return coupons(st, mt, f)[0] < 0 ? null : [st, mt, f, b]; // the coupon before settlement is a date too
 }
 
@@ -177,7 +182,7 @@ export const FINANCE: Record<string, Fn> = {
   DB: fn(4, 5, ([cost, salvage, life, period, month = 12]) => {
     month = Math.trunc(month);
     if (cost! < 0 || salvage! < 0 || life! <= 0 || period! <= 0 || month < 1 || month > 12) return NUM;
-    if (period! > life! + (month < 12 ? 1 : 0)) return NUM;
+    if (period! > life! + (month < 12 ? 1 : 0) || period! > MAX_PERIODS) return NUM;
     if (cost === 0) return 0;
     const rate = Math.round((1 - (salvage! / cost!) ** (1 / life!)) * 1000) / 1000;
     let total = 0;
@@ -226,7 +231,7 @@ export const FINANCE: Record<string, Fn> = {
     const t = type !== 0 ? 1 : 0;
     const f = (r: number) => {
       if (Math.abs(r) < 1e-12) return pv! + pmt! * n! + fv;
-      const g1 = Math.expm1(n! * Math.log1p(r)); // (1+r)^n - 1, precise near r = 0
+      const g1 = growth(r, n!);
       return pv! * (g1 + 1) + (pmt! * (1 + r * t) * g1) / r + fv;
     };
     const df = (r: number) => {
@@ -312,12 +317,12 @@ export const FINANCE: Record<string, Fn> = {
   // Securities. Settlement and maturity are dates, truncated to whole days.
   DISC: fn(4, 5, ([s, m, pr, redemption, basis = 0]) => {
     const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
-    if (pr! <= 0 || redemption! <= 0 || st < 0 || st >= mt || !validBasis(b)) return NUM;
+    if (pr! <= 0 || redemption! <= 0 || st < 0 || st >= mt || mt > LAST || !validBasis(b)) return NUM;
     return result(((redemption! - pr!) / redemption!) * (yearDays(st, mt, b) / daysBetween(st, mt, b)));
   }),
   PRICEDISC: fn(4, 5, ([s, m, discount, redemption, basis = 0]) => {
     const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
-    if (discount! <= 0 || redemption! <= 0 || st < 0 || st >= mt || !validBasis(b)) return NUM;
+    if (discount! <= 0 || redemption! <= 0 || st < 0 || st >= mt || mt > LAST || !validBasis(b)) return NUM;
     return result(redemption! - discount! * redemption! * (daysBetween(st, mt, b) / yearDays(st, mt, b)));
   }),
   TBILLPRICE: fn(3, 3, ([s, m, discount]) => {
@@ -367,7 +372,7 @@ export const FINANCE: Record<string, Fn> = {
     const [rate, par] = [xs[3]!, xs[4]!];
     const f = Math.trunc(xs[5]!);
     const b = Math.trunc(xs[6] ?? 0);
-    if (rate <= 0 || par <= 0 || ![1, 2, 4].includes(f) || !validBasis(b) || issue < 0 || first < 0 || issue >= settlement) return NUM;
+    if (rate <= 0 || par <= 0 || ![1, 2, 4].includes(f) || !validBasis(b) || issue < 0 || first < 0 || first > LAST || settlement > LAST || issue >= settlement) return NUM;
     // Coupon dates step a period at a time from first_interest, as Excel's do here: a 30th
     // that February makes the 28th stays the 28th. Month ends stay month ends.
     const end = ymd(first)[2] === daysIn(ymd(first)[0], ymd(first)[1]);
@@ -466,32 +471,32 @@ export const FINANCE: Record<string, Fn> = {
   /** ACCRINTM(issue, settlement, rate, [par], [basis]): the interest of a security that pays at maturity, issue to settlement. */
   ACCRINTM: fn(3, 5, ([i, s, rate, par = 1000, basis = 0]) => {
     const [is, st, b] = [Math.floor(i!), Math.floor(s!), Math.trunc(basis)];
-    if (is < 0 || is >= st || rate! <= 0 || par <= 0 || !validBasis(b)) return NUM;
+    if (is < 0 || is >= st || st > LAST || rate! <= 0 || par <= 0 || !validBasis(b)) return NUM;
     return result((par * rate! * daysBetween(is, st, b)) / yearDays(is, st, b));
   }),
   /** INTRATE(settlement, maturity, investment, redemption, [basis]): the interest rate of a fully invested security. */
   INTRATE: fn(4, 5, ([s, m, investment, redemption, basis = 0]) => {
     const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
-    if (st < 0 || st >= mt || investment! <= 0 || redemption! <= 0 || !validBasis(b)) return NUM;
+    if (st < 0 || st >= mt || mt > LAST || investment! <= 0 || redemption! <= 0 || !validBasis(b)) return NUM;
     return result(((redemption! - investment!) / investment!) * (yearDays(st, mt, b) / daysBetween(st, mt, b)));
   }),
   /** RECEIVED(settlement, maturity, investment, discount, [basis]): what a fully invested security pays at maturity. */
   RECEIVED: fn(4, 5, ([s, m, investment, discount, basis = 0]) => {
     const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
-    if (st < 0 || st >= mt || investment! <= 0 || discount! <= 0 || !validBasis(b)) return NUM;
+    if (st < 0 || st >= mt || mt > LAST || investment! <= 0 || discount! <= 0 || !validBasis(b)) return NUM;
     const left = 1 - (discount! * daysBetween(st, mt, b)) / yearDays(st, mt, b);
     return left <= 0 ? NUM : result(investment! / left);
   }),
   /** YIELDDISC(settlement, maturity, pr, redemption, [basis]): the yield of a discounted security. */
   YIELDDISC: fn(4, 5, ([s, m, pr, redemption, basis = 0]) => {
     const [st, mt, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(basis)];
-    if (st < 0 || st >= mt || pr! <= 0 || redemption! <= 0 || !validBasis(b)) return NUM;
+    if (st < 0 || st >= mt || mt > LAST || pr! <= 0 || redemption! <= 0 || !validBasis(b)) return NUM;
     return result(((redemption! - pr!) / pr!) * (yearDays(st, mt, b) / daysBetween(st, mt, b)));
   }),
   /** PRICEMAT(settlement, maturity, issue, rate, yld, [basis]): the price per 100 of a security that pays its interest at maturity. */
   PRICEMAT: fn(5, 6, ([s, m, i, rate, yld, basis = 0]) => {
     const [st, mt, is, b] = [Math.floor(s!), Math.floor(m!), Math.floor(i!), Math.trunc(basis)];
-    if (st < 0 || is < 0 || is >= st || st >= mt || rate! < 0 || yld! < 0 || !validBasis(b)) return NUM; // issued before settlement
+    if (st < 0 || is < 0 || is >= st || st >= mt || mt > LAST || rate! < 0 || yld! < 0 || !validBasis(b)) return NUM; // issued before settlement
     const B = yearDays(st, mt, b);
     const [dim, a, dsm] = [daysBetween(is, mt, b), daysBetween(is, st, b), daysBetween(st, mt, b)];
     return result((100 + (dim / B) * rate! * 100) / (1 + (dsm / B) * yld!) - (a / B) * rate! * 100);
@@ -499,7 +504,7 @@ export const FINANCE: Record<string, Fn> = {
   /** YIELDMAT(settlement, maturity, issue, rate, pr, [basis]): the yield of a security that pays its interest at maturity. */
   YIELDMAT: fn(5, 6, ([s, m, i, rate, pr, basis = 0]) => {
     const [st, mt, is, b] = [Math.floor(s!), Math.floor(m!), Math.floor(i!), Math.trunc(basis)];
-    if (st < 0 || is < 0 || is >= st || st >= mt || rate! < 0 || pr! <= 0 || !validBasis(b)) return NUM;
+    if (st < 0 || is < 0 || is >= st || st >= mt || mt > LAST || rate! < 0 || pr! <= 0 || !validBasis(b)) return NUM;
     const B = yearDays(st, mt, b);
     const [dim, a, dsm] = [daysBetween(is, mt, b), daysBetween(is, st, b), daysBetween(st, mt, b)];
     const paid = pr! / 100 + (a / B) * rate!;
@@ -511,7 +516,7 @@ export const FINANCE: Record<string, Fn> = {
    * once that's more (unless no_switch). Fractional periods take their part.
    */
   VDB: fn(5, 7, ([cost, salvage, life, start, end, factor = 2, noSwitch = 0]) => {
-    if (cost! < 0 || salvage! < 0 || life! <= 0 || start! < 0 || end! < start! || end! > life! || factor <= 0) return NUM;
+    if (cost! < 0 || salvage! < 0 || life! <= 0 || start! < 0 || end! < start! || end! > life! || end! > MAX_PERIODS || factor <= 0) return NUM;
     if (noSwitch) {
       // Each period's declining balance, the first and last in part.
       const i0 = Math.floor(start!);
@@ -529,7 +534,7 @@ export const FINANCE: Record<string, Fn> = {
   }),
   COUPDAYS: fn(3, 4, ([s, m, frequency, basis = 0]) => {
     const [st, mt, f, b] = [Math.floor(s!), Math.floor(m!), Math.trunc(frequency!), Math.trunc(basis)];
-    if (st >= mt || ![1, 2, 4].includes(f) || !validBasis(b)) return NUM;
+    if (st < 0 || st >= mt || mt > LAST || ![1, 2, 4].includes(f) || !validBasis(b)) return NUM;
     if (b === 1) {
       const [prev, next] = coupons(st, mt, f);
       return next - prev;
@@ -611,3 +616,90 @@ function cells(v: Value): number[] | FError {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- loans and savings
+
+/** Money in each period (pmt, at its start if `early`) and at the first (pv): what there is after n. Excel's signs: paid out is negative. */
+const futureValue = (rate: number, n: number, pmt: number, pv: number, early: boolean): number =>
+  rate === 0 ? -(pv + pmt * n) : -(pv * (1 + rate) ** n + (pmt * (early ? 1 + rate : 1) * growth(rate, n)) / rate);
+/** What to pay each period for pv to become -fv after n. */
+const payment = (rate: number, n: number, pv: number, fv: number, early: boolean): number =>
+  rate === 0 ? -(pv + fv) / n : -((fv * rate) / growth(rate, n) - (pv * rate) / growth(rate, -n)) / (early ? 1 + rate : 1);
+/**
+ * A payment (`payment`'s), and the part of it that's interest. The rest, the principal, grows by the
+ * rate each period: worked out so, not from what's left to pay, which loses every digit at high rates.
+ */
+function interest(rate: number, per: number, n: number, pv: number, fv: number, early: boolean): [pmt: number, interest: number] {
+  const pmt = payment(rate, n, pv, fv, early);
+  if (per === 1) return [pmt, early ? 0 : -pv * rate];
+  if (rate === 0) return [pmt, 0];
+  const grown = rate > 0 ? (1 + rate) ** (per - 1 - n) / growth(rate, -n) : -((1 + rate) ** (per - 1)) / growth(rate, n);
+  return [pmt, pmt - ((pv + fv) * rate * grown) / (early ? 1 + rate : 1)];
+}
+/** The interest (or the principal) paid from one period to another of a loan. */
+const paid = (principal: boolean): Fn => fn(6, 6, ([rate, n, pv, first, last, type]) => {
+  const [a, b, t] = [Math.trunc(first!), Math.trunc(last!), type!];
+  if (rate! <= 0 || n! <= 0 || pv! <= 0 || a < 1 || b < a || b > n! || (t !== 0 && t !== 1) || b - a > MAX_PERIODS) return NUM;
+  let sum = 0;
+  for (let i = a; i <= b; i++) {
+    const [pmt, x] = interest(rate!, i, n!, pv!, 0, t === 1);
+    sum += principal ? pmt - x : x;
+  }
+  return result(sum);
+});
+
+Object.assign(FINANCE, {
+  FV: fn(3, 5, ([rate, n, pmt, pv = 0, type = 0]) => result(futureValue(rate!, n!, pmt!, pv, type !== 0))),
+  PV: fn(3, 5, ([rate, n, pmt, fv = 0, type = 0]) => {
+    if (rate === 0) return result(-pmt! * n! - fv);
+    return result((pmt! * (type !== 0 ? 1 + rate! : 1) * growth(rate!, -n!)) / rate! - fv * (1 + rate!) ** -n!);
+  }),
+  PMT: fn(3, 5, ([rate, n, pv, fv = 0, type = 0]) => result(payment(rate!, n!, pv!, fv, type !== 0))),
+  IPMT: fn(4, 6, ([rate, per, n, pv, fv = 0, type = 0]) =>
+    per! < 1 || per! > n! ? NUM : result(interest(rate!, per!, n!, pv!, fv, type !== 0)[1])),
+  PPMT: fn(4, 6, ([rate, per, n, pv, fv = 0, type = 0]) => {
+    if (per! < 1 || per! > n!) return NUM;
+    const [pmt, x] = interest(rate!, per!, n!, pv!, fv, type !== 0);
+    return result(pmt - x);
+  }),
+  CUMIPMT: paid(false),
+  CUMPRINC: paid(true),
+  NPER: fn(3, 5, ([rate, pmt, pv, fv = 0, type = 0]) => {
+    if (rate === 0) return pmt === 0 ? NUM : result(-(pv! + fv) / pmt!);
+    const each = pmt! * (type !== 0 ? 1 + rate! : 1);
+    return result(Math.log((each - fv * rate!) / (pv! * rate! + each)) / Math.log1p(rate!));
+  }),
+  /** NPV(rate, value1, ...): later values discounted by as many periods. Typed-in text that isn't a number is skipped. */
+  NPV: (args: Expr[], ctx: Ctx): Value => {
+    if (args.length < 2) return VALUE;
+    const rate = toNumber(ctx.eval(args[0]!));
+    if (isErr(rate)) return rate;
+    let sum = 0;
+    let t = 0;
+    for (const a of args.slice(1)) {
+      const v = ctx.eval(a);
+      const xs = numberList(a, v);
+      if (isErr(xs)) {
+        if (typeof v === "string") continue;
+        return xs;
+      }
+      for (const x of xs) sum += x / (1 + rate) ** ++t;
+    }
+    return rate === -1 ? err("#DIV/0!") : result(sum);
+  },
+  /** ISPMT(rate, per, nper, pv): the interest in a period of a loan paid back in equal parts. */
+  ISPMT: fn(4, 4, ([rate, per, n, pv]) => (n === 0 ? err("#DIV/0!") : result(pv! * rate! * (per! / n! - 1)))),
+  SLN: fn(3, 3, ([cost, salvage, life]) => (life === 0 ? err("#DIV/0!") : result((cost! - salvage!) / life!))),
+  EFFECT: fn(2, 2, ([rate, n]) => (rate! <= 0 || n! < 1 ? NUM : result(growth(rate! / Math.trunc(n!), Math.trunc(n!))))),
+  NOMINAL: fn(2, 2, ([rate, n]) => (rate! <= 0 || n! < 1 ? NUM : result(growth(rate!, 1 / Math.trunc(n!)) * Math.trunc(n!)))),
+  RRI: fn(3, 3, ([n, pv, fv]) => (n! <= 0 || pv === 0 ? NUM : result((fv! / pv!) ** (1 / n!) - 1))),
+  PDURATION: fn(3, 3, ([rate, pv, fv]) => (rate! <= 0 || pv! <= 0 || fv! <= 0 ? NUM : result((Math.log(fv!) - Math.log(pv!)) / Math.log1p(rate!)))),
+  /** DOLLARFR(price, fraction): 1.125 in sixteenths is 1.02, one and 2/16. */
+  DOLLARFR: fn(2, 2, ([x, fraction]) => {
+    const f = Math.trunc(fraction!);
+    if (f < 0) return NUM;
+    if (f === 0) return err("#DIV/0!");
+    const whole = Math.trunc(x!);
+    return result(whole + ((x! - whole) * f) / 10 ** Math.ceil(Math.log10(f)));
+  }),
+});

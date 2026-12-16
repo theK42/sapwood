@@ -1,8 +1,9 @@
-// Excel's newer text functions: TEXTBEFORE, TEXTAFTER, TEXTSPLIT, the REGEX ones,
-// ARRAYTOTEXT, VALUETOTEXT, ENCODEURL and HYPERLINK. Written here: formula.js has none of them.
+// Excel's text functions, but the simplest (functions.ts): TEXTBEFORE, TEXTSPLIT, the REGEX
+// ones, ARRAYTOTEXT, HYPERLINK, and the older FIND, SEARCH, SUBSTITUTE, TEXTJOIN and VALUE.
 
+import { wildSource } from "./criteria.ts";
 import { type Expr, given } from "./bind.ts";
-import { type ArrayValue, FError, type Scalar, type Value, err, formatNumber, isArray, isErr, scalar, toNumber, toText } from "./values.ts";
+import { type ArrayValue, FError, type Scalar, type Value, err, formatNumber, isArray, isErr, scalar, toBool, toNumber, toText } from "./values.ts";
 
 type Ctx = { eval(e: Expr): Value };
 type Fn = (args: Expr[], ctx: Ctx) => Value;
@@ -136,7 +137,7 @@ export const TEXT: Record<string, Fn> = {
     const keep = (xs: string[]) => (ignore ? xs.filter((x) => x !== "") : xs);
     const lines = keep(rows.some((d) => d !== "") ? split(text, rows, mode === 1) : [text]).map((line) => keep(split(line, cols, mode === 1)));
     if (lines.length === 0) return VALUE;
-    const w = Math.max(1, ...lines.map((l) => l.length));
+    const w = lines.reduce((n, l) => Math.max(n, l.length), 1);
     return array(lines.map((l) => [...l, ...new Array<Scalar>(w - l.length).fill(pad)]));
   },
   /** REGEXTEST(text, pattern, [case_sensitivity]): whether the pattern matches somewhere in the text. */
@@ -225,3 +226,98 @@ export const TEXT: Record<string, Fn> = {
     return scalar(ctx.eval(given(args[1]) ? args[1] : args[0]!));
   },
 };
+
+// ---------------------------------------------------------------- the older ones
+
+/** A function of text arguments and then whole numbers; a left-out one at the end is undefined. `kinds`: "t" or "n" for each. */
+const of = (kinds: string, min: number, f: (ts: string[], ns: (number | undefined)[]) => Value): Fn => (args, ctx) => {
+  if (args.length < min || args.length > kinds.length) return VALUE;
+  const ts: string[] = [];
+  const ns: number[] = [];
+  let first: FError | null = null;
+  args.forEach((a, i) => {
+    const v = kinds[i] === "t" ? toText(ctx.eval(a)) : toNumber(ctx.eval(a));
+    if (isErr(v)) first ??= v;
+    else if (typeof v === "string") ts.push(v);
+    else ns.push(Math.trunc(v));
+  });
+  return first ?? f(ts, ns);
+};
+/** What Windows' character set, which CHAR and CODE go by, has at 128 to 159; the rest are Unicode's. */
+const CP1252 = "\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178";
+/** The most characters a cell holds. */
+const MAX_TEXT = 32_767;
+
+/** FIND and SEARCH(find, within, [start]): where it is, from 1. SEARCH ignores case and takes wildcards. */
+const position = (wild: boolean): Fn => of("ttn", 2, ([what, within], [start = 1]) => {
+  if (start < 1 || start > within!.length + 1) return VALUE;
+  if (what === "") return start;
+  if (!wild) return within!.indexOf(what!, start - 1) + 1 || VALUE;
+  const re = new RegExp(wildSource(what!), "gi");
+  re.lastIndex = start - 1;
+  const m = re.exec(within!);
+  return m ? m.index + 1 : VALUE;
+});
+
+Object.assign(TEXT, {
+  CHAR: of("n", 1, (_, [n]) => (n! < 1 || n! > 255 ? VALUE : n! >= 128 && n! < 160 ? CP1252[n! - 128]! : String.fromCharCode(n!))),
+  CODE: of("t", 1, ([t]) => (t === "" ? VALUE : CP1252.includes(t![0]!) ? CP1252.indexOf(t![0]!) + 128 : t!.codePointAt(0)!)),
+  UNICHAR: of("n", 1, (_, [n]) => (n! < 1 || n! > 0x10ffff || (n! >= 0xd800 && n! < 0xe000) ? VALUE : String.fromCodePoint(n!))),
+  UNICODE: of("t", 1, ([t]) => t!.codePointAt(0) ?? VALUE),
+  /** CLEAN(text): without its control characters. */
+  // eslint-disable-next-line no-control-regex
+  CLEAN: of("t", 1, ([t]) => t!.replace(/[\x00-\x1f]/g, "")),
+  EXACT: of("tt", 2, ([a, b]) => a === b),
+  FIND: position(false),
+  SEARCH: position(true),
+  REPT: of("tn", 2, ([t], [n]) => (n! < 0 || t!.length * n! > MAX_TEXT ? VALUE : t!.repeat(n!))),
+  /** REPLACE(text, start, count, new): some characters by place. */
+  REPLACE: of("tnnt", 4, ([t, by], [start, n]) => (start! < 1 || n! < 0 ? VALUE : t!.slice(0, start! - 1) + by! + t!.slice(start! - 1 + n!))),
+  /** SUBSTITUTE(text, old, new, [instance]): every one, or only the instance-th. */
+  SUBSTITUTE: of("tttn", 3, ([t, old, by], [k]) => {
+    if (k !== undefined && k < 1) return VALUE;
+    if (old === "") return t!;
+    const parts = t!.split(old!);
+    if (k === undefined) return parts.join(by);
+    return k >= parts.length ? t! : parts.slice(0, k).join(old) + by! + parts.slice(k).join(old);
+  }),
+  /** TEXTJOIN(delimiter, ignore_empty, ...): an array of delimiters is used in turn. */
+  TEXTJOIN: (args: Expr[], ctx: Ctx): Value => {
+    if (args.length < 3) return VALUE;
+    const ds = delimiters(ctx.eval(args[0]!));
+    const skip = toBool(ctx.eval(args[1]!));
+    if (isErr(ds)) return ds;
+    if (isErr(skip)) return skip;
+    let out = "";
+    let n = 0;
+    for (const a of args.slice(2)) {
+      const v = ctx.eval(a);
+      for (const row of isArray(v) ? v.rows : [[scalar(v)]]) for (const x of row) {
+        const t = toText(x);
+        if (isErr(t)) return t;
+        if (skip && t === "") continue;
+        out += (n ? ds[(n - 1) % ds.length]! : "") + t;
+        n++;
+      }
+    }
+    return out;
+  },
+  /** T(value): text as it is, "" for anything else but an error. */
+  T: (args: Expr[], ctx: Ctx): Value => {
+    if (args.length !== 1) return VALUE;
+    const v = scalar(ctx.eval(args[0]!));
+    return typeof v === "string" || isErr(v) ? v : "";
+  },
+  /** VALUE(text): the number, date or time it reads as; with a currency sign, thousands or a % too. */
+  VALUE: (args: Expr[], ctx: Ctx): Value => {
+    if (args.length !== 1) return VALUE;
+    const v = scalar(ctx.eval(args[0]!));
+    if (typeof v === "boolean") return VALUE;
+    const n = toNumber(v);
+    if (typeof v !== "string" || !isErr(n)) return n;
+    const m = /^\s*([-+]?)[$\u20ac\u00a3]?\s*((?:\d[\d,]*)?(?:\.\d*)?)\s*(%?)\s*$/.exec(v);
+    if (!m || !/\d/.test(m[2]!)) return VALUE;
+    const x = Number(m[2]!.replaceAll(",", "")) / (m[3] ? 100 : 1);
+    return m[1] === "-" ? -x : x;
+  },
+});

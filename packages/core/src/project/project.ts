@@ -300,7 +300,7 @@ function readView(schema: ResolvedSchema): Map<string, string> {
 /**
  * What changed between two of a type's formula views: every field if it came, went, or became
  * or stopped being an entity type; else the fields that came, went or read differently, and
- * whether any of those reads, or read, as dates or durations.
+ * whether any of those may read, or have read, dates or durations another way.
  */
 function fieldsChanged(a: string | undefined, b: string | undefined): FieldsChanged {
   if (a === undefined || b === undefined || a[0] !== b[0]) return { fields: "all", time: true };
@@ -312,7 +312,7 @@ function fieldsChanged(a: string | undefined, b: string | undefined): FieldsChan
     const x = ka.get(f), y = kb.get(f);
     if (x === y) continue;
     fields.add(f);
-    if (x === "datetime" || x === "duration" || y === "datetime" || y === "duration") time = true;
+    time = true; // text never reads as a time, and any other kind may
   }
   return { fields, time };
 }
@@ -542,7 +542,7 @@ export class Project {
       case "orderSheet":
       case "orderPack":
         this.syncOrder();
-        return e.sheetsChanged();
+        return e.sheetsReordered();
       case "renameSheet":
         this.wb.sheet(op.sheet).name = op.name;
         return e.sheetsChanged();
@@ -739,7 +739,8 @@ export class Project {
 
   /**
    * Rows and columns the workbook created past the end of a sheet, added to the
-   * document as insert ops. The workbook already has them, so they aren't mirrored.
+   * document as insert ops. The workbook already has them, so they aren't mirrored; the engine
+   * is told, so formulas come to what they do wherever the ops are applied.
    */
   private syncAppends(inverse: Op[]): Op[] {
     const out: Op[] = [];
@@ -752,6 +753,7 @@ export class Project {
         const op: Op = { kind: "insert", sheet: s.id, axis, after: have.at(-1) ?? null, ids: all.slice(have.length) };
         inverse.unshift(...applyPlain(this.doc, op));
         out.push(op);
+        this.engine.idsAppended(s.id, axis, op.ids);
         if (axis === "col") this.syncLayouts(s.id);
       }
     }

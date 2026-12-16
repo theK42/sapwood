@@ -4,13 +4,13 @@
 //   node packages/core/bench/library.arity.ts
 
 import { createRequire } from "node:module";
-import { LIBRARY } from "../src/formula/functions.ts";
+import { functionNames } from "../src/formula/functions.ts";
 
 const require = createRequire(import.meta.url);
 const { Model } = require("@ironcalc/nodejs") as typeof import("@ironcalc/nodejs");
 
 const MAX = 9;
-const names = Object.keys(LIBRARY).sort();
+const names = functionNames();
 const m = new Model("arity", "en", "UTC", "en");
 names.forEach((fn, i) => {
   for (let n = 0; n <= MAX; n++) m.setUserInput(0, i + 1, n + 1, `=${fn}(${Array(n).fill("1").join(",")})`);

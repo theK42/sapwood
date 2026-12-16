@@ -1,7 +1,7 @@
 // Every function a formula can call, against IronCalc (oracle.ts): seeded random calls
 // with numbers, and none may give a wrong answer, or an error where IronCalc has a value,
 // unless it's a known difference between IronCalc and Excel (disputed). A function that
-// fails here is to be fixed, or held back (library.ts, NOT_YET).
+// fails here is to be fixed.
 
 import { Model } from "@ironcalc/nodejs";
 import { describe, expect, it } from "vitest";

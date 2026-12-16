@@ -1,6 +1,6 @@
 // Excel's complex-number functions (IMSUM, IMSIN, COMPLEX, ...). A complex number is text,
-// "3-4i" or "2.5j"; a plain number is a real one. Written here because formula.js's write
-// "1-1i" for "1-i", keep 16 digits where Excel shows 15, and get some results wrong.
+// "3-4i" or "2.5j"; a plain number is a real one. They show
+// 15 digits, as Excel's do.
 
 import type { Expr } from "./bind.ts";
 import { type FError, type Scalar, type Value, err, isArray, isErr, scalar, toNumber, toText } from "./values.ts";

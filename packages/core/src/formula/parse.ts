@@ -114,6 +114,7 @@ function lex(src: string): Tok[] {
         continue;
       }
       const m = /^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(i))!;
+      if (!Number.isFinite(Number(m[0]))) throw new FormulaSyntaxError("Number too large", p);
       out.push({ t: "num", v: Number(m[0]), p });
       i += m[0].length;
       continue;
@@ -159,7 +160,7 @@ function lex(src: string): Tok[] {
       continue;
     }
     const op = OPS.find((o) => src.startsWith(o, i));
-    if (!op) throw new FormulaSyntaxError(`Unexpected character '${c}'`, p);
+    if (!op) throw new FormulaSyntaxError(`Unexpected character '${String.fromCodePoint(src.codePointAt(i)!)}'`, p);
     out.push({ t: "op", v: op, p });
     i += op.length;
   }
@@ -188,13 +189,17 @@ export function numberToCol(n: number): string {
 const CELL_RE = /^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)$/;
 const COL_RE = /^(\$?)([A-Za-z]{1,3})$/;
 const MAX_COL = 16384; // XFD, as in Excel
+/** Well past any sheet: naming a row past a sheet's end adds the rows up to it. */
+const MAX_ROW = 10_000_000;
+/** Deeper than anyone writes (Excel stops at 64), and within the call stack. */
+const MAX_NEST = 250;
 
 function asCell(id: string): A1Point | null {
   const m = CELL_RE.exec(id);
   if (!m) return null;
   const col = colToNumber(m[2]!);
   const row = Number(m[4]);
-  if (col > MAX_COL || row < 1) return null;
+  if (col > MAX_COL || row < 1 || row > MAX_ROW) return null;
   return { col, row, colAbs: m[1] === "$", rowAbs: m[3] === "$" };
 }
 
@@ -238,12 +243,21 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
   // Excel precedence, loosest first. Unary minus binds tighter than ^ (-2^2 = 4).
   const levels: BinOp[][] = [["=", "<>", "<", ">", "<=", ">="], ["&"], ["+", "-"], ["*", "/"], ["^"]];
 
+  let nest = 0;
+  const deeper = (): void => {
+    if (++nest > MAX_NEST) fail("Nested too deeply");
+  };
+
   function binary(level: number): RawExpr {
     if (level === levels.length) return unary();
+    if (level === 0) deeper();
     let l = binary(level + 1);
     for (;;) {
       const tok = peek();
-      if (tok.t !== "op" || !(levels[level] as string[]).includes(tok.v)) return l;
+      if (tok.t !== "op" || !(levels[level] as string[]).includes(tok.v)) {
+        if (level === 0) nest--;
+        return l;
+      }
       i++;
       const r = binary(level + 1);
       l = { k: "bin", op: tok.v as BinOp, l, r };
@@ -251,15 +265,13 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
   }
 
   function unary(): RawExpr {
-    if (isOp("-")) {
-      i++;
-      return { k: "neg", e: unary() };
-    }
-    if (isOp("+")) {
-      i++;
-      return unary();
-    }
-    return postfix();
+    const minus = isOp("-");
+    if (!minus && !isOp("+")) return postfix();
+    i++;
+    deeper();
+    const e = unary();
+    nest--;
+    return minus ? { k: "neg", e } : e;
   }
 
   function postfix(): RawExpr {
@@ -323,7 +335,10 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
 
   /** `LAMBDA(x, x+1)(5)`: a value called with arguments, as a call with no name and the callee first. */
   function invoked(e: RawExpr): RawExpr {
-    while (isOp("(")) e = { k: "call", fn: "", args: [e, ...callArgs()] };
+    for (let n = 1; isOp("("); n++) {
+      if (n > MAX_NEST) fail("Nested too deeply");
+      e = { k: "call", fn: "", args: [e, ...callArgs()] };
+    }
     return e;
   }
 
@@ -365,7 +380,7 @@ export function parseFormula(src: string, opts: ParseOptions = {}): RawExpr {
 
   function asRowOnly(tok: Tok, start: boolean): A1Point | null {
     // `3:5` whole-row range; the number token has been consumed already.
-    if (tok.t !== "num" || !Number.isInteger(tok.v) || tok.v < 1 || (start && !isOp(":"))) return null;
+    if (tok.t !== "num" || !Number.isInteger(tok.v) || tok.v < 1 || tok.v > MAX_ROW || (start && !isOp(":"))) return null;
     return { row: tok.v, col: null, rowAbs: false, colAbs: false };
   }
 

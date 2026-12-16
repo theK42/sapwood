@@ -4,7 +4,9 @@
 // special casing in the evaluator.
 
 import { type Expr, given } from "./bind.ts";
-import { libraryFunctions } from "./library.ts";
+import { criterion, wildcard } from "./criteria.ts";
+import { DATABASE } from "./database.ts";
+import { MATHS } from "./maths.ts";
 import { STATS } from "./stats.ts";
 import { DATES } from "./dates.ts";
 import { COMPLEX } from "./complex.ts";
@@ -93,7 +95,7 @@ function all(args: Expr[], ctx: Ctx): Scalar[] {
   const out: Scalar[] = [];
   for (const a of args) {
     const v = ctx.eval(a);
-    if (isArray(v)) for (const row of v.rows) out.push(...row);
+    if (isArray(v)) for (const row of v.rows) for (const x of row) out.push(x); // one by one: a whole row can be past the stack's limit
     else out.push(scalar(v));
   }
   return out;
@@ -154,12 +156,12 @@ function roundToStep(args: Expr[], ctx: Ctx, f: (x: number) => number): Value {
 }
 
 /**
- * #VALUE! unless a range goes here: a reference, or an array (as Google Sheets takes). Excel
+ * An argument that must be a range: a reference, or an array (as Google Sheets takes). Excel
  * won't take COUNTIF(3, 1).
  */
-function notRange(e: Expr, ctx: Ctx): FError | null {
-  if (e.k === "ref" || e.k === "range" || isArray(ctx.eval(e))) return null;
-  return new FError("#VALUE!", "Expected a range");
+function rangeArg(e: Expr, ctx: Ctx): ArrayValue | FError {
+  const v = ctx.eval(e);
+  return isRefExpr(e) || isArray(v) ? asArray(v) : new FError("#VALUE!", "Expected a range");
 }
 
 /**
@@ -167,9 +169,8 @@ function notRange(e: Expr, ctx: Ctx): FError | null {
  * range in the same places (it takes the criteria range's shape, from its own top-left cell).
  */
 function ifs(args: Expr[], ctx: Ctx, how: "sum" | "average"): Value {
-  const bad = arity(args, 2, 3) ?? notRange(args[0]!, ctx);
-  if (bad) return bad;
-  const range = asArray(ctx.eval(args[0]!));
+  const range = arity(args, 2, 3) ?? rangeArg(args[0]!, ctx);
+  if (isErr(range)) return range;
   const test = criterion(scalar(ctx.eval(args[1]!)));
   let values = given(args[2]) ? asArray(ctx.eval(args[2])) : range;
   const h = range.rows.length;
@@ -201,16 +202,17 @@ function multi(args: Expr[], ctx: Ctx, how: "count" | "sum" | "average" | "max" 
   const shape = (a: ArrayValue) => `${a.rows.length}x${a.rows[0]?.length ?? 0}`;
   let values: ArrayValue | null = null;
   if (from === 1) {
-    const bad = notRange(args[0]!, ctx);
-    if (bad) return bad;
-    values = asArray(ctx.eval(args[0]!));
+    const v = rangeArg(args[0]!, ctx);
+    if (isErr(v)) return v;
+    values = v;
   }
+  let first = values;
   const tests: { cells: Scalar[]; test: (v: Scalar) => boolean }[] = [];
   for (let i = from; i < args.length; i += 2) {
-    const bad = notRange(args[i]!, ctx);
-    if (bad) return bad;
-    const range = asArray(ctx.eval(args[i]!));
-    if (shape(range) !== shape(values ?? asArray(ctx.eval(args[from]!)))) return new FError("#VALUE!", "The ranges aren't the same size");
+    const range = rangeArg(args[i]!, ctx);
+    if (isErr(range)) return range;
+    first ??= range;
+    if (shape(range) !== shape(first)) return new FError("#VALUE!", "The ranges aren't the same size");
     const c = scalar(ctx.eval(args[i + 1]!));
     if (isErr(c)) return c;
     tests.push({ cells: range.rows.flat(), test: criterion(c) });
@@ -295,49 +297,6 @@ const round = (mode: "half" | "up" | "down"): Fn => (args, ctx) => {
   return roundTo(x, Math.trunc(d), mode);
 };
 
-/**
- * Text with Excel's wildcards as a pattern: `*` any run, `?` any one character, `~` before
- * either (or itself) a literal one. Case doesn't matter. Null if it has no wildcards.
- */
-export function wildcard(p: string): RegExp | null {
-  if (!/[*?]/.test(p)) return null;
-  let re = "";
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i]!;
-    if (ch === "~" && i + 1 < p.length && "*?~".includes(p[i + 1]!)) re += "\\" + p[++i];
-    else re += ch === "*" ? "[\\s\\S]*" : ch === "?" ? "[\\s\\S]" : ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`, "i");
-}
-
-/** Criteria as used by COUNTIF/SUMIF: ">5", "<>x", "=x", "x", with wildcards in text ("b*", "<>?x"). */
-function criterion(c: Scalar): (v: Scalar) => boolean {
-  if (typeof c === "string") {
-    const m = /^(<=|>=|<>|<|>|=)?(.*)$/.exec(c)!;
-    const op = m[1] ?? "=";
-    const rhsText = m[2]!;
-    const n = rhsText.trim() === "" ? NaN : Number(rhsText);
-    const rhs: Scalar = Number.isFinite(n) ? n : rhsText;
-    const wild = typeof rhs === "string" && (op === "=" || op === "<>") ? wildcard(rhs) : null;
-    if (wild) return (v) => (typeof v === "string" && wild.test(v)) === (op === "=");
-    return (v) => {
-      if (rhs === "" && op === "=") return v === null || v === "";
-      if (typeof rhs === "number" && typeof v !== "number") return op === "<>";
-      const r = compare(v, rhs);
-      if (isErr(r)) return false;
-      switch (op) {
-        case "=": return r === 0;
-        case "<>": return r !== 0;
-        case "<": return r < 0;
-        case ">": return r > 0;
-        case "<=": return r <= 0;
-        default: return r >= 0;
-      }
-    };
-  }
-  return (v) => compare(v, c) === 0 && typeof v === typeof c;
-}
-
 /** Exact match position (1-based) in a flat list, or 0. With `wild`, text keys may use wildcards (MATCH, VLOOKUP). */
 function findExact(list: Scalar[], key: Scalar, wild = false): number {
   const re = wild && typeof key === "string" ? wildcard(key) : null;
@@ -415,6 +374,37 @@ function findApproxDesc(list: Scalar[], key: Scalar): number {
 const flat = (a: ArrayValue): Scalar[] =>
   a.rows.length === 1 ? a.rows[0]! : a.rows.map((r) => r[0] ?? null);
 
+/** What SUBTOTAL and AGGREGATE do, from 1. */
+const TOTALS = ["AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV.S", "STDEV.P", "SUM", "VAR.S", "VAR.P"];
+
+/** VLOOKUP and HLOOKUP. */
+const tableLookup = (across: boolean): Fn => (args, ctx) => {
+  const bad = arity(args, 3, 4);
+  if (bad) return bad;
+  const key = scalar(ctx.eval(args[0]!));
+  const { rows } = asArray(ctx.eval(args[1]!));
+  const at = toNumber(ctx.eval(args[2]!));
+  const approx = args[3] ? toBool(ctx.eval(args[3])) : true;
+  if (isErr(key)) return key;
+  if (isErr(at)) return at;
+  if (isErr(approx)) return approx;
+  const n = Math.trunc(at);
+  if (n < 1) return err("#VALUE!");
+  if (n > (across ? rows.length : (rows[0]?.length ?? 0))) return err("#REF!");
+  const first = across ? rows[0]! : rows.map((r) => r[0] ?? null);
+  const i = approx ? findApprox(first, key) : findExact(first, key, true);
+  return i ? (across ? rows[n - 1]![i - 1]! : rows[i - 1]![n - 1]!) : err("#N/A");
+};
+/** A test of one value. */
+const is = (f: (v: Scalar) => boolean): Fn => (args, ctx) => (args.length === 1 ? f(scalar(ctx.eval(args[0]!))) : err("#VALUE!"));
+/** ISEVEN and ISODD, by the whole part. */
+const parity = (odd: number): Fn => (args, ctx) => {
+  if (args.length !== 1) return err("#VALUE!");
+  const n = toNumber(ctx.eval(args[0]!));
+  return isErr(n) ? n : Math.abs(Math.trunc(n) % 2) === odd;
+};
+const constant = (v: Scalar): Fn => (args) => (args.length === 0 ? v : err("#VALUE!"));
+
 export const FUNCTIONS: Record<string, Fn> = {
   // ---------------------------------------------------------- math and aggregates
   SUM: (args, ctx) => {
@@ -455,7 +445,7 @@ export const FUNCTIONS: Record<string, Fn> = {
     const [n, k] = ab as [number, number];
     if (n < 0 || k < 0 || k > n) return err("#NUM!");
     let r = 1;
-    for (let i = 1; i <= Math.min(k, n - k); i++) r = (r * (n - Math.min(k, n - k) + i)) / i;
+    for (let i = 1; i <= Math.min(k, n - k) && Number.isFinite(r); i++) r = (r * (n - Math.min(k, n - k) + i)) / i;
     return Number.isFinite(r) ? Math.round(r) : err("#NUM!");
   },
   PERMUT: (args, ctx) => {
@@ -464,7 +454,7 @@ export const FUNCTIONS: Record<string, Fn> = {
     const [n, k] = ab as [number, number];
     if (n < 0 || k < 0 || k > n) return err("#NUM!");
     let r = 1;
-    for (let i = 0; i < k; i++) r *= n - i;
+    for (let i = 0; i < k && Number.isFinite(r); i++) r *= n - i;
     return Number.isFinite(r) ? r : err("#NUM!");
   },
   AVERAGE: (args, ctx) => {
@@ -476,12 +466,12 @@ export const FUNCTIONS: Record<string, Fn> = {
   MIN: (args, ctx) => {
     const xs: number[] = [];
     const e = numbers(args, ctx, xs);
-    return e ?? (xs.length ? Math.min(...xs) : 0);
+    return e ?? (xs.length ? xs.reduce((a, b) => Math.min(a, b)) : 0);
   },
   MAX: (args, ctx) => {
     const xs: number[] = [];
     const e = numbers(args, ctx, xs);
-    return e ?? (xs.length ? Math.max(...xs) : 0);
+    return e ?? (xs.length ? xs.reduce((a, b) => Math.max(a, b)) : 0);
   },
   // From references and arrays, numbers; typed in, anything that reads as one (TRUE, "10").
   COUNT: (args, ctx) => {
@@ -498,9 +488,9 @@ export const FUNCTIONS: Record<string, Fn> = {
   COUNTA: (args, ctx) => all(args, ctx).filter((v) => v !== null).length,
   COUNTBLANK: (args, ctx) => all(args, ctx).filter((v) => v === null || v === "").length,
   COUNTIF: (args, ctx) => {
-    const bad = arity(args, 2) ?? notRange(args[0]!, ctx);
-    if (bad) return bad;
-    const range = asArray(ctx.eval(args[0]!)).rows.flat(); // every cell, however many columns
+    const v = arity(args, 2) ?? rangeArg(args[0]!, ctx);
+    if (isErr(v)) return v;
+    const range = v.rows.flat(); // every cell, however many columns
     const test = criterion(scalar(ctx.eval(args[1]!)));
     return range.filter(test).length;
   },
@@ -512,7 +502,7 @@ export const FUNCTIONS: Record<string, Fn> = {
   MINIFS: (args, ctx) => multi(args, ctx, "min"),
   AVERAGEIF: (args, ctx) => ifs(args, ctx, "average"),
   ABS: num1(Math.abs),
-  /** ATAN2(x, y): the angle of the point (x, y). formula.js has x and y the other way round. */
+  /** ATAN2(x, y): the angle of the point (x, y). */
   ATAN2: (args, ctx) => {
     const xy = nums2(args, ctx);
     if (isErr(xy)) return xy;
@@ -551,9 +541,9 @@ export const FUNCTIONS: Record<string, Fn> = {
       ret = a.rows.map((r) => r[w - 1] ?? null);
     }
     const i = findApprox(look, key);
-    return i ? (ret[i - 1] ?? err("#N/A")) : err("#N/A");
+    return i && i <= ret.length ? ret[i - 1]! : err("#N/A");
   },
-  /** ACOT: between 0 and pi, as in Excel (formula.js goes negative for x < 0). */
+  /** ACOT: between 0 and pi, as in Excel. */
   ACOT: num1((x) => Math.PI / 2 - Math.atan(x)),
   SQRT: num1((x) => (x < 0 ? NaN : Math.sqrt(x))),
   INT: num1(Math.floor),
@@ -619,9 +609,51 @@ export const FUNCTIONS: Record<string, Fn> = {
     const n = toNumber(ctx.eval(args[0]!));
     if (isErr(n)) return n;
     const k = Math.trunc(n) % 100;
-    const name = ["AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV.S", "STDEV.P", "SUM", "VAR.S", "VAR.P"][k - 1];
+    const name = TOTALS[k - 1];
     if (!name || (Math.trunc(n) > 11 && Math.trunc(n) < 101) || Math.trunc(n) > 111) return err("#VALUE!");
     return callFunction(name, args.slice(1), ctx);
+  },
+  /**
+   * AGGREGATE(function, options, ref1, ...): SUBTOTAL's 11, MEDIAN (12) and MODE.SNGL, and of an
+   * array and a k, LARGE (14), SMALL, PERCENTILE.INC, QUARTILE.INC, PERCENTILE.EXC, QUARTILE.EXC.
+   * Options 2, 3, 6 and 7 leave errors out; the rest are about hidden rows, and there are none.
+   */
+  AGGREGATE: (args, ctx) => {
+    if (args.length < 3) return err("#VALUE!");
+    const k = toNumber(ctx.eval(args[0]!));
+    const options = toNumber(ctx.eval(args[1]!));
+    if (isErr(k)) return k;
+    if (isErr(options)) return options;
+    const n = Math.trunc(k);
+    const how = Math.trunc(options);
+    const name = [...TOTALS, "MEDIAN", "MODE.SNGL", "LARGE", "SMALL", "PERCENTILE.INC", "QUARTILE.INC", "PERCENTILE.EXC", "QUARTILE.EXC"][n - 1];
+    if (!name || how < 0 || how > 7 || (n >= 14 && args.length !== 4)) return err("#VALUE!");
+    const rest = args.slice(2);
+    if (!(how & 2)) return callFunction(name, rest, ctx);
+    const lists = n >= 14 ? rest.slice(0, 1) : rest;
+    return callFunction(name, rest, {
+      ...ctx,
+      eval: (e) => {
+        const v = ctx.eval(e);
+        if (!lists.includes(e)) return v;
+        return column((isArray(v) ? v.rows.flat() : [scalar(v)]).filter((x) => !isErr(x)));
+      },
+    });
+  },
+  ISERR: is((v) => isErr(v) && v.code !== "#N/A"),
+  ISNA: is((v) => isErr(v) && v.code === "#N/A"),
+  ISLOGICAL: is((v) => typeof v === "boolean"),
+  ISNONTEXT: is((v) => typeof v !== "string"),
+  ISEVEN: parity(0),
+  ISODD: parity(1),
+  NA: constant(err("#N/A")),
+  TRUE: constant(true),
+  FALSE: constant(false),
+  /** N(value): a number as it is, TRUE as 1, anything else but an error as 0. */
+  N: (args, ctx) => {
+    if (args.length !== 1) return err("#VALUE!");
+    const v = scalar(ctx.eval(args[0]!));
+    return typeof v === "number" || isErr(v) ? v : Number(v === true);
   },
   /** CHOOSE(i, a, b, ...): only the one chosen is evaluated. */
   CHOOSE: (args, ctx) => {
@@ -906,21 +938,9 @@ export const FUNCTIONS: Record<string, Fn> = {
     const i = mode === 0 ? findExact(list, key, true) : mode < 0 ? findApproxDesc(list, key) : findApprox(list, key);
     return i ? i : err("#N/A");
   },
-  VLOOKUP: (args, ctx) => {
-    const bad = arity(args, 3, 4);
-    if (bad) return bad;
-    const key = scalar(ctx.eval(args[0]!));
-    const table = asArray(ctx.eval(args[1]!));
-    const col = toNumber(ctx.eval(args[2]!));
-    const approx = args[3] ? toBool(ctx.eval(args[3])) : true;
-    if (isErr(col)) return col;
-    if (isErr(approx)) return approx;
-    const first = table.rows.map((r) => r[0] ?? null);
-    const i = approx ? findApprox(first, key) : findExact(first, key, true);
-    if (!i) return err("#N/A");
-    const v = table.rows[i - 1]![col - 1];
-    return v === undefined ? err("#REF!") : v;
-  },
+  VLOOKUP: tableLookup(false),
+  /** HLOOKUP(key, table, row, [approximate]): the key in the first row, the value under it. */
+  HLOOKUP: tableLookup(true),
   /**
    * XLOOKUP(key, lookup_array, return_array, [if_not_found], [match_mode], [search_mode]): from
    * a column, the return array's row where the key is (a whole row, if it's wider); from a
@@ -1054,14 +1074,11 @@ export const FUNCTIONS: Record<string, Fn> = {
   },
 };
 
-Object.assign(FUNCTIONS, STATS, DATES, COMPLEX, FINANCE, ARRAYS, TEXT, LAMBDAS);
-
-/** The rest of Excel's, from formula.js (library.ts): what FUNCTIONS doesn't have. */
-export const LIBRARY: Record<string, Fn> = libraryFunctions(new Set(Object.keys(FUNCTIONS)));
+Object.assign(FUNCTIONS, MATHS, STATS, DATABASE, DATES, COMPLEX, FINANCE, ARRAYS, TEXT, LAMBDAS);
 
 /** Every function a formula can call, by name. */
 export function functionNames(): string[] {
-  return [...Object.keys(FUNCTIONS), ...Object.keys(LIBRARY)].sort();
+  return Object.keys(FUNCTIONS).sort();
 }
 
 /** How many arguments these take, [min, max], for those that don't check for themselves. */
@@ -1098,7 +1115,7 @@ export function callFunction(name: string, args: Expr[], ctx: Ctx): Value {
   const n = Object.hasOwn(ARITY, name) ? ARITY[name]! : null;
   if (n && (args.length < n[0] || args.length > n[1])) return err("#VALUE!");
   // Object.hasOwn: not "constructor".
-  const f = Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : Object.hasOwn(LIBRARY, name) ? LIBRARY[name] : undefined;
+  const f = Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : undefined;
   if (f && isToolPak(name)) {
     // Each argument evaluated once, for the check and then the function: evaluating twice
     // would double the work at every level of QUOTIENT(QUOTIENT(...)).

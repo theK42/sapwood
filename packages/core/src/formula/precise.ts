@@ -1,9 +1,9 @@
-// Special functions to full double precision. jStat's (which formula.js and stats.ts both use)
+// Special functions to full double precision. jStat's (which stats.ts uses)
 // stop at 7 to 10 digits: its log-gamma has 6 Lanczos terms, its incomplete beta stops at a
 // tolerance of 3e-7, its inverse after 10 steps. So GAMMA(1.5) was 0.88622692794, not
 // 0.88622692545 (√π/2), and T.DIST(0, 5, TRUE) was 0.5000000028. Importing this module puts
 // these in jStat's place, and every distribution built on them follows. BESSELJ and BESSELY
-// replace formula.js's (the bessel package), which stop at about 8 digits; BESSELI and BESSELK
+// are written here: the bessel package's stop at about 8 digits; BESSELI and BESSELK
 // follow Excel's own approximations (below).
 
 /// <reference path="./jstat.d.ts" />
@@ -124,7 +124,61 @@ export function ibetainv(p: number, a: number, b: number): number {
   return x;
 }
 
-Object.assign(jstat, { gammaln, gammafn, betacf, ibeta, ibetainv });
+// ---------------------------------------------------------------- the error function and gamma's tail
+
+const ERFC = [
+  -1.3026537197817094, 6.4196979235649026e-1, 1.9476473204185836e-2, -9.561514786808631e-3, -9.46595344482036e-4, 3.66839497852761e-4,
+  4.2523324806907e-5, -2.0278578112534e-5, -1.624290004647e-6, 1.303655835580e-6, 1.5626441722e-8, -8.5238095915e-8, 6.529054439e-9,
+  5.059343495e-9, -9.91364156e-10, -2.27365122e-10, 9.6467911e-11, 2.394038e-12, -6.886027e-12, 8.94487e-13, 3.13092e-13, -1.12708e-13,
+  3.81e-16, 7.106e-15, -1.523e-15, -9.4e-17, 1.21e-16, -2.8e-17,
+];
+/**
+ * The complement of the error function, its tail kept: jStat's, 1 - erf(x), is 0 past x = 6, so
+ * NORM.S.DIST(-9, TRUE) was 0 and not 1.1E-19.
+ */
+export function erfc(x: number): number {
+  if (x < 0) return 2 - erfc(-x);
+  const t = 2 / (2 + x);
+  const ty = 4 * t - 2;
+  let d = 0;
+  let dd = 0;
+  for (let j = ERFC.length - 1; j > 0; j--) [d, dd] = [ty * d - dd + ERFC[j]!, d];
+  return t * Math.exp(-x * x + 0.5 * (ERFC[0]! + ty * d) - dd);
+}
+export function erf(x: number): number {
+  if (Math.abs(x) >= 0.5) return x < 0 ? erfc(-x) - 1 : 1 - erfc(x);
+  // Near 0, its series.
+  let term = x;
+  let sum = x;
+  for (let n = 1; n < 20; n++) {
+    term *= (-x * x) / n;
+    sum += term / (2 * n + 1);
+  }
+  return (2 / Math.sqrt(Math.PI)) * sum;
+}
+
+/** The upper regularized incomplete gamma Q(a, x), by the same steps as jStat's lower one, without losing a small one's digits. */
+export function gammaq(a: number, x: number): number {
+  if (x < a + 1) return 1 - jstat.jStat.lowRegGamma(a, x);
+  const steps = Math.trunc(Math.log(a >= 1 ? a : 1 / a) * 8.5 + a * 0.4 + 17) + 1;
+  let b = x + 1 - a;
+  let c = 1e30;
+  let d = 1 / b;
+  let h = d;
+  for (let i = 1; i <= steps; i++) {
+    const an = -i * (i - a);
+    b += 2;
+    d = 1 / (an * d + b);
+    c = b + an / c;
+    h *= d * c;
+  }
+  return h * Math.exp(-x + a * Math.log(x) - gammaln(a));
+}
+
+const normalCdf = (x: number, mean: number, sd: number): number => 0.5 * erfc((mean - x) / (sd * Math.SQRT2));
+Object.assign(jstat, { gammaln, gammafn, betacf, ibeta, ibetainv, erf, erfc });
+Object.assign(jstat.jStat.normal, { cdf: normalCdf });
+Object.assign(jstat.jStat.lognormal, { cdf: (x: number, mean: number, sd: number) => (x <= 0 ? 0 : normalCdf(Math.log(x), mean, sd)) });
 
 // ---------------------------------------------------------------- Bessel functions
 
@@ -371,4 +425,10 @@ export function besselkExact(x: number, n: number): number {
   let k1 = k01(x, 1);
   for (let k = 1; k < n; k++) [k0, k1] = [k1, k0 + ((2 * k) / x) * k1];
   return k1;
+}
+
+/** (1 + r)^n - 1, without losing digits when it's near 0. */
+export function growth(r: number, n: number): number {
+  const g = (1 + r) ** n - 1;
+  return Math.abs(g) < 0.5 && r > -1 ? Math.expm1(n * Math.log1p(r)) : g;
 }

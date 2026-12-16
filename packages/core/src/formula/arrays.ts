@@ -1,11 +1,10 @@
-// Excel's functions that make arrays (MMULT, FREQUENCY, LINEST, LOGEST, CHOOSECOLS,
-// CHOOSEROWS, UNIQUE) and a few text ones (DOLLAR, FIXED, NUMBERVALUE, ERROR.TYPE), written
-// here because formula.js's are wrong or missing. On a scratch sheet an array spills into the
+// Excel's functions that make arrays (MMULT, LINEST, TREND, SORT, HSTACK and the like) and a
+// few text ones (DOLLAR, FIXED, NUMBERVALUE, ERROR.TYPE). On a scratch sheet an array spills into the
 // cells below and to the right (engine.ts); elsewhere a cell shows its top-left value.
 
 import { type Expr, given } from "./bind.ts";
-import { numberList } from "./library.ts";
-import { type ArrayValue, FError, type Scalar, type Value, compare, err, isArray, isErr, scalar, toBool, toNumber, toText } from "./values.ts";
+import { numberList } from "./args.ts";
+import { type ArrayValue, FError, type Scalar, type Value, column, compare, err, isArray, isErr, scalar, toBool, toNumber, toText } from "./values.ts";
 
 type Ctx = { eval(e: Expr): Value; evalArray(e: Expr): Value };
 type Fn = (args: Expr[], ctx: Ctx) => Value;
@@ -13,6 +12,8 @@ type Fn = (args: Expr[], ctx: Ctx) => Value;
 const NUM = err("#NUM!");
 const VALUE = err("#VALUE!");
 const NA = err("#N/A");
+/** The most cells an array made from nothing has. */
+const MAX_CELLS = 1_000_000;
 const EMPTY = () => new FError("#CALC!", "The result is empty");
 
 const asArray = (v: Value): ArrayValue => (isArray(v) ? v : { kind: "array", rows: [[scalar(v)]] });
@@ -78,7 +79,7 @@ function wrap(args: Expr[], ctx: Ctx, rows: boolean): Value {
   if (a.rows.length > 1 && (a.rows[0]?.length ?? 0) > 1) return VALUE; // a row or a column
   const n = trunc(ctx.eval(args[1]!));
   if (isErr(n)) return n;
-  if (n < 1) return NUM;
+  if (n < 1 || n > MAX_CELLS) return NUM;
   const pad: Scalar = given(args[2]) ? scalar(ctx.eval(args[2])) : NA;
   const xs = a.rows.flat();
   const lines: Scalar[][] = [];
@@ -92,11 +93,12 @@ function wrap(args: Expr[], ctx: Ctx, rows: boolean): Value {
 /** Inverse of a square matrix by Gauss-Jordan elimination; null if singular. */
 function inverse(a: number[][]): number[][] | null {
   const n = a.length;
+  const size = a.map((_, c) => a.reduce((s, row) => Math.max(s, Math.abs(row[c]!)), 0));
   const m = a.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
   for (let c = 0; c < n; c++) {
     let p = c;
     for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[p]![c]!)) p = r;
-    if (Math.abs(m[p]![c]!) < 1e-12) return null;
+    if (!(Math.abs(m[p]![c]!) > 1e-14 * size[c]!)) return null;
     [m[c], m[p]] = [m[p]!, m[c]!];
     const pivot = m[c]![c]!;
     for (let j = 0; j < 2 * n; j++) m[c]![j]! /= pivot;
@@ -109,66 +111,125 @@ function inverse(a: number[][]): number[][] | null {
   return m.map((row) => row.slice(n));
 }
 
+/** The mean: exactly the value, when they're all the same. */
+const mean = (xs: number[]): number => (xs.every((x) => x === xs[0]) ? (xs[0] ?? NaN) : xs.reduce((s, x) => s + x, 0) / xs.length);
+
 /**
- * Least squares, as LINEST: y on the columns of x, with or without a constant. Coefficients
+ * Least squares of y on the x columns, with a constant or through 0: measured from the means, so
+ * large x's (dates) lose no digits. Null if the columns depend on each other.
+ */
+function fit(y: number[], xs: number[][], withConst: boolean): { beta: number[]; b: number; inv: number[][]; mx: number[]; my: number } | null {
+  const k = xs[0]?.length ?? 0;
+  const mx = Array.from({ length: k }, (_, j) => (withConst ? mean(xs.map((r) => r[j]!)) : 0));
+  const my = withConst ? mean(y) : 0;
+  const X = xs.map((r) => r.map((x, j) => x - mx[j]!));
+  const xtx = mx.map((_, i) => mx.map((_, j) => X.reduce((s, r) => s + r[i]! * r[j]!, 0)));
+  const xty = mx.map((_, i) => X.reduce((s, r, t) => s + r[i]! * (y[t]! - my), 0));
+  const inv = inverse(xtx);
+  if (!inv) return null;
+  const beta = inv.map((row) => row.reduce((s, v, j) => s + v * xty[j]!, 0));
+  return { beta, b: my - beta.reduce((s, v, j) => s + v * mx[j]!, 0), inv, mx, my };
+}
+
+/**
+ * LINEST: y on the x columns, with a constant term or through 0. The coefficients, the
  * last variable first, then the constant; and with `stats`, Excel's four rows more.
  */
 function linest(y: number[], xs: number[][], withConst: boolean, stats: boolean): Value {
   const n = y.length;
   const k = xs[0]?.length ?? 0;
-  const X = xs.map((row) => (withConst ? [...row, 1] : row));
-  const p = k + (withConst ? 1 : 0);
-  const xtx = Array.from({ length: p }, (_, i) => Array.from({ length: p }, (_, j) => X.reduce((s, r) => s + r[i]! * r[j]!, 0)));
-  const xty = Array.from({ length: p }, (_, i) => X.reduce((s, r, t) => s + r[i]! * y[t]!, 0));
-  const inv = inverse(xtx);
-  if (!inv) return NUM;
-  const beta = inv.map((row) => row.reduce((s, v, j) => s + v * xty[j]!, 0));
-  const coefs = beta.slice(0, k).reverse();
-  const b = withConst ? beta[k]! : 0;
-  const first: Scalar[] = [...coefs, b];
+  const f = fit(y, xs, withConst);
+  if (!f) return NUM;
+  const { beta, b, inv, mx, my } = f;
+  const first: Scalar[] = [...beta].reverse();
+  first.push(b);
   if (!stats) return array([first]);
-  const fitted = X.map((r) => r.reduce((s, v, j) => s + v * beta[j]!, 0));
-  const mean = y.reduce((s, v) => s + v, 0) / n;
+  const fitted = xs.map((r) => r.reduce((s, x, j) => s + (x - mx[j]!) * beta[j]!, my));
   const ssresid = y.reduce((s, v, t) => s + (v - fitted[t]!) ** 2, 0);
-  const ssreg = withConst ? fitted.reduce((s, f) => s + (f - mean) ** 2, 0) : fitted.reduce((s, f) => s + f * f, 0);
-  const df = n - p;
+  const ssreg = fitted.reduce((s, v) => s + (v - my) ** 2, 0);
+  const df = n - k - (withConst ? 1 : 0);
   const sey = df > 0 ? Math.sqrt(ssresid / df) : NaN;
-  const se = beta.map((_, j) => Math.sqrt(inv[j]![j]! * sey * sey));
+  const se = beta.map((_, j) => Math.sqrt(inv[j]![j]!) * sey);
+  const seb = Math.sqrt(1 / n + mx.reduce((s, p, i) => s + mx.reduce((t, q, j) => t + p * q * inv[i]![j]!, 0), 0)) * sey;
   const pad = (row: Scalar[]) => [...row, ...Array<Scalar>(k + 1 - row.length).fill(NA)];
   const num = (x: number): Scalar => (Number.isFinite(x) ? x : NUM);
   return array([
     first,
-    [...se.slice(0, k).reverse().map(num), withConst ? num(se[k]!) : NA],
+    [...se.reverse().map(num), withConst ? num(seb) : NA],
     pad([num(ssreg / (ssreg + ssresid)), num(sey)]),
     pad([num(ssreg / k / (ssresid / df)), df]),
     pad([ssreg, ssresid]),
   ]);
 }
 
+/** The known y's of a regression, and its x columns: one row per observation. */
+interface Known {
+  y: number[];
+  xs: number[][];
+  /** Observations across a row, so that variables go down. */
+  byRow: boolean;
+  /** One variable, its x's laid out as the y's. */
+  alike: boolean;
+}
+function known(args: Expr[], ctx: Ctx): Known | FError {
+  const ym = matrix(ctx.eval(args[0]!));
+  if (isErr(ym)) return ym;
+  const byRow = ym.length === 1 && (ym[0]?.length ?? 0) > 1;
+  const y = ym.flat();
+  if (!given(args[1])) return { y, xs: y.map((_, t) => [t + 1]), byRow, alike: true };
+  const xm = matrix(ctx.eval(args[1]));
+  if (isErr(xm)) return xm;
+  const [h, w] = [xm.length, xm[0]?.length ?? 0];
+  const one = () => xm.flat().map((v) => [v]);
+  if (h === ym.length && w === ym[0]!.length) return { y, xs: one(), byRow, alike: true };
+  if (byRow && w === y.length) return { y, xs: y.map((_, t) => xm.map((row) => row[t]!)), byRow, alike: false };
+  if (!byRow && h === y.length) return { y, xs: xm, byRow, alike: false };
+  if (!byRow && h === 1 && w === y.length) return { y, xs: one(), byRow, alike: true };
+  return err("#REF!");
+}
+
 /** LINEST's and LOGEST's arguments: y, the x columns (one row per observation), and the flags. */
 function regression(args: Expr[], ctx: Ctx): { y: number[]; xs: number[][]; withConst: boolean; stats: boolean } | FError {
   if (args.length < 1 || args.length > 4) return VALUE;
-  const ym = matrix(ctx.eval(args[0]!));
-  if (isErr(ym)) return ym;
-  const byRow = ym.length === 1 && (ym[0]?.length ?? 0) > 1; // y across a row: observations are columns
-  const y = ym.flat();
-  let xs: number[][];
-  if (given(args[1])) {
-    const xm = matrix(ctx.eval(args[1]));
-    if (isErr(xm)) return xm;
-    if (byRow) {
-      if ((xm[0]?.length ?? 0) !== y.length) return err("#REF!");
-      xs = y.map((_, t) => xm.map((row) => row[t]!));
-    } else if (xm.length === y.length) xs = xm;
-    else if (xm.length === 1 && xm[0]!.length === y.length) xs = xm[0]!.map((v) => [v]);
-    else return err("#REF!");
-  } else xs = y.map((_, t) => [t + 1]);
+  const k = known(args, ctx);
   const withConst = given(args[2]) ? toBool(ctx.eval(args[2])) : true;
   const stats = given(args[3]) ? toBool(ctx.eval(args[3])) : false;
+  if (isErr(k)) return k;
   if (isErr(withConst)) return withConst;
   if (isErr(stats)) return stats;
-  return { y, xs, withConst, stats };
+  return { y: k.y, xs: k.xs, withConst, stats };
 }
+
+/**
+ * TREND and GROWTH(known_ys, [known_xs], [new_xs], [const]): the fitted line's (or curve's) y
+ * at each new x. One variable's are laid out as its x's; several variables', a column (or a
+ * row, if the observations go across).
+ */
+const trend = (curve: boolean): Fn => (args, ctx) => {
+  if (args.length < 1 || args.length > 4) return VALUE;
+  const k = known(args, ctx);
+  const at = given(args[2]) ? matrix(ctx.eval(args[2])) : null;
+  const withConst = given(args[3]) ? toBool(ctx.eval(args[3])) : true;
+  if (isErr(k)) return k;
+  if (isErr(at)) return at;
+  if (isErr(withConst)) return withConst;
+  if (curve && k.y.some((v) => v <= 0)) return NUM;
+  const f = fit(curve ? k.y.map(Math.log) : k.y, k.xs, withConst);
+  if (!f) return NUM;
+  const value = (xs: number[]): Scalar => {
+    const v = xs.reduce((s, x, j) => s + (x - f.mx[j]!) * f.beta[j]!, f.my);
+    const r = curve ? Math.exp(v) : v;
+    return Number.isFinite(r) ? r : NUM;
+  };
+  const n = f.beta.length;
+  if (n === 1 && at) return array(at.map((row) => row.map((x) => value([x]))));
+  if (at && (k.byRow ? at.length : at[0]!.length) !== n) return err("#REF!");
+  const points = !at ? k.xs : k.byRow ? at[0]!.map((_, t) => at.map((row) => row[t]!)) : at;
+  const out = points.map(value);
+  if (at || !k.alike) return k.byRow ? array([out]) : column(out);
+  const w = asArray(ctx.eval(given(args[1]) ? args[1] : args[0]!)).rows[0]!.length;
+  return array(Array.from({ length: out.length / w }, (_, r) => out.slice(r * w, (r + 1) * w)));
+};
 
 const trunc = (v: Value): number | FError => {
   const n = toNumber(v);
@@ -198,7 +259,13 @@ function choose(args: Expr[], ctx: Ctx, cols: boolean): Value {
 function roundTo(x: number, d: number): number {
   const a = Math.abs(x);
   if (a >= 1e21 || d > 15) return x; // past a double's digits, rounding changes nothing
-  return Math.sign(x) * Number(`${Math.round(Number(`${a}e${d}`))}e${-d}`);
+  if (d < -21) return 0;
+  return Math.sign(x) * shifted(Math.round(shifted(a, d)), -d);
+}
+/** A number with its decimal point moved `d` places to the right, as written (String may give it an exponent already: 1e-7). */
+function shifted(x: number, d: number): number {
+  const [m, e = "0"] = String(x).split("e");
+  return Number(`${m}e${Number(e) + d}`);
 }
 
 /** A number with `d` decimals (0 if negative) and, unless `plain`, thousands commas. */
@@ -224,6 +291,54 @@ function formatted(args: Expr[], ctx: Ctx, max: number, f: (x: number, d: number
 }
 
 const ERROR_NUMBERS: Record<string, number> = { "#NULL!": 1, "#DIV/0!": 2, "#VALUE!": 3, "#REF!": 4, "#NAME?": 5, "#NUM!": 6, "#N/A": 7, "#SPILL!": 9, "#CALC!": 14 };
+
+/** 0 to n - 1 in the order of keys, ties kept in order. Blanks go last either way. */
+function sorted(n: number, keys: { v: Scalar[]; order: number }[]): number[] {
+  return Array.from({ length: n }, (_, i) => i).sort((x, y) => {
+    for (const k of keys) {
+      const p = k.v[x]!;
+      const q = k.v[y]!;
+      if (p === null || q === null) {
+        if (p !== q) return p === null ? 1 : -1;
+        continue;
+      }
+      const c = compare(p, q);
+      const d = isErr(c) ? Number(isErr(p)) - Number(isErr(q)) : c; // errors after the rest
+      if (d !== 0) return d * k.order;
+    }
+    return x - y;
+  });
+}
+
+/** HSTACK and VSTACK: arrays side by side or one under another, #N/A where one is shorter. */
+const stack = (down: boolean): Fn => (args, ctx) => {
+  if (args.length < 1) return VALUE;
+  const all = args.map((a) => asArray(ctx.eval(a)).rows);
+  const size = (rows: Scalar[][], d: boolean) => (d ? rows.length : (rows[0]?.length ?? 0));
+  const long = all.reduce((s, rows) => s + size(rows, down), 0);
+  const wide = all.reduce((s, rows) => Math.max(s, size(rows, !down)), 0);
+  if (long * wide > MAX_STACK) return NUM;
+  if (!down) return array(Array.from({ length: wide }, (_, r) => all.flatMap((rows) => rows[r] ?? new Array<Scalar>(size(rows, false)).fill(NA))));
+  return array(all.flatMap((rows) => rows.map((row) => [...row, ...new Array<Scalar>(wide - row.length).fill(NA)])));
+};
+/** The most cells arrays put together have. */
+const MAX_STACK = 20_000_000;
+
+/** TAKE and DROP(array, rows, [columns]): from the start, or with a negative count the end. */
+const part = (take: boolean): Fn => (args, ctx) => {
+  if (args.length < 2 || args.length > 3) return VALUE;
+  const rows = asArray(ctx.eval(args[0]!)).rows;
+  const counts = [1, 2].map((i) => (given(args[i]) ? trunc(ctx.eval(args[i])) : null));
+  for (const c of counts) if (isErr(c)) return c;
+  const span = (n: number, c: number | null): [number, number] => {
+    if (c === null) return [0, n];
+    if (take) return c < 0 ? [Math.max(0, n + c), n] : [0, Math.min(n, c)];
+    return c < 0 ? [0, Math.max(0, n + c)] : [Math.min(n, c), n];
+  };
+  const [a, b] = span(rows.length, counts[0] as number | null);
+  const [c, d] = span(rows[0]?.length ?? 0, counts[1] as number | null);
+  return a === b || c === d ? EMPTY() : array(rows.slice(a, b).map((r) => r.slice(c, d)));
+};
 
 export const ARRAYS: Record<string, Fn> = {
   MMULT: (args, ctx) => {
@@ -300,7 +415,7 @@ export const ARRAYS: Record<string, Fn> = {
     const [rows, cols, start, step] = n as [number, number, number, number];
     if (rows < 0 || cols < 0) return VALUE;
     if (rows === 0 || cols === 0) return EMPTY();
-    if (rows * cols > 1_000_000) return NUM;
+    if (rows * cols > MAX_CELLS) return NUM;
     return array(Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => start + (r * cols + c) * step)));
   },
   /**
@@ -353,23 +468,63 @@ export const ARRAYS: Record<string, Fn> = {
       byRows = rowsHere;
       keys.push({ v: b.rows.flat(), order });
     }
-    const n = byRows ? h : w;
-    const idx = Array.from({ length: n }, (_, i) => i);
-    idx.sort((x, y) => {
-      for (const k of keys) {
-        const p = k.v[x]!;
-        const q = k.v[y]!;
-        if (p === null || q === null) {
-          if (p !== q) return p === null ? 1 : -1;
-          continue;
-        }
-        const c = compare(p, q);
-        const d = isErr(c) ? (isErr(p) ? 1 : -1) : c;
-        if (d !== 0) return d * k.order;
-      }
-      return x - y;
-    });
+    const idx = sorted(byRows ? h : w, keys);
     return array(byRows ? idx.map((i) => a.rows[i]!) : a.rows.map((r) => idx.map((i) => r[i] ?? null)));
+  },
+  /** SORT(array, [sort_index], [sort_order], [by_col]): its rows by a column, or with by_col its columns by a row; several of each, as arrays. */
+  SORT: (args, ctx) => {
+    if (args.length < 1 || args.length > 4) return VALUE;
+    const a = asArray(ctx.eval(args[0]!));
+    const list = (i: number): (number | FError)[] => (given(args[i]) ? asArray(ctx.eval(args[i])).rows.flat().map(trunc) : [1]);
+    const by = list(1);
+    const orders = list(2);
+    const byCol = given(args[3]) ? toBool(ctx.eval(args[3])) : false;
+    if (isErr(byCol)) return byCol;
+    const n = byCol ? a.rows.length : (a.rows[0]?.length ?? 0);
+    const keys: { v: Scalar[]; order: number }[] = [];
+    if (orders.length !== 1 && orders.length !== by.length) return VALUE;
+    for (const [i, at] of by.entries()) {
+      const order = orders[orders.length === 1 ? 0 : i]!;
+      if (isErr(at)) return at;
+      if (isErr(order)) return order;
+      if (at < 1 || at > n || (order !== 1 && order !== -1)) return VALUE;
+      keys.push({ v: byCol ? a.rows[at - 1]! : a.rows.map((r) => r[at - 1]!), order });
+    }
+    const idx = sorted(byCol ? (a.rows[0]?.length ?? 0) : a.rows.length, keys);
+    return array(byCol ? a.rows.map((r) => idx.map((i) => r[i]!)) : idx.map((i) => a.rows[i]!));
+  },
+  TREND: trend(false),
+  GROWTH: trend(true),
+  HSTACK: stack(false),
+  VSTACK: stack(true),
+  TAKE: part(true),
+  DROP: part(false),
+  /** EXPAND(array, rows, [columns], [pad_with]): made as large, padded with #N/A. */
+  EXPAND: (args, ctx) => {
+    if (args.length < 2 || args.length > 4) return VALUE;
+    const rows = asArray(ctx.eval(args[0]!)).rows;
+    const h = given(args[1]) ? trunc(ctx.eval(args[1])) : rows.length;
+    const w = given(args[2]) ? trunc(ctx.eval(args[2])) : rows[0]!.length;
+    const pad: Scalar = given(args[3]) ? scalar(ctx.eval(args[3])) : NA;
+    if (isErr(h)) return h;
+    if (isErr(w)) return w;
+    if (h < rows.length || w < rows[0]!.length) return VALUE;
+    if (h * w > MAX_CELLS) return NUM;
+    return array(Array.from({ length: h }, (_, r) => Array.from({ length: w }, (_, c) => (r < rows.length && c < rows[0]!.length ? rows[r]![c]! : pad))));
+  },
+  TRANSPOSE: (args, ctx) => {
+    if (args.length !== 1) return VALUE;
+    const rows = asArray(ctx.eval(args[0]!)).rows;
+    return array(rows[0]!.map((_, c) => rows.map((r) => r[c]!)));
+  },
+  /** MUNIT(n): the identity matrix. */
+  MUNIT: (args, ctx) => {
+    if (args.length !== 1) return VALUE;
+    const n = trunc(ctx.eval(args[0]!));
+    if (isErr(n)) return n;
+    if (n < 1) return VALUE;
+    if (n * n > MAX_CELLS) return NUM;
+    return array(Array.from({ length: n }, (_, r) => Array.from({ length: n }, (_, c) => Number(r === c))));
   },
   /** TOCOL(array, [ignore], [scan_by_column]): one column; ignore 1 skips blanks, 2 errors, 3 both. */
   TOCOL: (args, ctx) => line(args, ctx, true),
@@ -459,7 +614,8 @@ export const ARRAYS: Record<string, Fn> = {
     if (frac.includes(grp)) return VALUE;
     const digits = whole.split(grp).join("") + (at >= 0 ? `.${frac}` : "");
     if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(digits)) return VALUE;
-    return Number(digits) / 100 ** pct;
+    const n = Number(digits) / 100 ** pct;
+    return Number.isFinite(n) ? n : VALUE;
   },
   /** ERROR.TYPE(value): Excel's number for an error (#DIV/0! is 2); #N/A for anything else. */
   "ERROR.TYPE": (args, ctx) => {

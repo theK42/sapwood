@@ -134,7 +134,7 @@ const DATED: Record<string, number[]> = {
   PRICEMAT: [0, 1, 2], YIELDMAT: [0, 1, 2], YEARFRAC: [0, 1], "WORKDAY.INTL": [0], "NETWORKDAYS.INTL": [0, 1], WORKDAY: [0, 2], ACCRINT: [0, 1, 2],
 };
 /** Functions where a blank cell reads as 0 or "" (for disputed). */
-const BLANK_IS_ZERO = new Set(["HEX2BIN", "HEX2OCT", "HEX2DEC", "OCT2BIN", "OCT2DEC", "OCT2HEX", "IMCOS", "IMCOSH", "IMSIN", "IMSINH", "IMEXP", "DECIMAL", "NUMBERVALUE", "MAXA", "MINA", "COUNTIFS", "SUMIF", "SUMIFS", "COUNTIF", "DAY", "WEEKNUM", "ISOWEEKNUM", "YEARFRAC"]);
+const BLANK_IS_ZERO = new Set(["ARABIC", "GCD", "HEX2BIN", "HEX2OCT", "HEX2DEC", "OCT2BIN", "OCT2DEC", "OCT2HEX", "IMCOS", "IMCOSH", "IMSIN", "IMSINH", "IMEXP", "DECIMAL", "NUMBERVALUE", "MAXA", "MINA", "COUNTIFS", "SUMIF", "SUMIFS", "COUNTIF", "DAY", "WEEKNUM", "ISOWEEKNUM", "YEARFRAC"]);
 
 /** The newer functions' single-value argument positions (for disputed). */
 const ONE_VALUE: Record<string, number[]> = {
@@ -218,6 +218,8 @@ export function disputed(c: Call): string | null {
   const num = (a: string | undefined) => (a === "TRUE" ? 1 : a === "FALSE" || a === "B2" || a === "" ? 0 : Number(a));
   // IronCalc stricter than Excel's documentation:
   if (theirErr && ONE_IS_AN_ARRAY.has(fn) && !/[:{]/.test(c.f)) return "a single value is a 1×1 array to Excel (COVAR(3, 2), LOOKUP(5, 0.05))";
+  if (fn === "SKEW.P" && c.ours === "#DIV/0!") return "Excel: SKEW.P of fewer than three numbers is #DIV/0!";
+  if (/^(HEX|OCT)2DEC$/.test(fn) && args.length === 2) return "Excel's take the number alone";
   if ((fn === "IMSUM" || fn === "IMPRODUCT") && args.length !== 2) return "Excel's IMSUM and IMPRODUCT take up to 255 numbers; IronCalc's two";
   if (/^ROUND(UP|DOWN)?$/.test(fn) && args.length === 1) return "ROUND(x), as Google Sheets takes it: no decimals";
   if (fn.startsWith("REGEX") && (c.theirs === "#ERROR!" || (c.theirs.startsWith('"E|E|E|') && /REGEX[A-Z]+\([^()"]*\)/.test(c.f)))) return "IronCalc's REGEX functions don't take numbers for text";

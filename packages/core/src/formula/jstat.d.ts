@@ -6,7 +6,10 @@ declare module "jstat" {
     inv(p: number, ...params: number[]): number;
   }
   const jstat: {
-    jStat: { studentt: Dist; chisquare: Dist; centralF: Dist; beta: Dist; normal: Dist; gammaln(x: number): number; erf(x: number): number };
+    jStat: {
+      studentt: Dist; chisquare: Dist; centralF: Dist; beta: Dist; normal: Dist; lognormal: Dist; gamma: Dist; binomial: Dist;
+      gammaln(x: number): number; gammafn(x: number): number; lowRegGamma(a: number, x: number): number;
+    };
   };
   export default jstat;
 }

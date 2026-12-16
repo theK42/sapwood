@@ -1,11 +1,9 @@
-// How many arguments each library function (library.ts) takes, [min, max]; 255 is "any
+// How many arguments each library function takes, [min, max]; 255 is "any
 // number". Taken from IronCalc, which follows Excel (bench/library.arity.ts prints it), plus
-// AGGREGATE, which IronCalc doesn't have. A name not here isn't offered: formula.js has
-// aliases of its own (STDEVS for STDEV.S) that Excel and Sheets don't.
+// AGGREGATE, which IronCalc doesn't have. The oracle (oracle.ts) calls them with as many.
 
 export const LIBRARY_ARITY: Readonly<Record<string, readonly [number, number]>> = {
   "AGGREGATE": [3, 255],
-  // Written in Sapwood (not formula.js), and asked of IronCalc the same way.
   "UNIQUE": [1, 3], "ERROR.TYPE": [1, 1], "XNPV": [3, 3], "XIRR": [2, 3], "ACCRINT": [6, 8], "SEQUENCE": [1, 4], "FILTER": [2, 3], "XLOOKUP": [3, 6], "XMATCH": [2, 4], "ADDRESS": [2, 5],
   "TEXTBEFORE": [2, 6], "TEXTAFTER": [2, 6], "TEXTSPLIT": [2, 6], "REGEXTEST": [2, 3], "REGEXEXTRACT": [2, 4], "REGEXREPLACE": [3, 5],
   "ARRAYTOTEXT": [1, 2], "VALUETOTEXT": [1, 2], "ENCODEURL": [1, 1], "HYPERLINK": [1, 2], "SORTBY": [2, 255], "TOCOL": [1, 3], "TOROW": [1, 3],
@@ -155,7 +153,7 @@ export const LIBRARY_ARITY: Readonly<Record<string, readonly [number, number]>> 
   "GROWTH": [1, 4],
   "HARMEAN": [1, 255],
   "HEX2BIN": [1, 2],
-  "HEX2DEC": [1, 2],
+  "HEX2DEC": [1, 1],
   "HEX2OCT": [1, 2],
   "HLOOKUP": [3, 4],
   "HSTACK": [1, 255],
@@ -238,7 +236,7 @@ export const LIBRARY_ARITY: Readonly<Record<string, readonly [number, number]>> 
   "NPV": [2, 255],
   "NUMBERVALUE": [1, 3],
   "OCT2BIN": [1, 2],
-  "OCT2DEC": [1, 2],
+  "OCT2DEC": [1, 1],
   "OCT2HEX": [1, 2],
   "ODD": [1, 1],
   "PDURATION": [3, 3],

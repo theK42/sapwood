@@ -53,7 +53,8 @@ export const LAMBDAS: Record<string, Fn> = {
     const w = Math.max(...gs.map((g) => g[0]?.length ?? 0));
     const at = (g: Scalar[][], i: number, j: number): Scalar => {
       if (g.length === 1 && g[0]!.length === 1) return g[0]![0]!;
-      return g[i]?.[j] ?? NA;
+      const v = g[i]?.[j];
+      return v === undefined ? NA : v; // a blank cell is null
     };
     return array(Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => one(ctx.apply(fn, gs.map((g) => at(g, i, j)))))));
   },

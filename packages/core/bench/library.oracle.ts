@@ -3,8 +3,7 @@
 //   node packages/core/bench/library.oracle.ts [calls per function] [function...]
 //
 // POOL=num for numbers only (the arithmetic); else ranges, text and TRUE/FALSE too (the
-// edges). SHOW=n for more examples. A function that's wrong for valid input is one to fix in
-// library.ts or stats.ts, or to hold back (library.ts, NOT_YET).
+// edges). SHOW=n for more examples. A function that's wrong for valid input is one to fix.
 
 import { createRequire } from "node:module";
 import { disputed, KINDS, runOracle, type Kind } from "../src/formula/oracle.ts";

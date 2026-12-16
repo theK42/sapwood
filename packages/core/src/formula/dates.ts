@@ -1,6 +1,5 @@
-// Excel's date and time functions, on serial numbers in UTC (time.ts). Written here rather
-// than taken from formula.js, whose dates are JavaScript Dates in the machine's own time zone:
-// the same formula could give a different day on another machine, and exports must not.
+// Excel's date and time functions, on serial numbers in UTC (time.ts). Never in
+// the machine's own time zone: the same formula would give a different day on another machine.
 // Each follows Excel's documentation; the oracle test checks them against IronCalc.
 
 import { type Expr, given } from "./bind.ts";
@@ -14,6 +13,10 @@ const DAY_MS = 86_400_000;
 const EPOCH = Date.UTC(1899, 11, 30);
 const NUM = err("#NUM!");
 const VALUE = err("#VALUE!");
+/** The last day Excel has, 9999-12-31. */
+const LAST = 2_958_465;
+/** A date's serial, or #NUM! for one before 1899-12-30 or after 9999-12-31. */
+const inRange = (s: number): number | FError => (s >= 0 && s <= LAST ? s : NUM);
 
 /** A serial's calendar date (UTC). */
 function ymd(serial: number): { y: number; m: number; d: number; dow: number } {
@@ -21,7 +24,10 @@ function ymd(serial: number): { y: number; m: number; d: number; dow: number } {
   return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate(), dow: t.getUTCDay() };
 }
 /** The serial of a calendar date; months and days past their ends roll over, as in Excel. */
-const serialOf = (y: number, m: number, d: number): number => Math.round((Date.UTC(y, m - 1, d) - EPOCH) / DAY_MS);
+function serialOf(y: number, m: number, d: number): number {
+  // (Date.UTC reads the years 0 to 99 as 1900 to 1999: EDATE back to the year 59 was a day in 1959.)
+  return Math.round((new Date(0).setUTCFullYear(y, m - 1, d) - EPOCH) / DAY_MS);
+}
 const daysIn = (y: number, m: number): number => new Date(Date.UTC(y, m, 0)).getUTCDate();
 const isLeap = (y: number): boolean => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 
@@ -34,7 +40,7 @@ function serialArg(e: Expr, ctx: Ctx): number | FError {
   }
   const n = toNumber(v);
   if (isErr(n)) return n;
-  return n < 0 ? NUM : n;
+  return n < 0 || n >= LAST + 1 ? NUM : n;
 }
 
 function nums(args: Expr[], ctx: Ctx): number[] | FError {
@@ -138,9 +144,10 @@ function workday(args: Expr[], ctx: Ctx, intl: boolean): Value {
   const step = left < 0 ? -1 : 1;
   while (left !== 0) {
     s += step;
+    if (s < 0 || s > LAST) return NUM;
     if (!we[ymd(s).dow] && !hol.has(s)) left -= step;
   }
-  return s < 0 ? NUM : s;
+  return inRange(s);
 }
 
 // ---------------------------------------------------------------- weeks
@@ -287,8 +294,7 @@ export const DATES: Record<string, Fn> = {
     let [y, m, d] = xs.map(Math.floor) as [number, number, number]; // as IronCalc: Excel doesn't say
     if (y >= 0 && y < 1900) y += 1900; // Excel's two-digit years
     if (y < 0 || y > 9999) return NUM;
-    const s = serialOf(y, m, d);
-    return s < 0 ? NUM : s;
+    return inRange(serialOf(y, m, d));
   },
   DATEVALUE: (args, ctx) => {
     const bad = count(args, 1, 1);
@@ -337,16 +343,14 @@ export const DATES: Record<string, Fn> = {
     const k = Math.trunc(months!);
     const ty = y + Math.floor((m - 1 + k) / 12);
     const tm = ((((m - 1 + k) % 12) + 12) % 12) + 1;
-    const r = serialOf(ty, tm, Math.min(d, daysIn(ty, tm)));
-    return r < 0 ? NUM : r;
+    return inRange(serialOf(ty, tm, Math.min(d, daysIn(ty, tm))));
   }),
   EOMONTH: dated(2, 2, 1, ([s, months]) => {
     const { y, m } = ymd(s!);
     const k = Math.trunc(months!);
     const ty = y + Math.floor((m - 1 + k) / 12);
     const tm = ((((m - 1 + k) % 12) + 12) % 12) + 1;
-    const r = serialOf(ty, tm, daysIn(ty, tm));
-    return r < 0 ? NUM : r;
+    return inRange(serialOf(ty, tm, daysIn(ty, tm)));
   }),
   DAYS: dated(2, 2, 2, ([end, start]) => Math.floor(end!) - Math.floor(start!)),
   DAYS360: (args, ctx) => {

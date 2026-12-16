@@ -101,7 +101,7 @@ type SavedScalar = string | number | boolean | null | { e: ErrorCode; m?: string
  * reading, changes for the same document (a function's result, a dependency kept or dropped),
  * and values saved before are worked out again rather than trusted.
  */
-export const VALUES_VERSION = 1;
+export const VALUES_VERSION = 2;
 
 /** What a formula reads besides cells. */
 interface Watch {
@@ -432,8 +432,10 @@ export class Engine {
   private spillRoom = new Map<Key, { rows: number; cols: number }>();
   /** Formulas that called ROW() or COLUMN(), or picked a range's cell by where they are. */
   private positional = new Set<Key>();
-  /** Formulas with SHEET or SHEETS: they read again when sheets come, go or move (sheetsChanged). */
+  /** Formulas with SHEET or SHEETS, or naming a sheet that's gone: they read again when sheets come, go or move (sheetsChanged). */
   private sheetReaders = new Set<Key>();
+  /** Formulas with FORMULATEXT: a formula's text names sheets and positions, so it changes as those do. */
+  private textReaders = new Set<Key>();
   private scope: EvalScope = { owner: null, hostSheet: null, reachFrom: null, ruleEntity: null, collect: null };
 
   /** Number of formula evaluations in the last recalc (retries included). */
@@ -687,7 +689,7 @@ export class Engine {
     for (const m of this.grid.get(sheet)?.values() ?? [])
       for (const c of m.values()) {
         if (c.formula === null || c.state !== "fresh" || c.waiting || c.spillOf !== null || c.spill !== null || c.array !== null) continue;
-        if (c.watch?.ranges.length || this.positional.has(c.key) || this.sheetReaders.has(c.key) || this.anchors.has(c.key) || this.spillRoom.has(c.key)) continue;
+        if (c.watch?.ranges.length || this.positional.has(c.key) || this.sheetReaders.has(c.key) || this.textReaders.has(c.key) || this.anchors.has(c.key) || this.spillRoom.has(c.key)) continue;
         const v = c.value;
         if (typeof v === "number" && !Number.isFinite(v)) continue;
         const value: SavedScalar = v instanceof FError ? (v.detail === undefined ? { e: v.code } : { e: v.code, m: v.detail }) : (v as SavedScalar);
@@ -851,6 +853,7 @@ export class Engine {
     c.invalidText = content.bad;
     c.value = new FError(content.code, content.message);
     c.state = "fresh";
+    c.usesIndex = false;
     this.touchedCell(sheet, row, col);
     this.pending.push(k);
     if (this.batchDepth === 0) this.flush();
@@ -907,6 +910,19 @@ export class Engine {
   insertIds(sheet: SheetId, axis: "row" | "col", after: string | null, ids: readonly string[]): void {
     this.axis(sheet, axis).insertIds(after, ids);
     this.structureChanged(sheet, axis === "col", [], { ids, order: false });
+  }
+
+  /**
+   * Rows or columns the workbook made past a sheet's end (idAt): what reads whole columns, or
+   * waited for room to spill, hears of them, as it would of inserted ones; at the next flush.
+   */
+  idsAppended(sheet: SheetId, axis: "row" | "col", ids: readonly string[]): void {
+    this.batchDepth++;
+    try {
+      this.structureChanged(sheet, axis === "col", [], { ids, order: false });
+    } finally {
+      this.batchDepth--;
+    }
   }
 
   /** Remove IDs entirely. Their cells must already be empty. */
@@ -970,6 +986,10 @@ export class Engine {
     // Its entity rows go from the type index now (left there, sorting a type's rows would look
     // the sheet up), and from the rest as rows that changed: so the index is patched, not built
     // again, and formulas looking those entities up are told.
+    // And so are those that read its cells, empty ones too, or ranges of it.
+    const s = this.wb.sheets.get(sheet);
+    if (s) pushAll(this.pending, this.readersOf(sheet, "col", s.cols.order()));
+    for (const rd of this.sheetRanges.get(sheet) ?? []) this.pending.push(rd.owner);
     for (const [row, rec] of this.rowEnt)
       if (rec.sheet === sheet) {
         this.typeRows.get(rec.type)?.delete(row);
@@ -998,7 +1018,11 @@ export class Engine {
    * (fieldsRead); a layout that changed wakes its readers itself (setLayoutColumns).
    */
   schemaTypesChanged(types: ReadonlyMap<string, FieldsChanged>, entityTypes: boolean): void {
-    if (entityTypes) this.entitiesDirty = true;
+    if (entityTypes) {
+      this.entitiesDirty = true;
+      // Whether column B is an ID (with the ID rules) depends on column A being a type.
+      for (const s of this.wb.sheets.values()) if (s.kind === "data" && s.cols.length >= 2) this.pushColumn(s.id, s.cols.liveIds()[1]);
+    }
     for (const [type, changed] of types) {
       const fields = this.fieldsMaybeRead(changed.fields);
       if (fields === "all" || fields.size > 0 || changed.time)
@@ -1054,8 +1078,16 @@ export class Engine {
 
   /** Sheets or packs were added, removed, renamed or reordered: SHEET and SHEETS read again. */
   sheetsChanged(): void {
-    for (const k of this.sheetReaders) if (this.cells.get(k)?.formula) this.pending.push(k);
+    for (const set of [this.sheetReaders, this.textReaders]) for (const k of set) if (this.cells.get(k)?.formula) this.pending.push(k);
     if (this.batchDepth === 0) this.flush();
+  }
+
+  /** Sheets or packs are in another order: so are types' entities, and which of two with one ID is first. */
+  sheetsReordered(): void {
+    this.entitiesDirty = true;
+    this.byType.clear();
+    for (const w of this.typeWatch.values()) pushAll(this.pending, w);
+    this.sheetsChanged();
   }
 
   /** Everything recalculates: a sheet or pack was renamed or moved, so names and reach may differ. */
@@ -1259,6 +1291,7 @@ export class Engine {
       c.invalidText = text;
       c.value = new FError(e instanceof BindError ? e.code : "#ERROR!", e.message);
       c.state = "fresh";
+      c.usesIndex = false;
     }
     this.touchedCell(sheet, row, col);
     this.pending.push(k);
@@ -1298,6 +1331,11 @@ export class Engine {
     }
   }
 
+  /** A column's formulas are to be worked out again. */
+  private pushColumn(sheet: SheetId, col: ColId | undefined): void {
+    if (col !== undefined) for (const c of this.grid.get(sheet)?.get(col)?.values() ?? []) if (c.formula) this.pending.push(c.key);
+  }
+
   /** Keys of the cells in these rows or columns of a sheet. */
   private cellsOn(sheet: SheetId, axis: "row" | "col", ids: readonly string[]): Key[] {
     const out: Key[] = [];
@@ -1335,6 +1373,7 @@ export class Engine {
     for (const rd of this.sheetRanges.get(sheet) ?? []) this.pending.push(rd.owner);
     for (const k of this.positional) if (this.cells.get(k)?.sheet === sheet) this.pending.push(k);
     for (const k of this.anchors) if (this.cells.get(k)?.sheet === sheet) this.pending.push(k); // spill again where they now are
+    for (const k of this.textReaders) if (this.cells.get(k)?.formula) this.pending.push(k);
     if (cols) {
       this.reindexRanges(sheet);
       const live = this.wb.sheet(sheet).cols.liveIds();
@@ -1344,6 +1383,8 @@ export class Engine {
       if (!sys || sys[0] !== live[0] || sys[1] !== live[1]) {
         this.systemCols.set(sheet, [live[0], live[1]]);
         for (const row of this.wb.sheet(sheet).rows.liveIds()) this.dirtyEntityRows.set(row, sheet);
+        // Formulas in a type or ID column have rules of their own (classifyColumns).
+        for (const col of new Set([...(sys ?? []), live[0], live[1]])) this.pushColumn(sheet, col);
       }
     } else if (ids.order) this.rowsReordered(ids.ids);
     else for (const row of ids.ids) this.dirtyEntityRows.set(row, sheet);
@@ -1501,6 +1542,7 @@ export class Engine {
   }
 
   private rangeCoversRow(rd: RangeDep, row: RowId): boolean {
+    if (!this.wb.sheets.has(rd.sheet)) return true; // its sheet is being removed: it reads #REF! now
     if (rd.a.row === null || rd.b.row === null) return true;
     const rows = this.wb.sheet(rd.sheet).rows;
     const p = rows.posOf(row);
@@ -1571,7 +1613,7 @@ export class Engine {
       const rec = this.rowEnt.get(row);
       if (rec !== undefined && rec.sheet === sheet && this.fieldWatch.size > 0) {
         for (const f of this.layoutCols.get(sheet)?.get(rec.type)?.get(col) ?? [])
-          for (const d of this.fieldWatch.get(fieldKey(rec.type, f)) ?? []) next(d);
+          for (const d of this.fieldWatch.get(fieldKey(rec.type, f)) ?? []) if (this.reaches(d, sheet)) next(d);
       }
       const idx = this.rangeIndex.get(sheet);
       if (idx) {
@@ -1582,6 +1624,16 @@ export class Engine {
       }
     }
     return order;
+  }
+
+  /**
+   * Whether a formula can read a sheet, by their packs. A column read over every sheet isn't fed by
+   * one out of reach: taken as fed, a spill read there would be on a cycle that isn't one.
+   */
+  private reaches(k: Key, sheet: SheetId): boolean {
+    const from = this.wb.sheets.get(this.cells.get(k)?.sheet ?? "")?.pack;
+    const to = this.wb.sheets.get(sheet)?.pack;
+    return from === undefined || to === undefined || from === to || this.wb.canReach(from, to);
   }
 
   private recalc(order: Key[]): void {
@@ -1601,22 +1653,31 @@ export class Engine {
     const waits: Key[] = [];
     let nextIndex = 0;
     const closeLoop = (root: Key | null): void => {
+      const ids: [RowId, SheetId][] = [];
+      const spilled: Key[] = [];
       for (;;) {
         const m = waits.pop();
-        if (m === undefined) return;
+        if (m === undefined) break;
         index.delete(m);
         low.delete(m);
         const mc = this.cells.get(m)!;
         if (mc.waiting) {
           mc.value = new FError("#CYCLE!", "Circular reference");
           this.noteRow(mc.sheet, mc.row);
+          if (this.isIdColumn(mc)) ids.push([mc.row, mc.sheet]);
+          if (this.anchors.delete(m)) pushAll(spilled, this.unspill(mc)); // what it had spilled goes
+          this.spillRoom.delete(m);
           mc.state = "fresh";
           mc.waiting = false;
           mc.usesIndex = false;
           this.rangeCache.get(mc.sheet)?.clear();
         }
-        if (m === root) return;
+        if (m === root) break;
       }
+      // An ID on a cycle is none: its row isn't an entity now.
+      const affected = ids.length > 0 ? this.updateEntityRows(ids) : [];
+      pushAll(affected, spilled);
+      if (affected.length > 0) pushAll(deferred, this.markStale(affected));
     };
     while (stack.length > 0 || deferred.length > 0) {
       if (stack.length === 0) {
@@ -1665,6 +1726,7 @@ export class Engine {
               c.value = new FError("#CYCLE!", "Its result feeds back into what it reads");
               const back = this.unspill(c);
               if (back.length > 0) pushAll(deferred, this.markStale(back));
+              for (const b of back) collect.deps.add(b); // something put there would be in its way, not on a cycle
             }
           }
           c.usesIndex = collect.usesIndex;
@@ -1759,7 +1821,9 @@ export class Engine {
   private rowHolds(sheet: SheetId, row: RowId, collect: Collect): boolean {
     const a = this.wb.sheet(sheet).cols.idAt(1);
     collect.deps.add(keyOf(sheet, row, a));
-    const v = entryValue(this.entryAt(sheet, row, a));
+    const e = this.entryAt(sheet, row, a);
+    if (isCell(e) && e.formula) return true; // always an error there, perhaps not worked out yet
+    const v = entryValue(e);
     return v !== null && !(typeof v === "string" && (v === "" || v.startsWith("#")));
   }
 
@@ -1790,28 +1854,8 @@ export class Engine {
       const need = [rows > 0 ? `${rows} more row${rows > 1 ? "s" : ""}` : "", cols > 0 ? `${cols} more column${cols > 1 ? "s" : ""}` : ""].filter(Boolean);
       return fail(`It needs ${need.join(" and ")} to spill into`);
     }
-    const rowIds = s.rows.liveIds();
-    const colIds = s.cols.liveIds();
-    let blocker: string | null = null;
-    if (s.kind === "data") {
-      if (c0 < 3) return fail("Columns A and B hold types and IDs");
-      for (let i = 1; i < h; i++)
-        if (this.rowHolds(c.sheet, rowIds[r0 + i - 1]!, collect)) {
-          blocker = `Row ${r0 + i}, which holds data,`;
-          break;
-        }
-    }
-    for (let i = 0; i < h; i++)
-      for (let j = 0; j < w; j++) {
-        if (i === 0 && j === 0) continue;
-        const t = this.entryAt(c.sheet, rowIds[r0 + i - 1]!, colIds[c0 + j - 1]!);
-        if (t !== undefined && (!isCell(t) || t.spillOf !== c.key)) {
-          collect.deps.add(keyOf(c.sheet, rowIds[r0 + i - 1]!, colIds[c0 + j - 1]!)); // cleared, it lets us spill
-          blocker ??= `${numberToCol(c0 + j)}${r0 + i}`;
-        }
-      }
-    if (blocker !== null) return fail(`${blocker} is in the way of its result`);
     // Its result can't land on what it reads, directly or (spilling again and again) through other formulas.
+    // (Before what's in the way: this doesn't change as that does.)
     const inside = (row: number | null, col: number | null) => row !== null && col !== null && row >= r0 && row < r0 + h && col >= c0 && col < c0 + w && !(row === r0 && col === c0);
     for (const d of collect.deps) {
       const [sheet, row, col] = d.split("|") as [SheetId, RowId, ColId];
@@ -1824,6 +1868,28 @@ export class Engine {
       if (rs && cs && rs.from < r0 + h && rs.to >= r0 && cs.from < c0 + w && cs.to >= c0 && !(rs.from === r0 && rs.to === r0 && cs.from === c0 && cs.to === c0))
         return { value: new FError("#CYCLE!", "Its result would land on cells it reads"), changed: this.unspill(c) };
     }
+    const rowIds = s.rows.liveIds();
+    const colIds = s.cols.liveIds();
+    let blocker: string | null = null;
+    if (s.kind === "data") {
+      if (c0 < 3) return fail("Columns A and B hold types and IDs");
+      for (let i = 1; i < h; i++)
+        if (this.rowHolds(c.sheet, rowIds[r0 + i - 1]!, collect)) {
+          blocker = `Row ${r0 + i}, which holds data,`;
+          break;
+        }
+    }
+    // (Only the first is read: while it's there, what others come or go makes no difference.)
+    for (let i = 0; i < h && blocker === null; i++)
+      for (let j = 0; j < w && blocker === null; j++) {
+        if (i === 0 && j === 0) continue;
+        const t = this.entryAt(c.sheet, rowIds[r0 + i - 1]!, colIds[c0 + j - 1]!);
+        if (t !== undefined && (!isCell(t) || t.spillOf !== c.key)) {
+          collect.deps.add(keyOf(c.sheet, rowIds[r0 + i - 1]!, colIds[c0 + j - 1]!)); // cleared, it lets us spill
+          blocker = `${numberToCol(c0 + j)}${r0 + i}`;
+        }
+      }
+    if (blocker !== null) return fail(`${blocker} is in the way of its result`);
     const n = (this.respills.get(c.key) ?? 0) + 1;
     this.respills.set(c.key, n);
     if (n > 4) return { value: new FError("#CYCLE!", "Its result feeds back into it"), changed: this.unspill(c) };
@@ -2067,16 +2133,17 @@ export class Engine {
     return null;
   }
 
-  /** A field read by name (`ENTITY(x).start`): a date or duration if it is one in the types that have it. */
+  /** A field read by name (`ENTITY(x).start`): a date or duration if it is one in the types that have it; a date if they differ. */
   private fieldTimeKind(field: string): TimeKind | null {
+    let duration = false;
     for (const bySheet of this.layouts.values())
       for (const [type, fields] of bySheet) {
         if (!fields.has(field)) continue;
         const k = this.fieldKind(type, field);
         if (k === "datetime") return "date";
-        if (k === "duration") return "duration";
+        if (k === "duration") duration = true;
       }
-    return null;
+    return duration ? "duration" : null;
   }
 
   /** Keys of the literal cells in a row that may read as a date or duration: they change with the row's type. */
@@ -2097,15 +2164,18 @@ export class Engine {
   private checkReach(sheet: SheetId): FError | null {
     const from = this.scope.reachFrom;
     if (from === null) return null;
-    if (!this.wb.sheets.has(sheet)) return new FError("#REF!", "Its sheet was deleted");
+    if (!this.wb.sheets.has(sheet)) {
+      if (this.scope.owner) this.sheetReaders.add(this.scope.owner); // it may come back (the removal undone)
+      return new FError("#REF!", "Its sheet was deleted");
+    }
     const to = this.wb.sheet(sheet).pack;
     return this.wb.canReach(from, to) ? null : new FError("#REACH!", `Pack '${this.wb.packName(from)}' cannot read pack '${this.wb.packName(to)}'`);
   }
 
   private readRange(e: Extract<Expr, { k: "range" }>): Value {
+    if (this.wb.sheets.has(e.sheet)) this.scope.collect?.ranges.push({ owner: this.scope.owner!, sheet: e.sheet, a: e.a, b: e.b }); // even out of reach, so its sheet's removal reaches us
     const reach = this.checkReach(e.sheet);
     if (reach) return reach;
-    this.scope.collect?.ranges.push({ owner: this.scope.owner!, sheet: e.sheet, a: e.a, b: e.b });
     // Many formulas often read the same range (a lookup table). Within one recalc the
     // array is shared until some cell on that sheet is recomputed. Functions never mutate it.
     const ck = `${e.a.row}|${e.a.col}|${e.b.row}|${e.b.col}`;
@@ -2114,12 +2184,15 @@ export class Engine {
     if (!hit) {
       this.rangeUsesIndex = false;
       this.rangeIncomplete = false;
+      this.rangeOwn = false;
       const v = this.buildRange(e);
       if (isErr(v)) return v;
       if (this.rangeIncomplete) return v; // has placeholders: never cache it
       hit = { v, usesIndex: this.rangeUsesIndex };
-      if (!bySheet) this.rangeCache.set(e.sheet, (bySheet = new Map()));
-      bySheet.set(ck, hit);
+      if (!this.rangeOwn) {
+        if (!bySheet) this.rangeCache.set(e.sheet, (bySheet = new Map()));
+        bySheet.set(ck, hit);
+      }
     }
     if (hit.usesIndex && this.scope.collect) this.scope.collect.usesIndex = true;
     const owner = this.scope.owner;
@@ -2211,21 +2284,30 @@ export class Engine {
   }
 
   private rangeIncomplete = false;
+  /** It holds the formula reading it, whose value there is only an error to itself: so it's not kept for others. */
+  private rangeOwn = false;
 
   private rangeCellValue(cell: Cell): Scalar {
     if (cell.spillOf !== null) {
       const a = this.cells.get(cell.spillOf);
-      if (a?.state === "computing") return new FError("#CYCLE!", "Circular reference");
+      if (a?.state === "computing") {
+        this.rangeOwn = true;
+        return new FError("#CYCLE!", "Circular reference");
+      }
       if (a?.state === "stale") {
         this.rangeIncomplete = true;
         return this.notReady(a);
       }
+      if (a?.usesIndex) this.rangeUsesIndex = true;
     }
     if (cell.state === "stale") {
       this.rangeIncomplete = true;
       return this.notReady(cell);
     }
-    if (cell.state === "computing") return new FError("#CYCLE!", "Circular reference");
+    if (cell.state === "computing") {
+      this.rangeOwn = true;
+      return new FError("#CYCLE!", "Circular reference");
+    }
     if (cell.usesIndex) this.rangeUsesIndex = true;
     return cell.value;
   }
@@ -2262,7 +2344,8 @@ export class Engine {
       const r = s.rows.span(a.row, b.row);
       const c = s.cols.span(a.col, b.col);
       if (!r || !c) return err("#REF!");
-      const ids = (from: number, n: number, axis: typeof s.rows) => [axis.idAt(from), axis.idAt(from + n - 1)];
+      // As far as the sheet goes: what's past its edge is blank (and idAt would make it longer).
+      const ids = (from: number, n: number, axis: typeof s.rows) => [axis.idAt(from), axis.idAt(Math.min(from + Math.max(n, 1) - 1, axis.liveIds().length))];
       const [r0, r1] = ids(r.from, rows, s.rows);
       const [c0, c1] = ids(c.from, cols, s.cols);
       return this.readRange({ k: "range", sheet: e.sheet, explicit: true, a: { row: r0!, col: c0!, rowAbs: false, colAbs: false }, b: { row: r1!, col: c1!, rowAbs: false, colAbs: false } });
@@ -2283,6 +2366,7 @@ export class Engine {
       const col = p.col ?? s.cols.liveIds()[0];
       if (row === undefined || col === undefined || s.rows.isDead(row) || s.cols.isDead(col)) return err("#REF!");
       const k = keyOf(e.sheet, row, col);
+      if (this.scope.owner) this.textReaders.add(this.scope.owner);
       this.scope.collect?.deps.add(k); // its formula changing tells this one; its value isn't read
       const c = this.cells.get(k);
       if (!c) return null;
@@ -2374,6 +2458,7 @@ export class Engine {
       case "err":
         return err(e.v);
       case "ref":
+        this.scope.collect?.deps.add(keyOf(e.sheet, e.p.row!, e.p.col!)); // even out of reach, so its sheet's removal reaches us
         return this.checkReach(e.sheet) ?? (e.spill ? this.readSpill(e) : this.readCell(e.sheet, e.p.row!, e.p.col!));
       case "range":
         return this.readRange(e);
