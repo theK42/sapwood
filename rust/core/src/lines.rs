@@ -34,7 +34,7 @@ pub fn roomy<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 }
 
 /// `f` of each item, on many threads if there are any, in order.
-fn each<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> R + Sync + Send) -> Vec<R> {
+pub fn each<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> R + Sync + Send) -> Vec<R> {
     #[cfg(feature = "threads")]
     {
         use rayon::prelude::*;

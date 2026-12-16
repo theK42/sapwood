@@ -37,7 +37,17 @@ export interface RustEngine {
   readonly evaluations: number;
   plainArrays(): void;
 }
+export interface RustProject {
+  doc(): RustDoc;
+  apply(opsJson: string): string;
+  issues(): string;
+  /** How many errors, and how many warnings. */
+  count(): number[];
+  projection(): string;
+  references(id: string, type?: string): string;
+}
 export interface RustCore {
+  Project: new (doc: RustDoc) => RustProject;
   Engine: new (doc: RustDoc, saved?: string) => RustEngine;
   functionNames(): string[];
   Doc: { fromLines(lines: string[]): RustDoc; read(path: string): Promise<RustDoc> };

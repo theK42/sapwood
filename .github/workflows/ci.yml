@@ -50,6 +50,7 @@ jobs:
           SAPWOOD_RUST: "1"
       - run: node --expose-gc packages/core/bench/rust.bench.ts 50000
       - run: node --expose-gc packages/core/bench/rust.engine.bench.ts 50000
+      - run: node --expose-gc packages/core/bench/rust.project.bench.ts 50000
 
   image:
     needs: [check, rust]

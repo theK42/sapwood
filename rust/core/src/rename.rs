@@ -371,7 +371,7 @@ fn replace_type_name(text: &str, from: &str, to: &str) -> Option<String> {
 /// A type, trait, struct, union or enum: its name, and everywhere that names it.
 pub fn definition(doc: &Doc, id: &Str, name: &Str) -> Res<Vec<Op>> {
     let Some(node) = doc.schema.node(id).filter(|n| is_section(&n.parent) && *n.parent != *"rules") else { return op_fail(format!("renameType: no type {id}")) };
-    let from: Str = node.def.text("name").cloned().unwrap_or_else(|| "undefined".into());
+    let Some(from) = node.def.text("name").cloned() else { return op_fail(format!("renameType: no type {id}")) }; // the settings
     if from == *name {
         return op_fail("renameType: the new name is the same as the old one");
     }

@@ -8,6 +8,8 @@ use sapwood_core::formula::engine::{Engine, Key};
 use sapwood_core::formula::value::{Value, scalar_json};
 use sapwood_core::json::{Json, Str};
 use sapwood_core::op::Op;
+use sapwood_core::project::read::Row;
+use sapwood_core::project::{Project, View};
 use sapwood_core::{apply, lines, obj, rebase, reconcile};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -28,6 +30,11 @@ holding a JSON list of ops, or - for standard input.
                                     the formulas that read the cell (cells as SHEET|ROW|COL, by ID)
   values DOC SHEET [FROM] [COUNT]   rows as worked out, as [ID, [values]]
   eval DOC FORMULA [ID TYPE]        a formula's value, as a validation rule of that entity or of none
+  validate DOC [CODE]               what's wrong (only issues of that code), and how long it took
+  entities DOC [TYPE]               how many entities of each type, or a type's entities
+  entity DOC ID [TYPE]              an entity as read: each field's columns and value
+  refs DOC ID [TYPE]                where an ID is defined and used
+  layout DOC SHEET TYPE             the columns of a sheet that hold a type's fields
   formulas DOC                      how many formulas, how long they took, and how many give each error
   apply DOC OPS [OUT]               apply ops; prints their inverse, writes the document to OUT
   diff DOC DOC                      the ops that take the first to the second
@@ -84,6 +91,15 @@ fn worked_out(path: &str) -> Out<(Engine, f64)> {
     let mut e = Engine::new(doc);
     e.flush();
     Ok((e, (t.elapsed().as_secs_f64() * 1000.0).round()))
+}
+fn each_entity(v: &View, mut f: impl FnMut(&sapwood_core::project::read::Entity)) {
+    for r in v.data() {
+        for &row in r.rows() {
+            if let Row::Entity(e, _) = r.read(row) {
+                f(&e);
+            }
+        }
+    }
 }
 fn value(v: Value) -> Json {
     match v {
@@ -161,6 +177,61 @@ fn run(args: &[&str]) -> Out<()> {
             let rule = Engine::rule(formula.strip_prefix('=').unwrap_or(formula))?;
             let entity = of.first().zip(of.get(1)).map(|(id, ty)| RuleEntity { id: (*id).into(), ty: (*ty).into() });
             say(worked_out(doc)?.0.eval_rule(&rule, entity, value));
+        }
+        ["validate", doc, code @ ..] if code.len() <= 1 => {
+            let doc = read(doc)?;
+            let t = Instant::now();
+            let mut p = Project::new(doc);
+            p.eng.flush();
+            let worked = t.elapsed();
+            let all = p.validate();
+            let ms = |d: std::time::Duration| (d.as_secs_f64() * 1000.0).round();
+            let took = obj! {"formulasMs": ms(worked), "validateMs": ms(t.elapsed() - worked)};
+            let v = p.view();
+            let mut by = std::collections::BTreeMap::<&str, usize>::new();
+            all.iter().for_each(|i| *by.entry(i.code).or_default() += 1);
+            let by: Vec<Json> = by.into_iter().map(|(code, n)| obj! {"code": code, "count": n}).collect();
+            let issues: Vec<Json> = all.iter().filter(|i| code.first().is_none_or(|c| i.code == *c)).map(|i| v.issue_json(i)).collect();
+            say(obj! {"errors": all.iter().filter(|i| !i.warning).count(), "warnings": all.iter().filter(|i| i.warning).count(), "took": took, "codes": by, "issues": issues});
+        }
+        ["entities", doc, ty @ ..] if ty.len() <= 1 => {
+            let (e, _) = worked_out(doc)?;
+            let v = View::new(&e);
+            let mut by = std::collections::BTreeMap::<String, (usize, Vec<Json>)>::new();
+            each_entity(&v, |x| {
+                if ty.first().is_none_or(|t| *x.ty.name == **t) {
+                    let (count, l) = by.entry(x.ty.name.to_string()).or_default();
+                    *count += 1;
+                    if !ty.is_empty() {
+                        l.push(v.entity_json(x));
+                    }
+                }
+            });
+            let one = |(t, (count, l)): (String, (usize, Vec<Json>))| {
+                let o = obj! {"type": t, "count": count};
+                if ty.is_empty() { o } else { o.with("entities", l.into()) }
+            };
+            say(by.into_iter().map(one).collect::<Vec<_>>().into());
+        }
+        ["entity", doc, id, ty @ ..] if ty.len() <= 1 => {
+            let (e, _) = worked_out(doc)?;
+            let v = View::new(&e);
+            let mut out = Vec::new();
+            each_entity(&v, |x| {
+                if x.id.as_ref().is_some_and(|i| **i == **id) && ty.first().is_none_or(|t| *x.ty.name == **t) {
+                    out.push(v.entity_json(x));
+                }
+            });
+            if out.is_empty() {
+                return Err(format!("No entity {id}"));
+            }
+            say(out.into());
+        }
+        ["refs", doc, id, ty @ ..] if ty.len() <= 1 => say(Project::new(read(doc)?).references(id, ty.first().copied())),
+        ["layout", doc, name, ty] => {
+            let (e, _) = worked_out(doc)?;
+            let n = e.book.find(&sheet(&e.doc, name)?.id).expect("a sheet");
+            say(View::new(&e).layout_json(n, ty).ok_or_else(|| format!("No type {ty}, or {name} holds no entities"))?);
         }
         ["formulas", doc] => {
             let (e, ms) = worked_out(doc)?;

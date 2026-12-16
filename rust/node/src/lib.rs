@@ -7,6 +7,7 @@ use sapwood_core::doc::{Doc as Core, Fail};
 use sapwood_core::json::Json;
 use sapwood_core::lines::roomy;
 use sapwood_core::op::Op;
+use sapwood_core::project::Project as Entities;
 use sapwood_core::rebase::{Side, rebase};
 use sapwood_core::{apply, lines, obj, reconcile};
 use sapwood_core::formula::bind;
@@ -295,6 +296,53 @@ impl Engine {
     #[napi(catch_unwind)]
     pub fn plain_arrays(&mut self) {
         (self.0.no_spills, self.0.first_intersection) = (true, true);
+    }
+}
+
+/// A document read as its schema's entities, and validated (core's Project and validate).
+#[napi]
+pub struct Project(Entities);
+#[napi]
+impl Project {
+    #[napi(constructor, catch_unwind)]
+    pub fn new(doc: &Doc) -> Project {
+        let doc = doc.0.clone();
+        roomy(|| Project(Entities::new(doc)))
+    }
+    #[napi]
+    pub fn doc(&self) -> Doc {
+        Doc(self.0.eng.doc.clone())
+    }
+    /// Apply ops, all or none, and work out what they change. Gives their inverse as JSON.
+    #[napi(catch_unwind)]
+    pub fn apply(&mut self, ops_json: String) -> Result<String, &'static str> {
+        roomy(|| Ok(Op::list_json(&self.0.apply(&ops(&ops_json)?).map_err(fail)?).to_string()))
+    }
+    /// What's wrong, as JSON, in the order it's shown: what's changed since the last call is checked again.
+    #[napi(catch_unwind)]
+    pub fn issues(&mut self) -> String {
+        roomy(|| {
+            let issues = self.0.validate();
+            let v = self.0.view();
+            Json::from(issues.iter().map(|i| v.issue_json(i)).collect::<Vec<_>>()).to_string()
+        })
+    }
+    /// How many errors and warnings there are, without listing them.
+    #[napi(catch_unwind)]
+    pub fn count(&mut self) -> Vec<u32> {
+        let issues = roomy(|| self.0.validate());
+        let warnings = issues.iter().filter(|i| i.warning).count();
+        vec![(issues.len() - warnings) as u32, warnings as u32]
+    }
+    /// Every entity and singleton's field, as JSON.
+    #[napi(catch_unwind)]
+    pub fn projection(&mut self) -> String {
+        roomy(|| self.0.view().projection().to_string())
+    }
+    /// Where an ID is defined and used, as JSON; with a type, of its entity.
+    #[napi(catch_unwind)]
+    pub fn references(&mut self, id: String, ty: Option<String>) -> String {
+        roomy(|| self.0.references(&id, ty.as_deref()).to_string())
     }
 }
 

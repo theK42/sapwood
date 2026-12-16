@@ -44,7 +44,7 @@ const CHANGE_LIMIT: usize = 20_000;
 /// Readers of a cell kept in a list, past which a set.
 const SMALL_READERS: usize = 16;
 /// Saved values are of this engine: bump it with core's VALUES_VERSION.
-pub const VALUES_VERSION: u32 = 1;
+pub const VALUES_VERSION: u32 = 2;
 
 // ------------------------------------------------------------ keys
 
@@ -250,7 +250,7 @@ struct Spill {
 /// Numbers for names, given as they're met and kept for good.
 #[derive(Default)]
 pub struct Names {
-    of: HashMap<Str, u32>,
+    of: hashbrown::HashMap<Str, u32>,
     names: Vec<Str>,
 }
 impl Names {
@@ -263,7 +263,22 @@ impl Names {
         }
         self.add(name.into())
     }
-    fn add(&mut self, name: Str) -> u32 {
+    /// The same, of a name to share if it's new.
+    pub fn number_of(&mut self, name: &Str) -> u32 {
+        self.find(name).unwrap_or_else(|| self.add(name.clone()))
+    }
+    /// Room for this many more.
+    pub fn reserve(&mut self, more: usize) {
+        self.of.reserve(more);
+        self.names.reserve(more);
+    }
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+    pub fn add(&mut self, name: Str) -> u32 {
         let n = self.names.len() as u32;
         self.names.push(name.clone());
         self.of.insert(name, n);
@@ -271,6 +286,26 @@ impl Names {
     }
     pub fn name(&self, n: u32) -> &Str {
         &self.names[n as usize]
+    }
+}
+
+/// Rows that may read differently than when a project last asked (project/validate.rs).
+#[derive(Default)]
+pub struct ReadChanges {
+    pub all: bool,
+    /// Every row of these: their columns changed, or they came or went.
+    pub sheets: HashSet<SheetN>,
+    /// Rows written, recalculated, or that came or went; true for those moved.
+    pub rows: HashMap<Place, bool>,
+}
+impl ReadChanges {
+    fn row(&mut self, p: Place, moved: bool) {
+        if !self.all && !self.sheets.contains(&p.0) {
+            *self.rows.entry(p).or_default() |= moved;
+        }
+    }
+    fn sheet(&mut self, n: SheetN) {
+        self.sheets.insert(n);
     }
 }
 
@@ -282,7 +317,7 @@ pub struct Ent {
     pub lower: u32,
     pub ty: u32,
 }
-type Place = (SheetN, u32);
+pub type Place = (SheetN, u32);
 #[derive(Default, Clone)]
 enum Places {
     #[default]
@@ -426,6 +461,8 @@ pub struct Engine {
 
     /// Cells written or recalculated since `take_changed`; None past CHANGE_LIMIT.
     changed: Option<Keys>,
+    /// What a project is to read again; None if none has asked to follow that.
+    reads: Option<ReadChanges>,
     /// How many formulas the last recalculation worked out, second tries included.
     pub evaluations: usize,
     /// For tests and the oracle: a range where one value goes gives its first cell, as Excel 365's spill would show.
@@ -491,6 +528,7 @@ impl Engine {
             sheet_readers: Default::default(),
             text_readers: Default::default(),
             changed: None,
+            reads: None,
             evaluations: 0,
             first_intersection: false,
             no_spills: false,
@@ -774,6 +812,7 @@ impl Engine {
             self.sheet_gone(n, &s);
         }
         self.follow(op);
+        self.note_reads(op);
         Ok(back)
     }
 
@@ -816,7 +855,45 @@ impl Engine {
         }
     }
 
+    /// Note what a project is to read again (`take_reads`): everything, to begin with.
+    pub fn follow_reads(&mut self) {
+        self.reads = Some(ReadChanges { all: true, ..ReadChanges::default() });
+    }
+    pub fn take_reads(&mut self) -> ReadChanges {
+        self.reads.replace(ReadChanges::default()).unwrap_or(ReadChanges { all: true, ..ReadChanges::default() })
+    }
+    /// Of an op: what it has read again besides the cells it writes.
+    fn note_reads(&mut self, op: &Op) {
+        let Some(mut reads) = self.reads.take() else { return };
+        match op {
+            // A translation's or an override's format holds its basis (§15.4).
+            Op::SetFormat { sheet, row, .. } => {
+                let n = self.book.find(sheet).expect("the sheet");
+                reads.row((n, self.book.sheet(&self.doc, n).rows.ids.find(row).expect("the row")), false);
+            }
+            Op::Insert { sheet, axis, ids, .. } | Op::Purge { sheet, axis, ids } | Op::Delete { sheet, axis, ids } | Op::Restore { sheet, axis, ids } | Op::Move { sheet, axis, ids, .. } => {
+                let n = self.book.find(sheet).expect("the sheet");
+                if *axis == AxisKind::Col {
+                    reads.sheet(n);
+                } else {
+                    let rows = &self.book.sheet(&self.doc, n).rows.ids;
+                    ids.iter().filter_map(|id| rows.find(id)).for_each(|r| reads.row((n, r), matches!(op, Op::Move { .. })));
+                }
+            }
+            Op::CreateSheet { sheet, .. } | Op::RemoveSheet { sheet } | Op::SetLayout { sheet, .. } => reads.sheets.extend(self.book.find(sheet)),
+            // Sheets' names are in messages, and packs decide what refs reach.
+            Op::OrderSheet { .. } | Op::RenameSheet { .. } | Op::SetSheetPack { .. } | Op::OrderPack { .. } | Op::RenamePack { .. } | Op::SetPackParent { .. } => {
+                reads = ReadChanges { all: true, ..ReadChanges::default() };
+            }
+            _ => {} // the schema is compared when it's read again; experiments are checked each time
+        }
+        self.reads = Some(reads);
+    }
+
     fn note_changed(&mut self, k: Key) {
+        if let Some(r) = &mut self.reads {
+            r.row((k.sheet(), k.row()), false);
+        }
         if let Some(c) = &mut self.changed {
             c.insert(k);
             if c.len() > CHANGE_LIMIT {
@@ -2046,6 +2123,14 @@ impl Engine {
     pub fn spill_area(&self, k: Key) -> Option<(Key, usize, usize)> {
         let a = self.spilled.get(&k).copied().unwrap_or(k);
         self.spills.get(&a).filter(|s| !s.cells.is_empty()).map(|s| (a, s.array.h, s.array.w))
+    }
+    /// The formulas that read an entity by its ID, ignoring case.
+    pub fn readers_of_id(&self, id: &str) -> Vec<Key> {
+        let mut out = Vec::new();
+        if let Some(n) = self.ids.find(&id.to_lowercase()) {
+            self.readers_into(Dep::entity(n), &mut out);
+        }
+        out
     }
     pub fn formula_text(&self, k: Key) -> Option<String> {
         bind::formula_text(&self.doc, &self.book, k.sheet(), k.row(), k.col())

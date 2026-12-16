@@ -1,6 +1,6 @@
 # The Rust core: plan
 
-Status (2026-12-16): steps 0 ([S4](spikes/S4-rust-core.md)), 1 and 2 are done. Next: step 3, the project and validation. Nothing that's shipped uses Rust yet.
+Status (2026-12-16): steps 0 ([S4](spikes/S4-rust-core.md)) to 3 are done. Next: step 4, reads and the first use. Nothing that's shipped uses Rust yet.
 
 ## Why
 
@@ -59,7 +59,7 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 
 **2. The formula engine:** a compact form for formulas that can't be shared (S4), parsing, references, recalculation, the function library, saved values. **Done** ([below](#step-2-the-formula-engine)).
 
-**3. The project and validation:** layouts, entities, refs, overrides, experiments, rules.
+**3. The project and validation:** layouts, entities, refs, overrides, experiments, rules. **Done** ([below](#step-3-the-project-and-validation)).
 
 **4. Reads, and the first use.** Search, rows, forms, queries, export. The server can then keep a Rust copy of each branch's head beside the TypeScript one, fed the same ops, and answer reads from it off the main thread. Off by default, with a setting to answer from both and log any difference: real use becomes a test. Until step 5 it costs the memory of both.
 
@@ -113,7 +113,7 @@ One run of each. Rust's times include reading the ops from JSON and writing the 
 - JSON nested more than 10,000 deep is refused, with room on the stack for all that's allowed.
 - **Text with half a surrogate pair** (broken UTF-16, which JavaScript strings can hold and UTF-8 can't) is refused with an error. To settle before step 4, when Rust is first fed real projects: whether to replace it on the way in, in both cores.
 
-**Left for later steps:** the schema's own issues, and overrides (`field@condition`) in the resolved schema (step 3); history, schema differences and change checks (`history.ts`, `schemaDiff.ts`, `check.ts`), with the reads and writes that use them.
+**Left for later steps:** the schema's own issues, and overrides (`field@condition`) in the resolved schema (both done in step 3); history, schema differences and change checks (`history.ts`, `schemaDiff.ts`, `check.ts`), with the reads and writes that use them.
 
 **Agents** get the command line, whose output is JSON. The crates have no MCP server of their own: they aren't a program, and Sapwood's MCP server will run on them.
 
@@ -184,6 +184,52 @@ Fixed there too, with tests in [growth.test.ts](../packages/core/src/project/gro
 
 **Naming a row far past a sheet's end** (`=CO9999999`) makes the sheet that long, in both cores: at 10 million rows, the most allowed, that takes gigabytes. A lower limit past the end would do, but an import may name rows of a sheet it hasn't read yet.
 
+## Step 3: the project and validation
+
+In `rust/core/src/project/`: rows read as entities and singletons (`read.rs`, `values.rs`), conditions and overrides (`condition.rs`, `overrides.rs`), validation (`validate.rs`, `json_schema.rs`), and where an ID is used (`refs.rs`). The schema's own issues are in `schema_issues.rs`.
+
+```
+npx vitest run packages/core/src/testing/rust.project.test.ts   # RUNS=20000 for longer
+node --expose-gc --max-old-space-size=20000 packages/core/bench/rust.project.bench.ts 2000000
+rust/target/release/sapwood-rust validate DOC [CODE]        # what's wrong
+rust/target/release/sapwood-rust entity DOC ID [TYPE]       # an entity as read; also: entities, refs, layout
+```
+
+**What's kept between edits** is a small record of each row (its type, its ID, the IDs it refers to) and the issues found. Entities themselves aren't kept: a row is read again when it's wanted. Edits are followed as in TypeScript: the rows they reach are read again, with the entities sharing or referring to their IDs.
+
+**Compared with TypeScript,** in order and to the letter:
+
+- **Every issue, every entity and field as read, and the references to an ID,** on projects edited at random: after edits, and as read from nothing. The schema has every kind of field and constraint, dimensions, translations, overrides, experiments, automatic IDs and rules, and is edited too. Every code validation has comes up. 60,000 projects of 8 rounds of edits each, without a difference.
+- **The schema's issues,** on 40,000 schemas with much wrong with them, which between them reach every message.
+- **KRBSG,** and the generated project at 2M rows, whole and after edits.
+
+On that project, with 12 threads, beside TypeScript on the same machine (one run of each):
+
+| | TypeScript | Rust |
+|---|---|---|
+| Validate in full, formulas worked out | 21.4 s | 2.8 s |
+| 2,000 cells changed at once, then validated | 189 ms | 68 ms |
+| Delete 1,000 rows, then validate | 248 ms | 17 ms |
+| Make a field required, then validate | 443 ms | 120 ms |
+| Rename a sheet, then validate | 24.9 s | 2.9 s |
+| Change an ID, then validate | 1 ms | 7 ms |
+
+An ID's change is slower because nothing lists who refers to an ID: all the records are looked through, on every thread. Validation's records take about 750 MB more in the process, as measured just after making them, which counts what making them used.
+
+**Saved checks** (`savedChecks`, `restoreChecks`) aren't ported, as validating in full takes less than 3 s.
+
+**Faults this found in the TypeScript core,** fixed there too, with tests in validate.test.ts and validate.kept.test.ts:
+
+- Once sheets or packs were put in another order, formulas no longer saw experiments' arms, until the project was opened again.
+- Issues that stayed as they were until then, or said something else afterwards: on an arm's sheet whose columns came or went; about overrides in two rows that clash, which named a row by its number; about a type's own `idScope`; and where a message named one of several entities.
+- A regular expression that can't be read in a field's `pattern`, and a formula's number past any date, stopped validation altogether.
+- A number as a datetime's `min` or `max` was compared as if it were a date. It limits nothing now.
+- The settings could be renamed as if they were a type.
+
+**Differences that stay:** the wording of what's wrong with a regular expression, which is V8's.
+
+**Left for step 4:** validation's records belong to the writer, and aren't in copy-on-write chunks yet. Readers will need at least the issues, as a version of their own.
+
 ## Shipping it
 
 - **Server, CLI and MCP:** a native module, built for Windows, macOS and Linux (x64 and ARM) in CI, each an optional npm package, so `npx sapwood` still compiles nothing. The Docker image builds its own.
@@ -192,4 +238,4 @@ Fixed there too, with tests in [growth.test.ts](../packages/core/src/project/gro
 
 ## Meanwhile
 
-Until step 6, a change to core's behaviour is made in TypeScript, and then in Rust if that part is ported. Large new features in core are best landed before step 3, or held until step 5.
+Until step 6, a change to core's behaviour is made in TypeScript, and then in Rust if that part is ported. Large new features in core are best held until step 5, now that step 3 is done.

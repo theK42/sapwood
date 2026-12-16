@@ -799,14 +799,16 @@ impl<'e> Ev<'e> {
         let places = n.map_or(&[][..], |n| eng.places(n));
         let ent = |l: (SheetN, u32)| eng.ent(l.0, l.1).expect("an entity");
         let exact: Vec<(SheetN, u32)> = places.iter().copied().filter(|&l| *ent(l).id == *id).collect();
-        let Some(&first) = exact.first() else {
-            let hint = places.first().map_or(String::new(), |&l| format!(" (did you mean \"{}\"?)", ent(l).id));
+        // Of several, a message names the least: which comes first here hangs on what was edited last.
+        if exact.is_empty() {
+            let hint = places.iter().map(|&l| &ent(l).id).min_by(|a, b| js_cmp(a, b)).map_or(String::new(), |id| format!(" (did you mean \"{id}\"?)"));
             return fails(Code::Ref, format!("No entity \"{id}\"{hint}"));
-        };
+        }
+        let ty = exact.iter().map(|&l| eng.types.name(ent(l).ty)).min_by(|a, b| js_cmp(a, b)).expect("one");
         let of: Vec<(SheetN, u32)> = exact.into_iter().filter(|&l| types.is_none_or(|ts| eng.is_of(ent(l).ty, ts))).collect();
         let mut at = match of.first() {
             Some(&l) => l,
-            None => return fails(Code::Ref, format!("\"{id}\" is a {}, not {}", eng.types.name(ent(first).ty), types.unwrap_or_default().join(" or "))),
+            None => return fails(Code::Ref, format!("\"{id}\" is a {}, not {}", ty, types.unwrap_or_default().join(" or "))),
         };
         if of.len() > 1 {
             let mut kinds: Vec<&str> = of.iter().map(|&l| &**eng.types.name(ent(l).ty)).collect();
