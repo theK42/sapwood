@@ -10,7 +10,7 @@ import { display } from "../formula/values.ts";
 import type { ColId, PackId, RowId, SheetId } from "../formula/model.ts";
 import { valueJson, type JsonOut } from "../export/json.ts";
 import type { Entity, Issue, Location, Project } from "../project/project.ts";
-import { heldAnyCase, heldDown, heldMain, heldNames, heldWithId, idCandidates, sheetEntityCounts } from "../project/validate.ts";
+import { heldAnyCase, heldDown, heldMain, heldNames, heldWithId, idCandidates, sheetRowCounts } from "../project/validate.ts";
 import { entitiesWithId } from "./move.ts";
 import { refAccepts } from "../schema/resolve.ts";
 import { isStale, localizedFields, rowTranslations } from "../project/translations.ts";
@@ -311,7 +311,7 @@ export function idSuggestions(project: Project, t: IdTarget, prefix: string, lim
   // (heldNames), and how many of each type each sheet has, so a keystroke reads no rows and
   // lowers no IDs. At 2M rows, reading every entity took 140-630 ms a keystroke.
   const names = heldNames(project);
-  const counts = sheetEntityCounts(project);
+  const counts = sheetRowCounts(project);
   if (!names || !counts) return null;
   const n = Math.max(0, Math.min(MAX_ID_SUGGESTIONS, Math.floor(limit) || 0));
   const wb = project.wb;

@@ -1449,33 +1449,51 @@ export function entityCounts(project: Project): Record<string, number> | null {
 
 /** How many entities of each type each sheet has, as validation holds them, followed as rows change (entityCounts). Null while a long validation is due. */
 export function sheetEntityCounts(project: Project): ReadonlyMap<SheetId, Readonly<Record<string, number>>> | null {
+  const held = countsOf(project);
+  return held && new Map([...held].map(([sheet, c]) => [sheet, c.types]));
+}
+/** The same, with override rows (§15.3) counted too: which types each sheet has rows of at all. */
+export function sheetRowCounts(project: Project): ReadonlyMap<SheetId, Readonly<Record<string, number>>> | null {
+  const held = countsOf(project);
+  return held && new Map([...held].map(([sheet, c]) => [sheet, c.rows]));
+}
+interface Counts {
+  log: RecLog;
+  len: number;
+  types: Record<string, number>;
+  rows: Record<string, number>;
+}
+function countsOf(project: Project): Map<SheetId, Counts> | null {
   if (longValidationDue(project)) return null;
   const h = current(project);
   let bySheet = typeCounts.get(h);
   if (!bySheet) typeCounts.set(h, (bySheet = new Map()));
-  const out = new Map<SheetId, Record<string, number>>();
+  const add = (m: Record<string, number>, type: string, by: number) => {
+    if ((m[type] = (m[type] ?? 0) + by) === 0) delete m[type];
+  };
+  const count = (c: Counts, r: { type: string; cond?: string }, by: number) => {
+    add(c.rows, r.type, by);
+    if (r.cond === undefined) add(c.types, r.type, by);
+  };
   for (const [sheet, recs] of h.recs) {
     const log = logOf(h, sheet);
     let had = bySheet.get(sheet);
     if (had?.log === log) {
-      const t = had.types;
       for (let i = had.len; i < log.changes.length; i++) {
         const c = log.changes[i]!;
-        if (c.old && c.old.cond === undefined && --t[c.old.type]! === 0) delete t[c.old.type];
-        if (c.rec && c.rec.cond === undefined) t[c.rec.type] = (t[c.rec.type] ?? 0) + 1;
+        if (c.old) count(had, c.old, -1);
+        if (c.rec) count(had, c.rec, 1);
       }
       had.len = log.changes.length;
     } else {
-      const types: Record<string, number> = {};
-      for (const r of recs.values()) if (r.cond === undefined) types[r.type] = (types[r.type] ?? 0) + 1;
-      bySheet.set(sheet, (had = { log, len: log.changes.length, types }));
+      bySheet.set(sheet, (had = { log, len: log.changes.length, types: {}, rows: {} }));
+      for (const r of recs.values()) count(had, r, 1);
     }
-    out.set(sheet, had.types);
   }
   for (const sheet of bySheet.keys()) if (!h.recs.has(sheet)) bySheet.delete(sheet);
-  return out;
+  return bySheet;
 }
-const typeCounts = new WeakMap<Held, Map<SheetId, { log: RecLog; len: number; types: Record<string, number> }>>();
+const typeCounts = new WeakMap<Held, Map<SheetId, Counts>>();
 
 /** A number for a sheet's checks as saved: the same number means the same savedChecks. Brings validation up to date first. */
 export function checksEpoch(project: Project, sheet: SheetId): number {

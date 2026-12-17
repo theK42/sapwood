@@ -327,4 +327,11 @@ describe("search and suggestions", () => {
     expect(suggest("s6")).toEqual([]);
     expect(suggest("S6")).toEqual(["s6"]);
   });
+
+  it("suggest an entity on a sheet with only override rows of its type", () => {
+    const s = load([["Step", "s6@ios", "Six", "", ""], ["Step", "s6@android", "Six", "", ""]]);
+    s.validate();
+    const from = [...s.project.wb.sheets.values()][0]!.pack;
+    for (const p of ["", "s"]) expect((s.idSuggestions({ targets: ["Step"], from }, p) as { items: { id: string }[] }).items.map((x) => x.id)).toEqual(["s6"]);
+  });
 });
