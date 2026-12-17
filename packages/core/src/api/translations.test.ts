@@ -325,6 +325,14 @@ describe("files for translators", () => {
     expect(preview.applied).toBe(1);
   });
 
+  it("are previewed into a locale that has no column yet", () => {
+    const s = ready();
+    const text = s.translations("de").replace(/(Weapon,bow,displayName,Bow,)/, "$1Bogen");
+    const before = docToJson(s.project.doc);
+    expect(s.previewTranslations("de", text).applied).toBe(1);
+    expect(docsEqual(docFromJson(before), s.project.doc)).toBe(true);
+  });
+
   it("skip lines naming no entity or a field that isn't localized", () => {
     const s = ready();
     const csv = "id,field,source_hash,translation\r\nnope,displayName,x,Rien\r\nsword,damage,x,10\r\n";

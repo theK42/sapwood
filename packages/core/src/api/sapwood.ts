@@ -940,7 +940,7 @@ export class Sapwood {
 
   /** What importTranslations would do with a file, changing nothing. */
   previewTranslations(locale: string, text: string, opts: { format?: TranslatorFormat } = {}): TranslationImport {
-    return this.importOps(locale, text, opts.format).report;
+    return this.trial(() => this.importTranslations(locale, text, opts)); // it may have columns to make
   }
 
   private importOps(locale: string, text: string, format: TranslatorFormat | undefined): { ops: Op[]; report: TranslationImport } {
