@@ -10,7 +10,7 @@ import { display } from "../formula/values.ts";
 import type { ColId, PackId, RowId, SheetId } from "../formula/model.ts";
 import { valueJson, type JsonOut } from "../export/json.ts";
 import type { Entity, Issue, Location, Project } from "../project/project.ts";
-import { heldAnyCase, heldDown, heldNames, heldWithId, idCandidates, sheetEntityCounts } from "../project/validate.ts";
+import { heldAnyCase, heldDown, heldMain, heldNames, heldWithId, idCandidates, sheetEntityCounts } from "../project/validate.ts";
 import { entitiesWithId } from "./move.ts";
 import { refAccepts } from "../schema/resolve.ts";
 import { isStale, localizedFields, rowTranslations } from "../project/translations.ts";
@@ -353,7 +353,7 @@ export function idSuggestions(project: Project, t: IdTarget, prefix: string, lim
     for (const sheet of sheets)
       for (const e of heldDown(project, sheet) ?? []) {
         if (items.length >= n) return { items, exact };
-        if (offered(e)) add(e);
+        if (offered(e) && heldMain(project, e)) add(e);
       }
     return { items, exact };
   }
@@ -386,7 +386,7 @@ export function idSuggestions(project: Project, t: IdTarget, prefix: string, lim
       for (const e of heldDown(project, sheet) ?? []) {
         if (zeros + hits.length >= enough || walk-- <= 0) break;
         k++;
-        if (offered(e) && e.id !== prefix && e.id.toLowerCase().startsWith(p)) hits.push({ e, s: 0, o: so, r: k });
+        if (offered(e) && e.id !== prefix && e.id.toLowerCase().startsWith(p) && heldMain(project, e)) hits.push({ e, s: 0, o: so, r: k });
       }
       if (zeros + hits.length >= enough) {
         found.push(...hits);
@@ -410,7 +410,7 @@ export function idSuggestions(project: Project, t: IdTarget, prefix: string, lim
       const k0 = at - start; // the first place this ID holds it
       at = text.indexOf(p, end + 1);
       const e = recs[i]!;
-      if (skip?.has(e.at.row) || !offered(e) || e.id === prefix) continue;
+      if (skip?.has(e.at.row) || !offered(e) || e.id === prefix || !heldMain(project, e)) continue;
       const id = e.id;
       const k = end - start === id.length ? k0 : id.toLowerCase().indexOf(p); // lowering moved its characters: the long way
       // A word break: after _ or . or the like, or where camelCase starts a word (HeavyBolt).

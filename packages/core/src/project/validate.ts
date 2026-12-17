@@ -1324,7 +1324,7 @@ const typeRows = new WeakMap<Held, Map<SheetId, { epoch: number; order: readonly
  * reader wanting the first few stops there, rather than every row read (or sorted). Null while
  * a long validation is due.
  */
-export function heldDown(project: Project, sheet: SheetId): Iterable<{ at: Location; type: string; id: string | null; active: boolean; pack: PackId }> | null {
+export function heldDown(project: Project, sheet: SheetId): Iterable<HeldEntity> | null {
   if (longValidationDue(project)) return null;
   const recs = current(project).recs.get(sheet);
   if (!recs) return [];
@@ -1338,9 +1338,28 @@ export function heldDown(project: Project, sheet: SheetId): Iterable<{ at: Locat
 }
 
 /** The entities with an ID, case ignored, in document order, as validation holds them; null while a long validation is due. */
-export function heldAnyCase(project: Project, id: string): readonly { at: Location; type: string; id: string | null; active: boolean; pack: PackId }[] | null {
+export function heldAnyCase(project: Project, id: string): readonly HeldEntity[] | null {
   if (longValidationDue(project)) return null;
   return idList(current(project), id.toLowerCase());
+}
+
+/** An entity's row as validation holds it. `cond`: an override row's condition (§15.3). */
+export interface HeldEntity {
+  at: Location;
+  type: string;
+  id: string | null;
+  active: boolean;
+  pack: PackId;
+  cond?: string;
+}
+
+/**
+ * Whether a held row stands for its entity, where each is listed once: any but an override row
+ * that isn't its entity's main row (§15.3). An entity with no plain row has an override row for one.
+ */
+export function heldMain(project: Project, e: HeldEntity): boolean {
+  if (e.cond === undefined || e.id === null) return true;
+  return mainRow(project.schema, (heldAnyCase(project, e.id) ?? []).filter((r) => r.type === e.type && r.id === e.id)) === e;
 }
 
 /** A sheet's log of changed entities, made if it has none, so a reader can follow it from now. */
@@ -1374,12 +1393,12 @@ export function heldNames(project: Project): readonly HeldNames[] | null {
         const now: Rec[] = [];
         for (const row of had.changed) {
           const r = recs.get(row);
-          if (r && r.cond === undefined) now.push(r);
+          if (r) now.push(r);
         }
         had.extra = namesOf(now);
       }
     }
-    if (!had || had.log !== log) bySheet.set(sheet, (had = { log, len: log.changes.length, base: namesOf([...recs.values()].filter((r) => r.cond === undefined)), changed: new Set(), extra: null }));
+    if (!had || had.log !== log) bySheet.set(sheet, (had = { log, len: log.changes.length, base: namesOf([...recs.values()]), changed: new Set(), extra: null }));
     out.push(had.changed.size ? { ...had.base, skip: had.changed } : had.base);
     if (had.extra?.recs.length) out.push(had.extra);
   }
@@ -1401,7 +1420,7 @@ function namesOf(list: readonly Rec[]): HeldNames {
   return { recs: list, text: parts.join("\n"), starts };
 }
 export interface HeldNames {
-  readonly recs: readonly { at: Location; type: string; id: string | null; active: boolean; pack: PackId }[];
+  readonly recs: readonly HeldEntity[];
   /**
    * Their IDs in lower case, one after another, each after a newline (none for the first; an
    * entity without an ID has an empty one): a word, which has no newline, is looked for in

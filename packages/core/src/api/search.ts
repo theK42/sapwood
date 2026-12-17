@@ -20,7 +20,7 @@ import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import type { Scalar } from "../formula/values.ts";
 import type { Slot } from "../ops/cellstore.ts";
 import type { Project } from "../project/project.ts";
-import { entityCounts, heldNames } from "../project/validate.ts";
+import { entityCounts, heldMain, heldNames } from "../project/validate.ts";
 import { sheetOrder } from "./view.ts";
 
 export type SearchHit =
@@ -172,6 +172,7 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
       if (e.id === null || skip?.has(e.at.row)) continue;
       const s = scoreLowered(e.id, text.slice(starts[i]!, end), words, query);
       if (s === null) continue;
+      if (!heldMain(project, e)) continue; // a layer of an entity listed by its main row
       matched++;
       // Commented-out ones after the live ones that match as well.
       const f: Found = { e: { at: e.at, type: e.type, id: e.id!, active: e.active, pack: e.pack }, s: s * 2 + (e.active ? 0 : 1), name: e.id! };

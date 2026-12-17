@@ -312,3 +312,19 @@ describe("the grid's new-in mark", () => {
     expect(marks()[4]).toBeNull();
   });
 });
+
+describe("search and suggestions", () => {
+  it("list an entity with no plain row once, by its main row", () => {
+    const s = load([...base, ["Step", "s6@ios", "Six", "", ""], ["Step", "s6@android", "Six", "", ""]]);
+    const sheet = [...s.project.wb.sheets.values()][0]!;
+    const search = (q: string) => ("hits" in (s.validate(), s.search(q)) ? (s.search(q) as { hits: { kind: string }[] }).hits : []).filter((h) => h.kind === "entity") as unknown as { id: string; rowPos: number }[];
+    expect(search("s").map((h) => [h.id, h.rowPos])).toEqual([["s1", 0], ["s2", 1], ["s3", 2], ["s4", 4], ["s6", 5]]);
+    const suggest = (p: string) => (s.idSuggestions({ targets: ["Step"], from: sheet.pack }, p) as { items: { id: string }[] }).items.map((x) => x.id);
+    expect(suggest("")).toEqual(["s1", "s2", "s3", "s4", "s6"]);
+    expect(suggest("S")).toEqual(["s1", "s2", "s3", "s4", "s6"]);
+    s.project.apply([{ kind: "delete", sheet: sheet.id, axis: "row", ids: [sheet.rows.idAt(6)] }]); // s6@ios: its other row stands for it now
+    expect(search("s6").map((h) => [h.id, h.rowPos])).toEqual([["s6", 5]]);
+    expect(suggest("s6")).toEqual([]);
+    expect(suggest("S6")).toEqual(["s6"]);
+  });
+});
