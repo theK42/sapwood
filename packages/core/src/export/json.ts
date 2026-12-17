@@ -159,9 +159,9 @@ export function valueJson(schema: ResolvedSchema, type: FieldType, x: FieldValue
   }
 }
 
-/** A field's default, parsed as a cell would be; undefined when it has none. */
+/** A field's default, parsed as a cell would be; undefined when it has none, or not a single value (the schema's check says so). */
 export function fieldDefault(schema: ResolvedSchema, f: FieldDef): FieldValue | undefined {
-  if (f.default === undefined) return undefined;
+  if (f.default === undefined || typeof f.default === "object") return undefined;
   const r = parseCell(schema, f.type, f.default, false);
   return r?.ok ? r.value : undefined;
 }

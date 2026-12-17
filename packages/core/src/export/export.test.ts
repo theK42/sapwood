@@ -170,6 +170,16 @@ types:
     expect(Object.keys(root.types.Weapon)).toEqual(["w_a", "w_b"]); // sorted by ID
   });
 
+  it("a default that isn't a single value is none: an invalid export goes on without it", () => {
+    const p = loadProject(schema, def).project;
+    const note = p.doc.schema.types.find((x) => x.name === "Weapon")!.fields[1]!;
+    for (const value of [[1], { a: 1 }]) {
+      p.apply([{ kind: "setSchema", id: note.id, key: "default", value }]);
+      expect(() => exportJson(p)).toThrow(ExportRefused);
+      expect(JSON.parse(file(exportJson(p, { allowInvalid: true }), "root.json")).types.Weapon.w_b).toEqual({ damage: 1, cooldown: 90 });
+    }
+  });
+
   it("singletons go under their own key, rebuilt from field rows; empty ones are omitted", () => {
     expect(root.singletons).toEqual({
       GameConfig: { maxLives: 3, title: "Sapwood", reviveCost: { currency: "gems", amount: 1 }, lastDay: "2026-12-31T22:00:00Z" },
