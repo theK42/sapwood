@@ -412,6 +412,11 @@ export class Project {
       }
     p.engine.batch(() => {
       p.apply(ops);
+      // Packs were made parents first; their order is the document's, where one moved under a later one comes before it.
+      const packs = [...doc.packs.keys()].map((id) => p.doc.packs.get(id)!);
+      p.doc.packs.clear();
+      for (const x of packs) p.doc.packs.set(x.id, x);
+      p.syncOrder();
       for (const s of doc.sheets.values()) {
         // Shared with the document given, copy-on-write (doc.ts, `own`): neither writes the other's.
         const mine = p.doc.sheets.get(s.id)!;

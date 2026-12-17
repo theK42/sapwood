@@ -132,6 +132,18 @@ describe("ordering sheets and packs", () => {
     expect([...Sapwood.fromDoc(cloneDoc(s.project.doc)).project.wb.packs.values()].filter((p) => p.parent === "root").map((p) => p.name)).toEqual(["season", "dlc"]);
   });
 
+  it("a copy keeps packs' order where one was moved under a pack after it", () => {
+    const s = load();
+    s.createPack("season");
+    s.createPack("winter", "season");
+    s.movePack("dlc", "season");
+    const packs = (x: Sapwood) => [...x.project.wb.packs.values()].filter((p) => p.parent !== null).map((p) => p.name);
+    expect(packs(s)).toEqual(["dlc", "extra", "season", "winter"]);
+    const copy = Sapwood.fromDoc(cloneDoc(s.project.doc));
+    expect(packs(copy)).toEqual(packs(s));
+    expect(canonDoc(copy.project.doc)).toEqual(canonDoc(s.project.doc));
+  });
+
   it("reconcile puts two documents' sheets and packs in the same order", () => {
     const a = load();
     const b = Sapwood.fromDoc(cloneDoc(a.project.doc));
