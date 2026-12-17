@@ -5,9 +5,12 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use sapwood_core::doc::{Doc as Core, Fail};
 use sapwood_core::json::Json;
-use sapwood_core::lines::roomy;
+use sapwood_core::lines::{roomy, writing};
 use sapwood_core::op::Op;
 use sapwood_core::project::Project as Entities;
+use sapwood_core::project::export::{File as ExportFile, Options};
+use sapwood_core::project::reads;
+use sapwood_core::project::version::{Answer, Version as Reading};
 use sapwood_core::rebase::{Side, rebase};
 use sapwood_core::{apply, lines, obj, reconcile};
 use sapwood_core::formula::bind;
@@ -16,6 +19,7 @@ use sapwood_core::formula::cx::RuleEntity;
 use sapwood_core::formula::engine::{Engine as Formulas, Entry, TimeKind};
 use sapwood_core::formula::functions;
 use sapwood_core::formula::value::{Value, scalar_json as scalar};
+use std::sync::{Arc, Mutex};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
 fn fail(f: Fail) -> Error<&'static str> {
@@ -343,6 +347,188 @@ impl Project {
     #[napi(catch_unwind)]
     pub fn references(&mut self, id: String, ty: Option<String>) -> String {
         roomy(|| self.0.references(&id, ty.as_deref()).to_string())
+    }
+    /// The project as it is now, validated, to read from while this one changes.
+    #[napi(catch_unwind)]
+    pub fn version(&mut self) -> Version {
+        Version::of(roomy(|| self.0.version()))
+    }
+}
+
+/// Why a read gave nothing (core's ApiError).
+#[napi(object)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+}
+fn answer<T, U>(a: Answer<T>, f: impl FnOnce(T) -> U) -> Either<U, Refusal> {
+    match a {
+        Ok(v) => Either::A(f(v)),
+        Err(r) => Either::B(Refusal { code: r.code.to_string(), message: r.message }),
+    }
+}
+
+/// A project as it was, to read from on any thread (core's reads.rs says which reads there are).
+#[napi]
+pub struct Version(Arc<Reading>);
+impl Version {
+    fn of(v: Reading) -> Version {
+        Version(Arc::new(v))
+    }
+}
+/// The last to hold a large project's takes a while to let it go: not on Node's thread.
+impl Drop for Version {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.0) == 1 {
+            let v = self.0.clone();
+            std::thread::spawn(move || drop(v));
+        }
+    }
+}
+
+pub struct Ask(Arc<Reading>, String, String);
+impl Task for Ask {
+    type Output = Answer<String>;
+    type JsValue = Either<Buffer, Refusal>;
+    fn compute(&mut self) -> Result<Answer<String>> {
+        let args = Json::parse(&self.2).map_err(Error::from_reason)?;
+        Ok(roomy(|| reads::read(&self.0, &self.1, &args)))
+    }
+    fn resolve(&mut self, _: Env, a: Answer<String>) -> Result<Either<Buffer, Refusal>> {
+        Ok(answer(a, |s| s.into_bytes().into()))
+    }
+}
+pub struct Exporting(Arc<Reading>, Options);
+impl Task for Exporting {
+    type Output = Answer<Vec<ExportFile>>;
+    type JsValue = Either<Exported, Refusal>;
+    fn compute(&mut self) -> Result<Answer<Vec<ExportFile>>> {
+        Ok(roomy(|| self.0.read().export(&self.1)))
+    }
+    fn resolve(&mut self, _: Env, a: Answer<Vec<ExportFile>>) -> Result<Either<Exported, Refusal>> {
+        Ok(answer(a, Exported))
+    }
+}
+
+#[napi]
+impl Version {
+    /// A read's answer as JSON, its arguments a JSON object.
+    #[napi(catch_unwind)]
+    pub fn read(&self, name: String, args: String) -> Result<Either<String, Refusal>, &'static str> {
+        roomy(|| Ok(answer(reads::read(&self.0, &name, &Json::parse(&args).map_err(other)?), |s| s)))
+    }
+    /// `read`, off Node's thread, as UTF-8.
+    #[napi(ts_return_type = "Promise<Buffer | Refusal>")]
+    pub fn ask(&self, name: String, args: String) -> AsyncTask<Ask> {
+        AsyncTask::new(Ask(self.0.clone(), name, args))
+    }
+    /// The export's files (core's exportFiles), off Node's thread.
+    #[napi(ts_return_type = "Promise<Exported | Refusal>")]
+    pub fn export(&self, args: String) -> Result<AsyncTask<Exporting>, &'static str> {
+        Ok(AsyncTask::new(Exporting(self.0.clone(), reads::export_options(&Json::parse(&args).map_err(other)?))))
+    }
+    /// How many errors, and how many warnings.
+    #[napi]
+    pub fn count(&self) -> Vec<u32> {
+        let (errors, warnings) = self.0.counts();
+        vec![errors as u32, warnings as u32]
+    }
+}
+
+/// An export's files.
+#[napi]
+pub struct Exported(Vec<ExportFile>);
+#[napi]
+impl Exported {
+    /// `[{path, bytes, sha256}]` as JSON.
+    #[napi]
+    pub fn files(&self) -> String {
+        Json::from(self.0.iter().map(|f| obj! {"path": f.path.as_str(), "bytes": f.bytes, "sha256": f.sha256.as_str()}).collect::<Vec<_>>()).to_string()
+    }
+    /// How many parts each file's text is in.
+    #[napi]
+    pub fn parts(&self) -> Vec<u32> {
+        self.0.iter().map(|f| f.parts.len() as u32).collect()
+    }
+    /// A part of a file's text, as UTF-8.
+    #[napi]
+    pub fn part(&self, file: u32, part: u32) -> Option<Buffer> {
+        Some(self.0.get(file as usize)?.parts.get(part as usize)?.as_bytes().into())
+    }
+}
+
+/// A project that moves on with its branch's commits (docs/rust-core.md, step 4), each giving a
+/// version to read. Its work is off Node's thread, on threads that readers don't wait for.
+#[napi]
+pub struct Head(Arc<Mutex<Option<Entities>>>, Vec<String>);
+
+fn lost<T>(_: T) -> Error {
+    Error::from_reason("This project failed before, and can't go on")
+}
+/// What it was: a list of its document's lines, or lists of ops to apply.
+pub enum Step {
+    Open(Vec<String>),
+    Apply(Vec<String>),
+}
+pub struct Move(Arc<Mutex<Option<Entities>>>, Step);
+impl Task for Move {
+    type Output = Reading;
+    type JsValue = Version;
+    fn compute(&mut self) -> Result<Reading> {
+        let mut held = self.0.lock().map_err(lost)?;
+        // Taken out until it's done: if it fails part way, it's gone.
+        let mut p = held.take();
+        let v = writing(|| -> std::result::Result<Reading, String> {
+            match &mut self.1 {
+                Step::Open(lines) => {
+                    let mut lines = std::mem::take(lines).into_iter();
+                    p = Some(Entities::new(lines::read(|| Ok(lines.next()))?));
+                }
+                Step::Apply(list) => {
+                    let p = p.as_mut().ok_or("This project failed before, and can't go on")?;
+                    for ops_json in list {
+                        let l = Json::parse(ops_json).and_then(|j| Op::list(&j))?;
+                        p.apply(&l).map_err(|f| f.message().to_string())?;
+                    }
+                }
+            }
+            Ok(p.as_mut().expect("a project").version())
+        });
+        let v = v.map_err(Error::from_reason)?;
+        *held = p;
+        Ok(v)
+    }
+    fn resolve(&mut self, _: Env, v: Reading) -> Result<Version> {
+        Ok(Version::of(v))
+    }
+}
+#[napi]
+impl Head {
+    #[allow(clippy::new_without_default)]
+    #[napi(constructor)]
+    pub fn new() -> Head {
+        Head(Default::default(), Vec::new())
+    }
+    /// Some more of a document's lines: a few at a time, as copying them holds up Node's thread.
+    #[napi]
+    pub fn add(&mut self, lines: Vec<String>) {
+        self.1.extend(lines);
+    }
+    /// Read the document whose lines were given.
+    #[napi(ts_return_type = "Promise<Version>")]
+    pub fn open(&mut self) -> AsyncTask<Move> {
+        AsyncTask::new(Move(self.0.clone(), Step::Open(std::mem::take(&mut self.1))))
+    }
+    /// Apply lists of ops, each as JSON.
+    #[napi(ts_return_type = "Promise<Version>")]
+    pub fn apply(&self, ops: Vec<String>) -> AsyncTask<Move> {
+        AsyncTask::new(Move(self.0.clone(), Step::Apply(ops)))
+    }
+}
+impl Drop for Head {
+    fn drop(&mut self) {
+        let p = self.0.clone();
+        std::thread::spawn(move || drop(p));
     }
 }
 

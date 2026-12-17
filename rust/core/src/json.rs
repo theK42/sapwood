@@ -24,7 +24,7 @@ pub enum Json {
 pub struct Map(Vec<(Str, Json)>);
 
 /// A key JavaScript counts as an array index, and so puts before the others, in order.
-fn array_index(k: &str) -> Option<u32> {
+pub fn array_index(k: &str) -> Option<u32> {
     let b = k.as_bytes();
     if b.is_empty() || b.len() > 10 || !b.iter().all(u8::is_ascii_digit) || (b[0] == b'0' && b.len() > 1) {
         return None;
@@ -55,6 +55,9 @@ impl Map {
         };
         self.0.insert(at, (k, v));
     }
+    pub fn get_mut(&mut self, k: &str) -> Option<&mut Json> {
+        self.0.iter_mut().find(|(x, _)| **x == *k).map(|(_, v)| v)
+    }
     pub fn remove(&mut self, k: &str) {
         self.0.retain(|(x, _)| **x != *k);
     }
@@ -66,6 +69,13 @@ impl Map {
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+/// Of keys that differ, in the order an object has them: that isn't checked, so a great many are quick.
+impl FromIterator<(Str, Json)> for Map {
+    fn from_iter<I: IntoIterator<Item = (Str, Json)>>(l: I) -> Map {
+        Map(l.into_iter().collect())
     }
 }
 
@@ -178,6 +188,36 @@ impl Json {
     /// As `JSON.stringify` writes it.
     pub fn write(&self, out: &mut String) {
         self.put(out, false);
+    }
+    /// As `JSON.stringify(value, null, 2)` writes it, each line after the first indented this far.
+    pub fn pretty(&self, indent: usize, out: &mut String) {
+        let line = |out: &mut String, n: usize| {
+            out.push('\n');
+            out.extend(std::iter::repeat_n(' ', n));
+        };
+        match self {
+            Json::Arr(a) if !a.is_empty() => {
+                for (i, x) in a.iter().enumerate() {
+                    out.push(if i == 0 { '[' } else { ',' });
+                    line(out, indent + 2);
+                    x.pretty(indent + 2, out);
+                }
+                line(out, indent);
+                out.push(']');
+            }
+            Json::Obj(o) if !o.is_empty() => {
+                for (i, (k, v)) in o.iter().enumerate() {
+                    out.push(if i == 0 { '{' } else { ',' });
+                    line(out, indent + 2);
+                    write_str(k, out);
+                    out.push_str(": ");
+                    v.pretty(indent + 2, out);
+                }
+                line(out, indent);
+                out.push('}');
+            }
+            _ => self.write(out),
+        }
     }
     /// With objects' keys sorted, so equal values give equal text (core's `stableJson`).
     pub fn stable(&self) -> String {

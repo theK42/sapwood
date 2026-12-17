@@ -76,6 +76,11 @@ impl<C: Chunk> Grid<C> {
         (0..self.cols.len() as u32).filter_map(move |c| Some((c, self.get(row, c)?)))
     }
 
+    /// Its chunks: each one's column, and the number of its first row.
+    pub fn chunks(&self) -> impl Iterator<Item = (u32, u32, &C)> {
+        (0..).zip(&self.cols).flat_map(|(col, c)| c.iter().enumerate().filter_map(move |(i, c)| Some((col, (i << SHIFT) as u32, &**c.as_ref()?))))
+    }
+
     /// The places (row, column) two versions of a grid may differ: those in chunks they don't share.
     pub fn apart(&self, o: &Grid<C>) -> Vec<(u32, u32)> {
         let mut out = Vec::new();

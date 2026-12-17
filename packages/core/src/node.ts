@@ -1,9 +1,9 @@
 // For Node only (`@thek42/sapwood-core/node`; the web app never imports it): files read and
 // written a line at a time, so a file too large to be one string (V8 caps strings at about
 // 512 MB) can still be read and written (DESIGN §12.4). And export plugins' code found and
-// loaded (§10.4).
+// loaded (§10.4), and the Rust core's.
 
-import { closeSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,9 @@ import { Sapwood } from "./api/sapwood.ts";
 import { ExportPluginError, transformOf, type TransformLoader } from "./export/plugins.ts";
 import type { Doc } from "./ops/doc.ts";
 import { isRowsHeaderLine } from "./project/load.ts";
+import type { RustCore } from "./rust.ts";
+
+export * from "./rust.ts";
 
 const CHUNK = 1 << 20;
 
@@ -192,4 +195,14 @@ export function transformLoader(dir: string, opts: { confined?: boolean } = {}):
       throw new ExportPluginError(def.name, `${spec} couldn't be loaded: ${(e as Error).message}`);
     }
   };
+}
+
+const built = join(import.meta.dirname, "../../../rust/sapwood.node");
+
+/** The Rust core from a file (the one `npm run rust` builds), or null if there's none. */
+export function loadRustCore(path = built): RustCore | null {
+  if (!existsSync(path)) return null;
+  const m = { exports: {} as RustCore };
+  process.dlopen(m, path);
+  return m.exports;
 }

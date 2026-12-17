@@ -264,8 +264,8 @@ const IDLE_PER_MS = 60;
 const IDLE_MIN = 2 * 60_000;
 const IDLE_MAX = 60 * 60_000;
 /** How often projects are checked for being idle, while some could be let go. */
-const SWEEP_MS = 30_000;
-const keptFor = (cost: number): number => Math.min(IDLE_MAX, Math.max(IDLE_MIN, cost * IDLE_PER_MS));
+export const SWEEP_MS = 30_000;
+export const keptFor = (cost: number): number => Math.min(IDLE_MAX, Math.max(IDLE_MIN, cost * IDLE_PER_MS));
 /** How far back a landed task's commit is looked for in its branch's history. */
 const HISTORY_LOOK = 1000;
 
@@ -1725,6 +1725,23 @@ export class Repo {
       id = this.commitRow(id).parent;
     }
     return { ops: ids.reverse().flatMap((id) => this.commitOps(id)), commits: ids.length };
+  }
+
+  /** The branch's head, and the ops of each commit landed on it since `base`, oldest first, as JSON; null if `base` isn't on it (any more). */
+  opsSince(branch: string, base: string): { head: string; ops: string[] } | null {
+    const head = this.branch(branch).head;
+    const ops: string[] = [];
+    for (let id: string | null = head; id !== base; id = this.commitRow(id).parent) {
+      if (id === null) return null;
+      ops.push(`[${this.db.all<{ op: string }>("SELECT op FROM commit_ops WHERE commit_id = ? ORDER BY seq", id).map((r) => r.op).join(",")}]`);
+    }
+    return { head, ops: ops.reverse() };
+  }
+
+  /** The last commit of a branch stored whole. */
+  lastSnapshot(branch: string): string {
+    for (let id: string | null = this.branch(branch).head; id !== null; id = this.commitRow(id).parent) if (hasSnapshot(this.db, id)) return id;
+    throw new Error(`Branch ${branch} has no snapshot`);
   }
 
   private rebased(t: TaskInfo, resolutions: Resolutions): Rebased {

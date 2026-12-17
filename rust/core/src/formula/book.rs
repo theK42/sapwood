@@ -157,6 +157,10 @@ impl Book {
     pub fn rows(&self, doc: &Doc, n: SheetN) -> &Positions {
         self.sheets[n as usize].rows.get_or_init(|| self.get(doc, n).map(|s| Positions::of(&s.rows)).unwrap_or_default().into())
     }
+    pub fn shared_rows(&self, doc: &Doc, n: SheetN) -> Arc<Positions> {
+        self.rows(doc, n);
+        self.sheets[n as usize].rows.get().expect("just made").clone()
+    }
     pub fn cols(&self, doc: &Doc, n: SheetN) -> &Positions {
         self.sheets[n as usize].cols.get_or_init(|| self.get(doc, n).map(|s| Positions::of(&s.cols)).unwrap_or_default().into())
     }

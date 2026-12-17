@@ -4,7 +4,8 @@
 
 use super::bind::{Bound, Rows};
 use super::dates::{DATE_RESULTS, DURATION_RESULTS};
-use super::engine::{Engine, Entry, FieldKind, Key, TimeKind};
+use super::engine::Engine;
+use super::sheets::{Compiled, Entry, FieldKind, Key, Sheets, TimeKind};
 use super::parse::{Area, Expr, Op};
 use super::value::Scalar;
 use super::{bind::Point, book::SheetN};
@@ -35,15 +36,22 @@ fn picks(f: &str, n: usize) -> Vec<usize> {
     }
 }
 
-/// Finds one, visiting each formula once.
+/// Finds one, visiting each formula once. Reading a formula may number a row or column that isn't
+/// there, so it needs the sheets to itself; a version's reader copies them, which is quick.
 struct Finder<'e> {
-    eng: &'e mut Engine,
+    eng: &'e mut Sheets,
+    compiled: &'e mut Compiled,
     seen: HashSet<Key>,
 }
 
+impl Sheets {
+    pub fn time_kind(&mut self, compiled: &mut Compiled, k: Key) -> Option<TimeKind> {
+        Finder { eng: self, compiled, seen: HashSet::new() }.cell(k)
+    }
+}
 impl Engine {
     pub fn time_kind(&mut self, k: Key) -> Option<TimeKind> {
-        Finder { eng: self, seen: HashSet::new() }.cell(k)
+        self.sheets.time_kind(&mut self.compiled, k)
     }
 }
 
@@ -53,7 +61,7 @@ impl Finder<'_> {
         if let Some(Slot::Text(t)) = s.cells.get(k.row(), k.col()) {
             return self.eng.time_of(&s, k, t).map(|t| t.1);
         }
-        let number = |e: &Engine| matches!(e.stored(k), Scalar::Num(_));
+        let number = |e: &Sheets| matches!(e.stored(k), Scalar::Num(_));
         match self.eng.entry(&s, k) {
             Entry::Spilled(a) => number(self.eng).then(|| self.formula(a))?, // shown as its formula's
             Entry::Formula if number(self.eng) => match self.eng.literal_kind(&s, k) {
@@ -69,7 +77,7 @@ impl Finder<'_> {
         if !self.seen.insert(k) {
             return None;
         }
-        let (f, rows) = self.eng.formula(k)?;
+        let (f, rows) = self.compiled.formula(self.eng, k)?;
         self.expr(&f.expr, &rows)
     }
     fn first<'a>(&mut self, es: impl IntoIterator<Item = &'a Bound>, rows: &Rows) -> Option<TimeKind> {

@@ -20,15 +20,56 @@ fn fnv(s: &str) -> u32 {
     s.encode_utf16().fold(0x811c9dc5, |h, c| (h ^ c as u32).wrapping_mul(0x01000193))
 }
 
+/// The core's threads, each with stack for the deepest JSON taken (json.rs's MAX_DEPTH). In pools
+/// apart, as a pool gives a newcomer a thread only once its own work runs out: a small read would
+/// wait for all of a search, or for a project being opened.
+#[cfg(feature = "threads")]
+mod pools {
+    use rayon::{ThreadPool, ThreadPoolBuilder};
+    use std::cell::Cell;
+    use std::sync::LazyLock;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Kind {
+        /// Not one of these.
+        Other,
+        /// Starts each thing asked for, and does what one thread can.
+        Front,
+        /// What's shared out among threads.
+        Wide,
+        /// A writer's work, behind readers': `writing`.
+        Writer,
+    }
+    thread_local!(static KIND: Cell<Kind> = const { Cell::new(Kind::Other) });
+    pub fn here() -> Kind {
+        KIND.get()
+    }
+    /// As many as rayon would have: not asked of it, as on a pool's thread it says how many that has.
+    fn threads() -> usize {
+        let asked = std::env::var("RAYON_NUM_THREADS").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0);
+        asked.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+    }
+    fn pool(kind: Kind, name: &'static str, threads: usize) -> ThreadPool {
+        ThreadPoolBuilder::new().num_threads(threads).stack_size(64 << 20).thread_name(move |i| format!("sapwood-{name}-{i}")).start_handler(move |_| KIND.set(kind)).build().expect("threads")
+    }
+    pub static FRONT: LazyLock<ThreadPool> = LazyLock::new(|| pool(Kind::Front, "front", threads().clamp(1, 8)));
+    pub static WIDE: LazyLock<ThreadPool> = LazyLock::new(|| pool(Kind::Wide, "wide", threads()));
+    pub static WRITER: LazyLock<ThreadPool> = LazyLock::new(|| pool(Kind::Writer, "writer", threads().div_ceil(2)));
+}
+
 /// Run where there's stack for the deepest JSON taken (json.rs's MAX_DEPTH): on one of the core's
 /// own threads, if it has them. Without, the caller sees to it.
 pub fn roomy<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     #[cfg(feature = "threads")]
-    {
-        static POOL: std::sync::LazyLock<rayon::ThreadPool> =
-            std::sync::LazyLock::new(|| rayon::ThreadPoolBuilder::new().stack_size(64 << 20).thread_name(|i| format!("sapwood-{i}")).build().expect("threads"));
-        POOL.install(f)
+    if pools::here() == pools::Kind::Other {
+        return pools::FRONT.install(f);
     }
+    f()
+}
+/// As `roomy`, for work that readers shouldn't wait for: on threads of its own, half as many.
+pub fn writing<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(feature = "threads")]
+    return pools::WRITER.install(f);
     #[cfg(not(feature = "threads"))]
     f()
 }
@@ -37,8 +78,10 @@ pub fn roomy<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 pub fn each<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> R + Sync + Send) -> Vec<R> {
     #[cfg(feature = "threads")]
     {
+        use pools::Kind;
         use rayon::prelude::*;
-        roomy(|| items.par_iter().map(f).collect())
+        let all = || items.par_iter().map(f).collect();
+        if items.len() > 1 && matches!(pools::here(), Kind::Front | Kind::Other) { pools::WIDE.install(all) } else { all() }
     }
     #[cfg(not(feature = "threads"))]
     items.iter().map(f).collect()

@@ -115,6 +115,10 @@ pub struct Field {
     pub max_items: Option<f64>,
     pub pattern: Option<Arc<Pattern>>,
     pub json_schema: Option<Json>,
+    /// For people: said to translators too.
+    pub description: Option<Json>,
+    /// What a blank one exports as (§5.3).
+    pub default: Option<Json>,
     /// Dimensions declared to vary it (§15.2).
     pub varies: Vec<Str>,
 }
@@ -172,7 +176,7 @@ pub struct Dimension {
     /// For an ordered one, oldest first.
     pub values: IndexSet<Str>,
     pub ordered: bool,
-    pub deprecated: HashSet<Str>,
+    pub deprecated: IndexSet<Str>,
     pub retired: Vec<Str>,
 }
 
@@ -223,6 +227,8 @@ fn field(f: &Json) -> Field {
         max_items: n("maxItems"),
         pattern: pattern(f, "pattern"),
         json_schema: f.get("jsonSchema").cloned(),
+        description: f.get("description").cloned(),
+        default: f.get("default").cloned(),
         varies: names(f, "varies"),
     }
 }

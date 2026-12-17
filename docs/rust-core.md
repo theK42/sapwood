@@ -1,6 +1,6 @@
 # The Rust core: plan
 
-Status (2026-12-16): steps 0 ([S4](spikes/S4-rust-core.md)) to 3 are done. Next: step 4, reads and the first use. Nothing that's shipped uses Rust yet.
+Status (2026-12-16): steps 0 ([S4](spikes/S4-rust-core.md)) to 4 are done. A server run from the repository can have Rust answer its reads of branches, or check them ([step 4](#step-4-reads-and-the-first-use)); it's off by default, and not in the packages or the image yet. Next: step 5, writes.
 
 ## Why
 
@@ -61,7 +61,7 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 
 **3. The project and validation:** layouts, entities, refs, overrides, experiments, rules. **Done** ([below](#step-3-the-project-and-validation)).
 
-**4. Reads, and the first use.** Search, rows, forms, queries, export. The server can then keep a Rust copy of each branch's head beside the TypeScript one, fed the same ops, and answer reads from it off the main thread. Off by default, with a setting to answer from both and log any difference: real use becomes a test. Until step 5 it costs the memory of both.
+**4. Reads, and the first use.** Search, rows, forms, queries, export. The server can then keep a Rust copy of each branch's head beside the TypeScript one, fed the same ops, and answer reads from it off the main thread. Off by default, with a setting to answer from both and log any difference: real use becomes a test. Until step 5 it costs the memory of both. **Done** ([below](#step-4-reads-and-the-first-use)).
 
 **5. Writes.** Patches, schema changes, wizards, moves, landing. The server drops the TypeScript project: this is where memory falls.
 
@@ -228,7 +228,81 @@ An ID's change is slower because nothing lists who refers to an ID: all the reco
 
 **Differences that stay:** the wording of what's wrong with a regular expression, which is V8's.
 
-**Left for step 4:** validation's records belong to the writer, and aren't in copy-on-write chunks yet. Readers will need at least the issues, as a version of their own.
+Validation's records are in copy-on-write chunks since step 4, as readers need them.
+
+## Step 4: reads, and the first use
+
+In `rust/core/src/project/`: a version to read (`version.rs`), and its reads (`view.rs`, `search.rs`, `form.rs`, `entities.rs`, `api.rs`, `filter.rs`, `variants.rs`, `export.rs`), each asked for by name with a JSON object (`reads.rs`, which lists them). `readByName` in core answers the same names (`api/reads.ts`). In the server, `rustreads.ts`.
+
+```
+npx vitest run packages/server/src/rustreads.test.ts
+SAPWOOD_RUST_READS=on npx vitest run packages/server/src/http.test.ts    # or check: every read of a branch, by Rust or by both
+node --expose-gc --max-old-space-size=20000 packages/core/bench/rust.reads.bench.ts 2000000
+node packages/server/bench/load.ts run DIR --rust check                  # or on
+rust/target/release/sapwood-rust read DOC NAME [ARGS]                    # any read; help lists them
+rust/target/release/sapwood-rust export DOC DIR
+```
+
+**To use it,** build it (`npm run rust`) and start the server with `--rust on` or `--rust check` (or `$SAPWOOD_RUST_READS`):
+
+- **`on`:** Rust answers reads at branches' heads, on other threads. While it first reads a branch, when it fails, and for what it can't answer, TypeScript does.
+- **`check`:** TypeScript answers, and Rust is asked the same afterwards. Differences go to the server's log, and to `GET /api/rust` (an Admin's), with the read, its arguments, and both answers where they part.
+
+**How it works.** The writer makes versions: a version shares every chunk that hasn't changed with the one before, and any number of threads read it while the writer goes on. The server has a copy of each branch read, at most four besides the root, let go when idle. A copy starts from the branch's last snapshot and applies each commit's ops, one step at a time. A read waits until the copy has the commits landed before it was asked, so nobody misses their own landing. Rust always validates before giving a version, so it never answers "validating".
+
+**Left in TypeScript,** for step 5: reads at tasks and at past commits, previews, the variants and experiments pages, an entity in an arm, translations' files, and exports through plugins. The server so still holds its own project of a branch that's written to.
+
+**Compared with TypeScript:**
+
+- **Every read,** the same JSON but for the order of its keys, and the export, byte for byte, on projects edited at random (as in step 3): after edits, and as read from nothing. 16,000 projects of 8 rounds of edits each, without a difference.
+- **KRBSG,** and the generated project at 2M rows, whole and after edits.
+- **The server's tests** of its HTTP API, with Rust answering and checking.
+- **The load test** (below), checking.
+
+On the project at 2M rows, beside TypeScript on the same machine (one run of each):
+
+| | TypeScript | Rust |
+|---|---|---|
+| Export, 636 MB | 29.6 s | 2.2 s |
+| Search cells for text there's none of, first and again | 4.4 s, 1.4 s | 0.33 s, 0.33 s |
+| Search cells for one that many hold | 5.9 s | 0.65 s |
+| A form | 37 to 47 ms | 0.1 ms |
+| References to an ID | 36 to 47 ms | 12 ms |
+| 100 rows | 1 to 4 ms | 1 to 2 ms |
+| Search, for a start many IDs share, first and again | 370 ms, 129 ms | 390 ms, 368 ms |
+| ID suggestions | 7 to 9 ms | 115 ms |
+| A commit of one cell applied, validated and a version made | 0.3 ms | 0.3 ms |
+| A commit of 2,000 cells | 181 ms | 168 ms |
+
+The server's thread wasn't held up more than 17 ms by any of it. While a commit was applied, a form read from the version before took 0.1 ms, and 3.4 ms at most, while every formula was worked out again after a sheet's renaming (3.8 s).
+
+ID suggestions and search by ID look through all the records, where TypeScript keeps each sheet's IDs as one text. They don't hold anything up, but it's worth keeping the same in Rust if step 5 makes pickers feel slow.
+
+**The load test** at 2M rows, a team of 49 at twice the busy hour's pace, 5 minutes each (one run of each, so the slowest requests vary by chance):
+
+| | Off, p50 | p99 | On, p50 | p99 |
+|---|---|---|---|---|
+| Search cells, at the head | 1.8 s | 6.0 s | 0.44 s | 4.0 s |
+| Query a small type | 332 ms | 2.8 s | 30 ms | 1.1 s |
+| References | 38 ms | 360 ms | 14 ms | 493 ms |
+| Search names | 8 ms | 971 ms | 2 ms | 1.2 s |
+| An entity | 1 ms | 613 ms | 1 ms | 1.1 s |
+| Edit a cell, in a task | 6 ms | 1.1 s | 6 ms | 507 ms |
+| The server's thread held up, at most | 1.7 s | | 1.0 s | |
+| Memory in use, at most | 9.3 GB | | 14.1 GB | |
+
+Typical reads of a branch are quicker, but the slowest ones aren't: every request still passes through Node's thread, which tasks' work holds up. That's step 5's to fix. With `--rust check`, 872 reads were compared in the same 5 minutes and none differed (the rest asked of a head that moved on first, or while a copy was being read, aren't compared).
+
+The first such run was worse with Rust on (an entity's p99 6.9 s): reads waited behind a branch's copy being opened, as they shared its threads. So a writer has threads of its own, half as many, and what's asked for starts on others at once (`lines.rs`); the server opens one copy at a time. While a copy of the 2M rows was read (15 s), searches by name took 64 ms at most.
+
+**Faults this found in the TypeScript core,** fixed there too, with tests:
+
+- Reading a document lost its packs' order where one had been moved under a pack that comes after it.
+- Search and ID suggestions missed an entity that exists only where a condition holds, and one on a sheet with only override rows of its type.
+- An invalid export gave a text field whose default is a list as `TRUE`.
+- Half a surrogate pair in a text was kept in TypeScript, and can't be in Rust: it becomes U+FFFD as it comes in. Search ordered names by the machine's language.
+
+**Differences that stay:** the wording of what's wrong with a regular expression; the order an outline lists deleted columns in; and where many entities share an ID, which of them suggestions show past the first several.
 
 ## Shipping it
 
@@ -238,4 +312,4 @@ An ID's change is slower because nothing lists who refers to an ID: all the reco
 
 ## Meanwhile
 
-Until step 6, a change to core's behaviour is made in TypeScript, and then in Rust if that part is ported. Large new features in core are best held until step 5, now that step 3 is done.
+Until step 6, a change to core's behaviour is made in TypeScript, and then in Rust if that part is ported. Large new features in core are best held until step 5, now that step 4 is done.

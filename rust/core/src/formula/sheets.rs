@@ -3,7 +3,7 @@
 //! on (docs/rust-core.md, "Versions"): everything in it is shared until it's written. What only
 //! recalculation needs, the dependency graph above all, is the engine's (engine.rs).
 
-use super::bind;
+use super::bind::{self, Formula, Rows, compile, rows_of};
 use super::book::{Book, Positions, SheetN};
 use super::cx::Corners;
 use super::parse::Code;
@@ -419,4 +419,32 @@ impl Sheets {
 pub(super) fn first_cols(s: &Sheet) -> [Option<u32>; 2] {
     let mut live = s.cols.iter_live();
     [live.next(), live.next()]
+}
+
+/// Formulas ready to work out, by their templates' address (which each keeps in use).
+#[derive(Default)]
+pub struct Compiled(HashMap<usize, (Arc<str>, Arc<Formula>)>);
+impl Compiled {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    /// A cell's formula, and its rows.
+    pub fn formula(&mut self, v: &mut Sheets, k: Key) -> Option<(Arc<Formula>, Rows)> {
+        let s = v.book.get(&v.doc, k.sheet())?.clone();
+        let Some(Slot::Formula(t, others)) = s.cells.get(k.row(), k.col()) else { return None };
+        let at = t.as_ptr() as usize;
+        let f = match self.0.get(&at) {
+            Some((_, f)) => f.clone(),
+            None => {
+                let f = Arc::new(compile(t, &mut (&mut v.doc, &mut v.book)));
+                if self.0.len() > 100_000 {
+                    self.0.clear();
+                }
+                self.0.insert(at, (t.clone(), f.clone()));
+                f
+            }
+        };
+        let rows = rows_of(&f, others, k.row(), &mut (&mut v.doc, &mut v.book));
+        Some((f, rows))
+    }
 }

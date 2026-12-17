@@ -9,10 +9,13 @@ use sapwood_core::formula::value::{Value, scalar_json};
 use sapwood_core::json::{Json, Str};
 use sapwood_core::op::Op;
 use sapwood_core::project::read::Row;
+use sapwood_core::project::reads;
+use sapwood_core::project::version::Answer;
 use sapwood_core::project::{Project, View};
 use sapwood_core::{apply, lines, obj, rebase, reconcile};
-use std::fs::File;
+use std::fs::{File, create_dir_all};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -35,11 +38,16 @@ holding a JSON list of ops, or - for standard input.
   entity DOC ID [TYPE]              an entity as read: each field's columns and value
   refs DOC ID [TYPE]                where an ID is defined and used
   layout DOC SHEET TYPE             the columns of a sheet that hold a type's fields
+  read DOC NAME [ARGS]              a read of the API, as a server answers it, its arguments a JSON
+                                    object (or -, for standard input); they're listed below
+  export DOC DIR [ARGS]             write the exported files into a folder; ARGS as the read's
   formulas DOC                      how many formulas, how long they took, and how many give each error
   apply DOC OPS [OUT]               apply ops; prints their inverse, writes the document to OUT
   diff DOC DOC                      the ops that take the first to the second
   rebase DOC THEIRS MINE [--mine]   rebase MINE (ops) over THEIRS; conflicts go to theirs, or to mine
   convert DOC OUT                   write it as lines
+
+Reads, each with its arguments (? may be left out; sheets, rows and packs are by ID):
 ";
 
 type Out<T> = Result<T, String>;
@@ -126,6 +134,22 @@ fn info(doc: &Doc, ms: f64) -> Json {
         "readMs": ms.round(), "rows": sum(|s| s.rows.len()), "cells": sum(|s| s.cells.len()), "cellBytes": sum(|s| s.cells.bytes()),
         "schemaNodes": doc.schema.nodes().len(), "packs": packs, "experiments": experiments, "sheets": sheets,
     }
+}
+
+/// A read's arguments: a JSON object.
+fn arguments(a: &[&str]) -> Out<Json> {
+    let text = match a {
+        [] => return Ok(Json::Obj(Default::default())),
+        ["-"] => std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?,
+        [a, ..] => a.to_string(),
+    };
+    Json::parse(&text).ok().filter(|j| matches!(j, Json::Obj(_))).ok_or_else(|| format!("Not a JSON object: {text}"))
+}
+fn said<T>(a: Answer<T>) -> Out<T> {
+    a.map_err(|r| format!("{}: {}", r.code, r.message))
+}
+fn help() -> String {
+    HELP.to_string() + &reads::READS.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
 }
 
 fn run(args: &[&str]) -> Out<()> {
@@ -233,6 +257,29 @@ fn run(args: &[&str]) -> Out<()> {
             let n = e.book.find(&sheet(&e.doc, name)?.id).expect("a sheet");
             say(View::new(&e).layout_json(n, ty).ok_or_else(|| format!("No type {ty}, or {name} holds no entities"))?);
         }
+        ["read", doc, name, args @ ..] if args.len() <= 1 => println!("{}", said(reads::read(&Project::new(read(doc)?).version(), name, &arguments(args)?))?),
+        ["export", doc, dir, args @ ..] if args.len() <= 1 => {
+            let args = arguments(args)?;
+            let v = Project::new(read(doc)?).version();
+            let t = Instant::now();
+            let files = said(v.read().export(&reads::export_options(&args)))?;
+            let ms = (t.elapsed().as_secs_f64() * 1000.0).round();
+            for f in &files {
+                let path = Path::new(&f.path);
+                if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+                    return Err(format!("{} isn't a path inside a folder", f.path));
+                }
+                let path = Path::new(dir).join(path);
+                let save = || -> std::io::Result<()> {
+                    create_dir_all(path.parent().expect("a folder"))?;
+                    let mut out = File::create(&path)?;
+                    f.parts.iter().try_for_each(|p| out.write_all(p.as_bytes()))
+                };
+                save().map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            let files: Vec<Json> = files.iter().map(|f| obj! {"path": &f.path[..], "bytes": f.bytes, "sha256": &f.sha256[..]}).collect();
+            say(obj! {"ms": ms, "files": files});
+        }
         ["formulas", doc] => {
             let (e, ms) = worked_out(doc)?;
             let (mut formulas, mut errors) = (0usize, std::collections::BTreeMap::<String, (usize, String)>::new());
@@ -268,8 +315,8 @@ fn run(args: &[&str]) -> Out<()> {
             say(obj! {"ops": Op::list_json(&r.ops), "conflicts": r.conflicts.iter().map(|c| c.to_json()).collect::<Vec<_>>()});
         }
         ["convert", doc, out] => write(&read(doc)?, out)?,
-        [] | ["help" | "--help" | "-h"] => print!("{HELP}"),
-        _ => return Err(format!("Not a command, or not its arguments: {}\n\n{HELP}", args.join(" "))),
+        [] | ["help" | "--help" | "-h"] => println!("{}", help()),
+        _ => return Err(format!("Not a command, or not its arguments: {}\n\n{}", args.join(" "), help())),
     }
     Ok(())
 }

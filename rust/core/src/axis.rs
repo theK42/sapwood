@@ -10,6 +10,7 @@
 //!   inserting or taking out a row of 2M costs looking along a run and a list of some 2,000 runs.
 
 use crate::json::Str;
+use crate::lines::each;
 use hashbrown::{DefaultHashBuilder, HashTable};
 use std::hash::BuildHasher;
 use std::sync::{Arc, LazyLock};
@@ -103,6 +104,39 @@ impl Ids {
         if let Some(b) = Arc::get_mut(&mut self.base) {
             b.reserve(more);
         }
+    }
+    /// The IDs holding some text (not blank), by number: `f` of each that gives something, in no order.
+    pub fn holding<R: Send>(&self, what: &str, f: impl Fn(u32, &str) -> Option<R> + Sync + Send) -> Vec<R> {
+        const PIECE: usize = 16 << 10;
+        let find = memchr::memmem::Finder::new(what);
+        let tables = [(0, &self.base), (self.base.len(), &self.recent)];
+        let pieces: Vec<(usize, &IdTable, usize)> = tables.iter().flat_map(|(n, t)| (0..t.len()).step_by(PIECE).map(|i| (*n, &***t, i))).collect();
+        each(&pieces, |&(first, t, from)| {
+            let mut out = Vec::new();
+            let to = (from + PIECE).min(t.len());
+            let start = |i: usize| if i == 0 { 0 } else { t.ends[i - 1] as usize };
+            let text = &t.text.as_bytes()[..t.ends[to - 1] as usize];
+            let (mut p, mut i) = (start(from), from);
+            while let Some(k) = find.find(&text[p..]) {
+                let at = p + k;
+                // The ID it's in: the first to end after it starts.
+                i += t.ends[i..to].partition_point(|&e| e as usize <= at);
+                if at + what.len() > t.ends[i] as usize {
+                    p = at + 1; // across two
+                    continue;
+                }
+                out.extend(f((first + i) as u32, t.at(i)));
+                p = t.ends[i] as usize;
+                i += 1;
+                if i >= to {
+                    break;
+                }
+            }
+            out
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     }
     /// Versions of one sheet: where a part of it is still shared between them, its numbers mean the same IDs.
     pub fn related(&self, o: &Ids) -> bool {

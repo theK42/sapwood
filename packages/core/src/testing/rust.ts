@@ -2,70 +2,21 @@
 // two with. This core is the specification: both are given the same document and ops, and must
 // give the same document (its lines, byte for byte), inverses, conflicts and messages.
 
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { stableJson } from "../formula/content.ts";
 import { OpError, type Doc } from "../ops/doc.ts";
 import { docLines } from "../ops/doclines.ts";
 import type { Op } from "../ops/ops.ts";
 import { conflictId, type Conflict, type RebaseResult } from "../ops/rebase.ts";
+import { loadRustCore } from "../node.ts";
+import type { RustCore, RustDoc } from "../rust.ts";
 
-/** rust/node/src/lib.rs */
-export interface RustDoc {
-  lines(): string[];
-  json(): string;
-  fork(): RustDoc;
-  apply(opsJson: string): string;
-  same(other: RustDoc): boolean;
-  reconcile(to: RustDoc): string | null;
-  rebase(theirs: string, mine: string, mineWins: string[], mineFirst: boolean): { result: string; state: RustDoc };
-  write(path: string): Promise<void>;
-  parseInput(sheet: string, input: string, salt: string): string;
-  formulaText(sheet: string, row: string, col: string): string | null;
-}
-export interface RustEngine {
-  doc(): RustDoc;
-  apply(opsJson: string): string;
-  cells(sheet: string): string;
-  value(sheet: string, row: string, col: string): string;
-  spillArea(sheet: string, row: string, col: string): string | null;
-  spillNeeds(sheet: string, row: string, col: string): number[] | null;
-  takeChanged(): string[] | null;
-  saved(sheet: string): string;
-  rule(text: string, id?: string, type?: string): string;
-  graph(sheet: string, row: string, col: string): string | null;
-  readonly evaluations: number;
-  plainArrays(): void;
-}
-export interface RustProject {
-  doc(): RustDoc;
-  apply(opsJson: string): string;
-  issues(): string;
-  /** How many errors, and how many warnings. */
-  count(): number[];
-  projection(): string;
-  references(id: string, type?: string): string;
-}
-export interface RustCore {
-  Project: new (doc: RustDoc) => RustProject;
-  Engine: new (doc: RustDoc, saved?: string) => RustEngine;
-  functionNames(): string[];
-  Doc: { fromLines(lines: string[]): RustDoc; read(path: string): Promise<RustDoc> };
-  moveFormula(input: string, rows: number, cols: number): string;
-  formulaR1C1(input: string, row: number, col: number): string | null;
-}
-
-const path = join(import.meta.dirname, "../../../../rust/sapwood.node");
+export type { Exported, Refusal, RustCore, RustDoc, RustEngine, RustHead, RustProject, RustVersion } from "../rust.ts";
 
 /** The Rust core, or null if it isn't built (`npm run rust`). With SAPWOOD_RUST=1, as in CI, that's an error. */
 export function loadRust(): RustCore | null {
-  if (!existsSync(path)) {
-    if (process.env.SAPWOOD_RUST === "1") throw new Error("The Rust core isn't built: npm run rust");
-    return null;
-  }
-  const m = { exports: {} as RustCore };
-  process.dlopen(m, path);
-  return m.exports;
+  const rust = loadRustCore();
+  if (!rust && process.env.SAPWOOD_RUST === "1") throw new Error("The Rust core isn't built: npm run rust");
+  return rust;
 }
 
 export const toRust = (rust: RustCore, doc: Doc): RustDoc => rust.Doc.fromLines([...docLines(doc)]);

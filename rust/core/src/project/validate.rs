@@ -394,7 +394,7 @@ fn read_one(r: &Reader, row: u32, kinds: &mut IndexSet<RefKind>) -> Option<Read>
                 check_entity(r, &e, &mut found);
                 let k = r.b.as_ref().and_then(|b| b.n).map(|b| Key::new(r.n, row, b));
                 let formula = k.filter(|k| matches!(r.s.cells.get(row, k.col()), Some(Slot::Formula(..))));
-                positional = formula.and_then(|k| r.eng.formula_text(k)).is_some_and(|f| says_where(&f));
+                positional = formula.and_then(|k| r.sheets.formula_text(k)).is_some_and(|f| says_where(&f));
             }
             out.own = found.issues;
             let rec = NewRec { ty: e.ty.name.clone(), id: e.id, cond: e.cond, active: e.active, positional };
@@ -728,11 +728,11 @@ impl<'a, 'e> Checker<'a, 'e> {
         let auto = |n: &Str| schema.types.get(n).is_some_and(|t| t.auto);
         let accepts = h.kinds.iter().flat_map(|k| names.iter().map(move |n| schema.ref_accepts(&k.0, n) && !auto(n))).collect();
         let mut seen: IndexSet<Str> = IndexSet::new();
-        let mut packs = vec![0; v.eng.book.len()];
+        let mut packs = vec![0; v.sheets.book.len()];
         for r in &v.readers {
             packs[r.n as usize] = seen.insert_full(r.s.pack.clone()).0;
         }
-        let reaches = seen.iter().flat_map(|a| seen.iter().map(|b| can_reach(&v.eng.doc, a, b))).collect();
+        let reaches = seen.iter().flat_map(|a| seen.iter().map(|b| can_reach(&v.sheets.doc, a, b))).collect();
         Checker { v, h, schema, types, accepts, packs, reaches, count: seen.len() }
     }
 
@@ -799,7 +799,7 @@ impl<'a, 'e> Checker<'a, 'e> {
                     w.is_some()
                 };
             if clash {
-                others.push(format!("{} on {}", h.ty(x), self.v.eng.book.sheet(&self.v.eng.doc, q.0).name));
+                others.push(format!("{} on {}", h.ty(x), self.v.sheets.book.sheet(&self.v.sheets.doc, q.0).name));
                 cased |= x.id != e.id;
             }
         }
@@ -842,7 +842,7 @@ impl<'a, 'e> Checker<'a, 'e> {
         let place = |q: Place, r: &Rec| {
             let id = self.h.id(r).map_or("", |x| x);
             let cond = r.cond.as_ref().map_or(String::new(), |c| format!("@{c}"));
-            format!("{id}{cond} ({})", self.v.eng.book.sheet(&self.v.eng.doc, q.0).name)
+            format!("{id}{cond} ({})", self.v.sheets.book.sheet(&self.v.sheets.doc, q.0).name)
         };
         for (_, _, f, a, ca) in all.iter().filter(|x| x.0 == p) {
             for (q, r, g, b, cb) in &all {
@@ -945,7 +945,7 @@ impl<'a, 'e> Checker<'a, 'e> {
         if !schema.ref_accepts(&u.kind.0, ty) {
             return error("ref.type", format!("\"{id}\" is a {ty}, not {}", wanted(&u.kind)));
         }
-        let (doc, pack) = (&self.v.eng.doc, &self.sheet(q).pack);
+        let (doc, pack) = (&self.v.sheets.doc, &self.sheet(q).pack);
         if !can_reach(doc, &u.from, pack) && !(u.kind.1 && can_reach(doc, pack, &u.from)) {
             let more = if u.kind.1 { " and descendants" } else { "" };
             return error("ref.reach", format!("\"{id}\" is in pack {pack}, which {} can't reach. Refs may point at their own pack or its ancestors{more}", u.from));
@@ -958,7 +958,7 @@ impl<'a, 'e> Checker<'a, 'e> {
         self.check_where(u, &rows, owner)
     }
     fn sheet(&self, p: Place) -> &Arc<Sheet> {
-        self.v.eng.book.sheet(&self.v.eng.doc, p.0)
+        self.v.sheets.book.sheet(&self.v.sheets.doc, p.0)
     }
 
     /// A ref's target exists wherever the ref holds its value (§15.3): where its row's (or
@@ -1004,7 +1004,8 @@ fn wanted(k: &RefKind) -> String {
 // ------------------------------------------------------------ every issue
 
 /// What's wrong, in the order it's shown.
-pub fn issues(v: &View, h: &Held) -> Vec<Issue> {
+pub fn issues(eng: &Engine, h: &Held) -> Vec<Issue> {
+    let v = &View::new(eng);
     let mut out = h.schema_issues.clone();
     let sorted = |m: &Issues, more: Vec<&Issue>, out: &mut Vec<Issue>| {
         let of = |i: &Issue| i.at.as_ref().map_or((usize::MAX, 0), |at| v.order((at.sheet, at.row)));
@@ -1022,7 +1023,7 @@ pub fn issues(v: &View, h: &Held) -> Vec<Issue> {
     out.extend(uses.iter().filter_map(|u| c.check(u, None)));
     split_arrays(v, h, &mut out);
     experiments(&c, &mut out);
-    rules(v, h, &mut out);
+    rules(eng, v, h, &mut out);
     out
 }
 
@@ -1042,11 +1043,11 @@ fn check_singletons(v: &View, h: &Held, out: &mut Vec<Issue>) -> Vec<Use> {
     }
     let mut uses = Vec::new();
     for t in v.schema.types.values().filter(|t| t.singleton) {
-        let pack = t.pack.clone().unwrap_or_else(|| root(&v.eng.doc));
+        let pack = t.pack.clone().unwrap_or_else(|| root(&v.sheets.doc));
         let mut found = Found::new(&pack);
         let mine: Vec<&&SingletonEntry> = all.iter().filter(|s| s.ty == t.name).collect();
         for s in &mine {
-            let on = &v.eng.book.sheet(&v.eng.doc, s.sheet).pack;
+            let on = &v.sheets.book.sheet(&v.sheets.doc, s.sheet).pack;
             if *on != pack {
                 found.issues.push(Issue::error("singleton.pack", format!("{} lives in pack {pack}; this entry is on a sheet in {on}", t.name), col(s, 0)));
             }
@@ -1083,7 +1084,7 @@ fn split_arrays(v: &View, h: &Held, out: &mut Vec<Issue>) {
             }
         }
     }
-    let sheet = |p: Place| v.eng.book.sheet(&v.eng.doc, p.0);
+    let sheet = |p: Place| v.sheets.book.sheet(&v.sheets.doc, p.0);
     for t in types {
         let Some((home, rest)) = h.types.find(&t.name).and_then(|n| first.get(&n)).and_then(|l| l.split_first()) else { continue };
         for p in rest {
@@ -1092,7 +1093,7 @@ fn split_arrays(v: &View, h: &Held, out: &mut Vec<Issue>) {
                 if a.pack == b.pack {
                     continue;
                 }
-                format!("{}'s rows are in packs {} and {}: keep them in one pack, or say split: packs", t.name, pack_name(&v.eng.doc, &a.pack), pack_name(&v.eng.doc, &b.pack))
+                format!("{}'s rows are in packs {} and {}: keep them in one pack, or say split: packs", t.name, pack_name(&v.sheets.doc, &a.pack), pack_name(&v.sheets.doc, &b.pack))
             } else {
                 format!("{}'s rows are on sheets {} and {}: keep them on one sheet, or say split: sheets (or packs) if they must be", t.name, a.name, b.name)
             };
@@ -1115,7 +1116,7 @@ struct Change<'a> {
 /// removed, new IDs unique, and no two live experiments changing one field of one entity.
 fn experiments(c: &Checker, out: &mut Vec<Issue>) {
     let (v, h, schema) = (c.v, c.h, c.schema);
-    let doc = &v.eng.doc;
+    let doc = &v.sheets.doc;
     let home = root(doc);
     let mut live: IndexMap<(Str, Str, Str), Vec<Change>> = IndexMap::new();
     let mut made: IndexMap<String, Vec<(String, &Str, At)>> = IndexMap::new(); // new IDs, in lower case
@@ -1194,7 +1195,7 @@ fn experiments(c: &Checker, out: &mut Vec<Issue>) {
                 }
                 let fresh = base.is_empty();
                 let main = main_row(schema, &base.iter().map(|x| (true, x.1.cond.as_deref())).collect::<Vec<_>>()).map(|i| base[i].0);
-                let pack = main.map_or(&home, |p| &v.eng.book.sheet(doc, p.0).pack);
+                let pack = main.map_or(&home, |p| &v.sheets.book.sheet(doc, p.0).pack);
                 let over = main.and_then(|p| v.entity(p));
                 if fresh {
                     let lower = id.to_lowercase();
@@ -1282,8 +1283,8 @@ fn experiments(c: &Checker, out: &mut Vec<Issue>) {
 
 // ------------------------------------------------------------ custom rules (§5.7)
 
-fn rules(v: &View, h: &Held, out: &mut Vec<Issue>) {
-    let Some(rules) = v.eng.doc.schema.json.get("rules").and_then(Json::arr).filter(|r| !r.is_empty()) else { return };
+fn rules(eng: &Engine, v: &View, h: &Held, out: &mut Vec<Issue>) {
+    let Some(rules) = v.sheets.doc.schema.json.get("rules").and_then(Json::arr).filter(|r| !r.is_empty()) else { return };
     let mut active: Vec<(Place, &Rec)> = Vec::new();
     for r in v.data() {
         active.extend(r.rows().iter().filter_map(|&row| h.rec((r.n, row)).filter(|e| e.active && e.cond.is_none()).map(|e| ((r.n, row), e))));
@@ -1300,7 +1301,7 @@ fn rules(v: &View, h: &Held, out: &mut Vec<Issue>) {
                 Ok(r) => r,
             };
             let of = e.map(|x| RuleEntity { id: h.id(x.1).expect("an ID").into(), ty: h.ty(x.1).clone() });
-            let why = v.eng.eval_rule(rule, of, |x| match x.bool() {
+            let why = eng.eval_rule(rule, of, |x| match x.bool() {
                 Ok(b) => Ok(b),
                 Err(_) => Err(x.err().map_or_else(|| format!("got {}", display(&x)), super::values::error_text)),
             });

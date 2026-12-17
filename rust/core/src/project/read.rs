@@ -7,7 +7,7 @@ use super::values::{FieldValue, error_text, parse_cell, put};
 use super::{At, Issue};
 use crate::doc::{Kind, LayoutColumn, Sheet};
 use crate::formula::book::SheetN;
-use crate::formula::engine::{Engine, Key};
+use crate::formula::engine::{Key, Sheets};
 use crate::formula::js;
 use crate::formula::value::{Scalar, format_number};
 use crate::grid::Slot;
@@ -191,7 +191,7 @@ pub enum Row<'e> {
 
 /// Reads one sheet.
 pub struct Reader<'e> {
-    pub eng: &'e Engine,
+    pub sheets: &'e Sheets,
     pub schema: &'e Resolved,
     pub n: SheetN,
     pub s: &'e Sheet,
@@ -199,7 +199,7 @@ pub struct Reader<'e> {
     pub a: Option<Col>,
     pub b: Option<Col>,
     /// By the type's place in the schema, made when first asked for.
-    shapes: Vec<OnceLock<Shape<'e>>>,
+    shapes: OnceLock<Box<[OnceLock<Shape<'e>>]>>,
 }
 
 /// What a translation says, and what it was made from.
@@ -207,31 +207,34 @@ pub struct Translation<'s> {
     pub of: &'s TranslationCol<'s>,
     /// None where the cell is blank (no translation: the fallback shows).
     pub text: Option<String>,
+    /// Its cell holds a formula.
+    pub formula: bool,
     /// A formula's error.
     pub error: Option<String>,
     pub basis: Option<Str>,
 }
 
 impl<'e> Reader<'e> {
-    pub fn new(eng: &'e Engine, schema: &'e Resolved, n: SheetN) -> Reader<'e> {
-        let s = eng.book.sheet(&eng.doc, n);
+    pub fn new(sheets: &'e Sheets, schema: &'e Resolved, n: SheetN) -> Reader<'e> {
+        let s = sheets.book.sheet(&sheets.doc, n);
         let mut live = s.cols.iter_live().map(|c| Col { id: s.cols.id(c).into(), n: Some(c) });
-        Reader { eng, schema, n, s, a: live.next(), b: live.next(), shapes: std::iter::repeat_with(OnceLock::new).take(schema.types.len()).collect() }
+        Reader { sheets, schema, n, s, a: live.next(), b: live.next(), shapes: OnceLock::new() }
     }
     /// The live rows, from the top: none on a sheet with no columns.
     pub fn rows(&self) -> &'e [u32] {
-        if self.a.is_none() { &[] } else { self.eng.book.rows(&self.eng.doc, self.n).live() }
+        if self.a.is_none() { &[] } else { self.sheets.book.rows(&self.sheets.doc, self.n).live() }
     }
     /// A type's columns here; its place is its place in the schema.
     pub fn shape(&self, ty: usize) -> &Shape<'e> {
-        self.shapes[ty].get_or_init(|| Shape::new(self.schema, self.s, &self.schema.types[ty]))
+        let all = self.shapes.get_or_init(|| std::iter::repeat_with(OnceLock::new).take(self.schema.types.len()).collect());
+        all[ty].get_or_init(|| Shape::new(self.schema, self.s, &self.schema.types[ty]))
     }
 
     /// A cell's value, and whether it holds a formula.
     pub fn cell(&self, row: u32, col: &Col) -> (Scalar, bool) {
         let Some(c) = col.n else { return (Scalar::Blank, false) };
         let k = Key::new(self.n, row, c);
-        (self.eng.value(k), matches!(self.s.cells.get(row, c), Some(Slot::Formula(..) | Slot::Bad(_))))
+        (self.sheets.value(k), matches!(self.s.cells.get(row, c), Some(Slot::Formula(..) | Slot::Bad(_))))
     }
     /// What a cell's translation or override remembers of the value it was made over (§15.4), from its format.
     pub fn basis(&self, row: u32, col: &Col) -> Option<Str> {
@@ -382,7 +385,7 @@ impl<'e> Reader<'e> {
     /// The translations on a row (§15.5), in column order.
     pub fn translations<'s>(&self, row: u32, shape: &'s Shape<'s>) -> impl Iterator<Item = Translation<'s>> {
         shape.translations.iter().map(move |of| {
-            let (v, _) = self.cell(row, &of.col);
+            let (v, formula) = self.cell(row, &of.col);
             let (mut text, mut error) = (None, None);
             match v {
                 Scalar::Bad(e) => error = Some(error_text(&e)),
@@ -391,7 +394,7 @@ impl<'e> Reader<'e> {
                 Scalar::Text(t) if !t.is_empty() => text = Some(t.to_string()),
                 _ => {}
             }
-            Translation { of, basis: if text.is_some() { self.basis(row, &of.col) } else { None }, text, error }
+            Translation { of, basis: if text.is_some() { self.basis(row, &of.col) } else { None }, text, formula, error }
         })
     }
 

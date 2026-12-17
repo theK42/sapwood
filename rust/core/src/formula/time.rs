@@ -2,6 +2,7 @@
 //! serial number (days since 1899-12-30, UTC) and a duration as days, as Excel does.
 
 use super::js;
+use crate::project::values::iso_text;
 use crate::text::{js_space, js_trim};
 
 const DAY: f64 = 86_400.0;
@@ -197,6 +198,38 @@ pub fn duration_days(text: &str) -> Option<f64> {
 pub fn may_be_time(s: &str) -> bool {
     let s = if s.as_bytes().first().is_some_and(|c| c.is_ascii_alphanumeric()) { s } else { s.trim_start_matches(js_space) };
     matches!(s.as_bytes().first(), Some(b'0'..=b'9' | b'.' | b'+' | b'-' | b'P' | b'p'))
+}
+
+/// A serial number as a date: `2026-11-14`, `2026-11-14 18:00`.
+pub fn show_date(serial: f64) -> String {
+    if serial.is_nan() || serial.abs() >= 1e8 {
+        // past any date JavaScript has
+        return js::show(serial);
+    }
+    let iso = iso_text(serial_ms(serial));
+    let (day, rest) = iso[..iso.len() - 1].split_once('T').expect("a date and a time");
+    match rest {
+        "00:00:00" => day.into(),
+        _ if rest.ends_with(":00") => format!("{day} {}", &rest[..5]),
+        _ => format!("{day} {rest}"),
+    }
+}
+/// Days as a duration: `1d 2h 30m`, `1h 5m 30s`, `250ms`, `-5m`, `0s`.
+pub fn show_duration(days: f64) -> String {
+    let ms = js::round(days * 86_400.0 * 1000.0);
+    if ms == 0.0 {
+        return "0s".into();
+    }
+    let mut left = ms.abs();
+    let mut parts = Vec::new();
+    for (unit, size) in [("d", 86_400_000.0), ("h", 3_600_000.0), ("m", 60_000.0), ("s", 1000.0), ("ms", 1.0)] {
+        let n = (left / size).floor();
+        if n > 0.0 {
+            parts.push(format!("{}{unit}", js::show(n)));
+        }
+        left -= n * size;
+    }
+    format!("{}{}", if ms < 0.0 { "-" } else { "" }, parts.join(" "))
 }
 
 #[cfg(test)]

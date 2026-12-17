@@ -29,6 +29,10 @@ impl<T: Clone + Default> Paged<T> {
     pub fn len(&self) -> usize {
         self.len
     }
+    /// Whether two versions share everything.
+    pub fn shared(&self, o: &Paged<T>) -> bool {
+        self.len == o.len && Arc::ptr_eq(&self.pages, &o.pages)
+    }
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

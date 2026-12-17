@@ -77,6 +77,13 @@ export function readSnapshot(db: Db, commit: string): Doc | undefined {
   })());
 }
 
+/** Some of a snapshot's lines, from its `from`th on: none past its end. */
+export function snapshotLines(db: Db, commit: string, from: number, count: number): string[] {
+  return db
+    .all<{ data: string }>("SELECT p.data FROM snapshot_pieces s JOIN doc_pieces p ON p.hash = s.hash WHERE s.commit_id = ? AND s.seq >= ? AND s.seq < ? ORDER BY s.seq", commit, from, from + count)
+    .map((r) => r.data);
+}
+
 /** How many snapshots there are, and the bytes their pieces take (each piece once). */
 export function snapshotStats(db: Db): { snapshots: number; pieces: number; bytes: number } {
   const s = db.one<{ n: number }>("SELECT COUNT(DISTINCT commit_id) AS n FROM snapshot_pieces")!;

@@ -8,7 +8,7 @@ import { Db } from "./db.ts";
 import { createApp } from "./http.ts";
 import { Repo, type RepoOptions } from "./repo.ts";
 import { transformLoader } from "@thek42/sapwood-core/node";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { PROJECT, rustReads, SCHEMA } from "./fixtures.ts";
 
 function setup(opts: RepoOptions = {}) {
   const db = new Db(":memory:");
@@ -18,7 +18,7 @@ function setup(opts: RepoOptions = {}) {
   auth.addUser("bob", "editor", "test");
   auth.addUser("vic", "viewer", "test");
   repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
-  const app = createApp(repo, auth);
+  const app = createApp(repo, auth, rustReads(repo));
   const tokenFor = (login: string, scopes: Scopes = {}) => auth.createToken(login, { name: "test", scopes }, "test").token;
   /** A client for one token: `call("POST /api/…", body)` gives the status and the JSON (or text) back. */
   const as = (token: string) => async (route: string, body?: unknown, headers: Record<string, string> = {}) => {

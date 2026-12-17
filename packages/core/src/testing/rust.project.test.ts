@@ -21,6 +21,7 @@ import type { FieldType, Schema } from "../schema/model.ts";
 import { genAnyOp } from "./anyEdits.ts";
 import { int, pick, type Gen } from "./edits.ts";
 import { loadRust, outcome, toRust, type RustProject } from "./rust.ts";
+import { bothAnswers, bothExports, readsOf } from "./rust.reads.ts";
 
 const rust = loadRust()!;
 const RUNS = Number(process.env.RUNS ?? 400);
@@ -293,19 +294,28 @@ function genSchema(g: Gen): Schema {
 }
 
 describe.skipIf(!rust)("the Rust core's project", () => {
-  const same = (p: Project, r: RustProject, g: Gen | null, why: () => string) => {
+  const same = async (p: Project, r: RustProject, g: Gen | null, why: () => string) => {
     expect(issuesThere(r), why()).toEqual(issuesHere(p));
     expect(JSON.parse(r.projection()), why()).toEqual(projectionHere(p));
     for (const id of g ? [pick(g, ["a", "b", "c", "n", "t", "A"])] : ["a", "b"])
       for (const type of [undefined, "Weapon"]) expect(JSON.parse(r.references(id, type)), `refs of ${id}, ${type}: ${why()}`).toEqual(refsHere(p, id, type));
+    const s = new Sapwood(p), v = r.version();
+    for (const q of readsOf(p, g)) {
+      const { here, there } = bothAnswers(s, v, q);
+      expect(there, `${JSON.stringify(q)}: ${why()}`).toEqual(here);
+    }
+    for (const opts of [{ allowInvalid: true, skipPlugins: true, commit: "c1", branch: "main" }, g && int(g, 1) ? { allowInvalid: true, skipPlugins: true, refs: "id" } : {}]) {
+      const { here, there } = await bothExports(s, v, opts);
+      expect(there, `export ${JSON.stringify(opts)}: ${why()}`).toEqual(here);
+    }
   };
-  const runEdits = (g: Gen, steps: number) => {
+  const runEdits = async (g: Gen, steps: number) => {
     const p = Project.fromDoc(cloneDoc(start));
     const r = new rust.Project(toRust(rust, p.doc));
     const log: string[] = [];
     if (process.env.TRACE) writeFileSync(process.env.TRACE, "");
     const why = () => log.slice(-12).join("\n");
-    if (int(g, 3)) same(p, r, g, why);
+    if (int(g, 3)) await same(p, r, g, why);
     let n = 0;
     for (let i = 0; i < steps; i++) {
       for (let k = int(g, 2); k >= 0; k--) {
@@ -321,24 +331,24 @@ describe.skipIf(!rust)("the Rust core's project", () => {
         if (want === null) expect.fail(`this core failed: ${why()}`);
         expect(outcome(() => JSON.parse(r.apply(JSON.stringify([op]))) as Op[]), why()).toEqual(want);
       }
-      if (int(g, 2)) same(p, r, g, why);
+      if (int(g, 2)) await same(p, r, g, why);
     }
-    same(p, r, g, why);
+    await same(p, r, g, why);
     // As read from nothing: which array of two wanting the same cells spills hangs on what came first, so a project with one is left out.
     if ([...p.doc.sheets.values()].some((s) => s.rows.order.some((row) => s.cols.order.some((col) => /in the way|feeds back/.test((p.engine.cellById(s.id, row, col).value as { detail?: string } | null)?.detail ?? ""))))) return;
-    same(Project.fromDoc(cloneDoc(p.doc)), new rust.Project(r.doc()), g, () => `from nothing: ${why()}`);
+    await same(Project.fromDoc(cloneDoc(p.doc)), new rust.Project(r.doc()), g, () => `from nothing: ${why()}`);
   };
 
-  it("finds what this one does at the start", () => {
+  it("finds what this one does at the start", async () => {
     const p = Project.fromDoc(cloneDoc(start));
     expect(validate(p).issues.length).toBeGreaterThan(20);
     expect(schemaNodes(p.doc.schema).size).toBeGreaterThan(20);
-    same(p, new rust.Project(toRust(rust, p.doc)), null, () => "as loaded");
+    await same(p, new rust.Project(toRust(rust, p.doc)), null, () => "as loaded");
   });
-  it("agrees on KRBSG", () => {
+  it("agrees on KRBSG", async () => {
     const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
     const p = Sapwood.load(fixture("schema.yaml"), fixture("project.yaml")).project;
-    same(p, new rust.Project(toRust(rust, p.doc)), null, () => "as loaded");
+    await same(p, new rust.Project(toRust(rust, p.doc)), null, () => "as loaded");
   }, 60_000);
   it("finds the same wrong with random schemas", () => {
     const run = (g: Gen) => {
@@ -348,7 +358,7 @@ describe.skipIf(!rust)("the Rust core's project", () => {
     };
     fc.assert(fc.property(fc.gen(), run), process.env.RUNS ? { numRuns: RUNS } : { numRuns: 1000, seed: 1 });
   }, 120_000);
-  it("finds the same after random edits, kept between them and from nothing", () => {
-    fc.assert(fc.property(fc.gen(), (g) => runEdits(g, 8)), process.env.RUNS ? { numRuns: RUNS, interruptAfterTimeLimit: 540_000 } : { numRuns: RUNS, seed: 1 });
+  it("finds the same after random edits, kept between them and from nothing", async () => {
+    await fc.assert(fc.asyncProperty(fc.gen(), (g) => runEdits(g, 8)), process.env.RUNS ? { numRuns: RUNS, interruptAfterTimeLimit: 540_000, endOnFailure: process.env.QUICK === "1" } : { numRuns: RUNS, seed: 1 });
   }, 600_000);
 });

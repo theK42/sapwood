@@ -17,11 +17,11 @@
 //! like the document's own, and what it reads as numbers. A formula that reads its own row isn't
 //! listed among that cell's readers: they're found by looking along the row.
 
-use super::bind::{self, Bound, Formula, Rows, compile, rows_of};
+use super::bind::{self, Bound, Formula, Rows};
 use super::book::{can_reach, SheetN};
 use super::cx::{Collect, Corners, Ev, Ranges, RuleEntity, Unmet};
 use super::parse::{Code, number_to_col, parse};
-use super::sheets::{bad_text, field_kind, first_cols, Keys, Mixed, Readers, SHEET_BITS, Spill};
+use super::sheets::{Compiled, bad_text, field_kind, first_cols, Keys, Mixed, Readers, SHEET_BITS, Spill};
 pub use super::sheets::{Columns, Ent, Entry, FieldKind, Key, Names, Place, Sheets, TimeKind};
 use super::time::may_be_time;
 use super::value::*;
@@ -214,7 +214,7 @@ pub struct Engine {
     /// By the sheet's number, then the column's: what's kept for each formula.
     metas: Vec<HashMap<u32, Column>>,
     /// Formulas made ready, by their kept text's address (which the Arc keeps its own).
-    compiled: HashMap<usize, (Arc<str>, Arc<Formula>)>,
+    pub(super) compiled: Compiled,
     /// Who reads anything but an entity by its ID (`Sheets.id_readers`).
     readers: HashMap<u64, Readers, Mixed>,
     /// Ranges by number, with the formulas reading them; free numbers are None.
@@ -285,7 +285,7 @@ impl Engine {
         let mut e = Engine {
             sheets: Sheets::new(doc),
             metas: Vec::new(),
-            compiled: HashMap::new(),
+            compiled: Compiled::default(),
             readers: Default::default(),
             ranges: Vec::new(),
             free_ranges: Vec::new(),
@@ -1044,22 +1044,7 @@ impl Engine {
 
     /// A formula ready to work out, and its rows.
     pub fn formula(&mut self, k: Key) -> Option<(Arc<Formula>, Rows)> {
-        let s = self.book.get(&self.doc, k.sheet())?.clone();
-        let Some(Slot::Formula(t, others)) = s.cells.get(k.row(), k.col()) else { return None };
-        let at = t.as_ptr() as usize;
-        let f = match self.compiled.get(&at) {
-            Some((_, f)) => f.clone(),
-            None => {
-                let f = Arc::new(compile(t, &mut (&mut self.sheets.doc, &mut self.sheets.book)));
-                if self.compiled.len() > 100_000 {
-                    self.compiled.clear();
-                }
-                self.compiled.insert(at, (t.clone(), f.clone()));
-                f
-            }
-        };
-        let rows = rows_of(&f, others, k.row(), &mut (&mut self.sheets.doc, &mut self.sheets.book));
-        Some((f, rows))
+        self.compiled.formula(&mut self.sheets, k)
     }
 
     /// Note what a formula reads now.

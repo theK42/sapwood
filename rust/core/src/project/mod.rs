@@ -2,18 +2,28 @@
 //! (core's project/). What's kept between edits is validation's (validate.rs): rows are read
 //! again when they're wanted, which is quick.
 
+pub mod api;
 pub mod condition;
+pub mod entities;
+pub mod export;
+pub mod filter;
+pub mod form;
 pub mod json_schema;
 pub mod overrides;
 pub mod read;
+pub mod reads;
 pub mod records;
 pub mod refs;
+pub mod search;
 pub mod validate;
 pub mod values;
+pub mod variants;
+pub mod version;
+pub mod view;
 
 use crate::doc::{Doc, Kind, LayoutColumn, Res};
 use crate::formula::book::SheetN;
-use crate::formula::engine::{Engine, Place};
+use crate::formula::engine::{Engine, Place, Sheets};
 use crate::formula::parse::number_to_col;
 use crate::json::{Json, Map, Str};
 use crate::obj;
@@ -21,7 +31,9 @@ use crate::op::Op;
 use crate::resolve::{Resolved, sheet_layout};
 use read::{column_spec, Entity, Entry, Reader, Row, SingletonEntry};
 use std::collections::HashMap;
+use std::sync::Arc;
 use validate::Held;
+use version::{Kept, Version};
 
 /// A cell, or a whole row.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,7 +62,7 @@ impl Issue {
 
 /// The document as it is now, its sheets read as they're asked for.
 pub struct View<'e> {
-    pub eng: &'e Engine,
+    pub sheets: &'e Sheets,
     pub schema: &'e Resolved,
     /// The sheets with entities or arms' rows, in the document's order.
     pub readers: Vec<Reader<'e>>,
@@ -58,12 +70,12 @@ pub struct View<'e> {
     of: HashMap<SheetN, usize>,
 }
 impl<'e> View<'e> {
-    pub fn new(eng: &'e Engine) -> View<'e> {
-        let schema = eng.doc.schema.resolved();
-        let sheets = eng.doc.sheets.values().filter(|s| s.kind != Kind::Scratch);
-        let readers: Vec<Reader> = sheets.map(|s| Reader::new(eng, schema, eng.book.find(&s.id).expect("a sheet"))).collect();
+    pub fn new(sheets: &'e Sheets) -> View<'e> {
+        let schema = sheets.doc.schema.resolved();
+        let read = sheets.doc.sheets.values().filter(|s| s.kind != Kind::Scratch);
+        let readers: Vec<Reader> = read.map(|s| Reader::new(sheets, schema, sheets.book.find(&s.id).expect("a sheet"))).collect();
         let of = readers.iter().enumerate().map(|(i, r)| (r.n, i)).collect();
-        View { eng, schema, readers, of }
+        View { sheets, schema, readers, of }
     }
     pub fn reader(&self, n: SheetN) -> Option<&Reader<'e>> {
         self.of.get(&n).map(|&i| &self.readers[i])
@@ -78,15 +90,15 @@ impl<'e> View<'e> {
         if let Row::Entity(e, _) = r.read(p.1) { Some(e) } else { None }
     }
     fn pos(&self, p: Place) -> Option<usize> {
-        self.eng.book.rows(&self.eng.doc, p.0).pos(p.1)
+        self.sheets.book.rows(&self.sheets.doc, p.0).pos(p.1)
     }
     /// Where a row is in the document, to sort by.
     pub fn order(&self, p: Place) -> (usize, usize) {
         (self.of.get(&p.0).copied().unwrap_or(usize::MAX), self.pos(p).unwrap_or(0))
     }
     fn at_json(&self, at: &At) -> Json {
-        let s = self.eng.book.id(at.sheet);
-        let row = self.eng.book.line_id(&self.eng.doc, at.sheet, crate::doc::AxisKind::Row, at.row);
+        let s = self.sheets.book.id(at.sheet);
+        let row = self.sheets.book.line_id(&self.sheets.doc, at.sheet, crate::doc::AxisKind::Row, at.row);
         let o = obj! {"sheet": s, "row": row};
         if let Some(c) = &at.col { o.with("col", c.into()) } else { o }
     }
@@ -121,7 +133,7 @@ impl<'e> View<'e> {
             o.set("removed", true.into());
         }
         o.set("active", e.active.into());
-        o.set("pack", (&self.eng.book.sheet(&self.eng.doc, e.sheet).pack).into());
+        o.set("pack", (&self.sheets.book.sheet(&self.sheets.doc, e.sheet).pack).into());
         o.set("at", self.at_json(&e.at()));
         let mut fields = Map::new();
         for (i, f) in e.ty.fields.iter().enumerate().filter(|x| e.has(x.0)) {
@@ -145,7 +157,7 @@ impl<'e> View<'e> {
     pub fn layout_json(&self, n: SheetN, ty: &str) -> Option<Json> {
         let (r, t) = (self.reader(n)?, self.schema.types.get(ty)?);
         let overlays = r.s.layouts.get(ty).into_iter().flat_map(|l| l.iter()).filter(|c| c.is_overlay()).cloned();
-        let cols = self.eng.book.cols(&self.eng.doc, n);
+        let cols = self.sheets.book.cols(&self.sheets.doc, n);
         let mut all: Vec<(usize, LayoutColumn)> = sheet_layout(self.schema, r.s, ty).into_iter().chain(overlays).filter_map(|c| Some((cols.pos(r.s.cols.ids.find(&c.col)?)?, c))).collect();
         all.sort_by_key(|x| x.0);
         Some(all.iter().map(|(at, c)| obj! {"col": &c.col, "at": number_to_col(*at), "field": column_spec(self.schema, t, c)}).collect::<Vec<_>>().into())
@@ -169,13 +181,15 @@ impl<'e> View<'e> {
 pub struct Project {
     pub eng: Engine,
     held: Option<Held>,
+    /// What versions work out that the next may have the same.
+    kept: Arc<Kept>,
 }
 impl Project {
     pub fn new(doc: Doc) -> Project {
         let mut eng = Engine::new(doc);
         eng.follow_reads();
         eng.flush();
-        Project { eng, held: None }
+        Project { eng, held: None, kept: Arc::default() }
     }
     /// Apply ops, all or none: what undoes them.
     pub fn apply(&mut self, ops: &[Op]) -> Res<Vec<Op>> {
@@ -193,7 +207,13 @@ impl Project {
     /// What's wrong, in the order it's shown.
     pub fn validate(&mut self) -> Vec<Issue> {
         let (eng, held) = self.held();
-        validate::issues(&View::new(eng), held)
+        validate::issues(eng, held)
+    }
+    /// The project as it is now, validated, to read on any thread while this goes on.
+    pub fn version(&mut self) -> Version {
+        let issues = self.validate();
+        let records = self.held.as_ref().expect("held").records.clone();
+        Version::new(self.eng.sheets.clone(), records, issues, self.kept.clone())
     }
     pub fn view(&mut self) -> View<'_> {
         self.eng.flush();

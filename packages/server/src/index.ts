@@ -6,3 +6,4 @@ export * from "./events.ts";
 export * from "./admin.ts";
 export * from "./github.ts";
 export * from "./fakegithub.ts";
+export * from "./rustreads.ts";

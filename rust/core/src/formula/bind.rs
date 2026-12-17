@@ -555,6 +555,10 @@ pub fn parse_input(input: &str, doc: &Doc, book: &mut Book, host: SheetN, append
             Err((code, m)) => bad(code, m),
         });
     }
+    typed_literal(input)
+}
+/// A literal as it's typed; None for nothing.
+fn typed_literal(input: &str) -> Option<Content> {
     if input.is_empty() {
         return None;
     }
@@ -570,6 +574,12 @@ pub fn parse_input(input: &str, doc: &Doc, book: &mut Book, host: SheetN, append
         true if input.to_uppercase() == "FALSE" => Content::Bool(false),
         _ => Content::Text(input.into()),
     })
+}
+
+/// What to type for this text, as a cell holds it: a ' first, where it would be read as something else.
+pub fn typed_text(t: &str) -> String {
+    let same = !t.starts_with(['=', '\'']) && matches!(typed_literal(t), Some(Content::Text(x)) if *x == *t);
+    if same { t.into() } else { format!("'{t}") }
 }
 
 /// A cell's formula as text, or what was typed if it's no formula. None for anything else.

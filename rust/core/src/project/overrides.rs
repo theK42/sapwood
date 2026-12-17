@@ -2,7 +2,7 @@
 //! where a condition holds, in a column of its own (`damage@ios`), or on a row of its own for the
 //! entity (`s3@clientVersion>=1.4`). The most specific that holds wins.
 
-use super::At;
+use super::{At, View};
 use super::condition::Condition;
 use super::read::{Entity, Reader, blank};
 use super::values::{FieldValue, parse_cell};
@@ -22,6 +22,8 @@ pub struct Override<'e> {
     /// Written =BLANK(): the field has no value where it holds.
     pub clears: bool,
     pub error: Option<String>,
+    /// Its cell holds a formula; on an override row, any of the field's does.
+    pub formula: bool,
     pub at: At,
     /// A hash of the value it replaced when it was written or last confirmed (§15.4).
     pub basis: Option<Str>,
@@ -129,6 +131,26 @@ pub fn main_row(schema: &Resolved, rows: &[(bool, Option<&str>)]) -> Option<usiz
     live.get(widest.unwrap_or(0)).copied()
 }
 
+/// Where an entity exists (§15.3), from its rows' conditions: None where one is plain (everywhere),
+/// else those no other row's holds around, as written. A wrong one counts as its own place.
+pub fn rows_where(schema: &Resolved, rows: &[Option<&str>]) -> Option<Vec<String>> {
+    let texts: Vec<&str> = rows.iter().copied().collect::<Option<_>>()?;
+    let read: Vec<_> = texts.iter().map(|t| row_condition(schema, t)).collect();
+    let mut out = Vec::new();
+    for (i, x) in read.iter().enumerate() {
+        let Ok(c) = x else {
+            out.push(texts[i].to_string());
+            continue;
+        };
+        // Inside another (the same: only the first of them counts).
+        let inside = read.iter().enumerate().any(|(j, y)| j != i && y.as_ref().is_ok_and(|y| y.contains(c) && (!c.contains(y) || j < i)));
+        if !inside {
+            out.push(c.text(schema));
+        }
+    }
+    (!rows.is_empty()).then_some(out)
+}
+
 impl<'e> Reader<'e> {
     /// The overrides in an entity's columns, in their order: blank cells, which are none, left out.
     pub fn overrides<'s>(&self, e: &Entity<'s>) -> Vec<Override<'s>> {
@@ -145,8 +167,14 @@ impl<'e> Reader<'e> {
                 Some(Err(m)) => error = Some(m),
                 None => {}
             }
-            out.push(Override { field: c.field, def: c.def, text: c.text.clone(), condition: c.condition.clone(), value, clears, error, at: e.cell(&c.col.id), basis: self.basis(e.row, &c.col) });
+            out.push(Override { field: c.field, def: c.def, text: c.text.clone(), condition: c.condition.clone(), value, clears, error, formula, at: e.cell(&c.col.id), basis: self.basis(e.row, &c.col) });
         }
+        out
+    }
+    /// Every override an entity's rows make (§15.3): its main row's columns, then each override row's cells and columns.
+    pub fn all_overrides<'s>(&self, v: &'s View<'_>, main: &'s Entity<'s>, layers: &'s [Entity<'s>]) -> Vec<Override<'s>> {
+        let mut out = self.overrides(main);
+        layers.iter().for_each(|r| out.extend(v.reader(r.sheet).expect("its sheet").row_layers(r)));
         out
     }
     /// The overrides an override row makes: each field it fills in, where its condition holds,
@@ -162,7 +190,7 @@ impl<'e> Reader<'e> {
             }
             let error = f.invalid.then(|| "it can't be read".to_string());
             let (text, basis) = (e.cond.clone().expect("a condition"), self.basis(e.row, col));
-            out.push(Override { field: i, def: &e.ty.fields[i], text, condition: c.clone(), value: f.value.clone(), clears, error, at: e.cell(&col.id), basis });
+            out.push(Override { field: i, def: &e.ty.fields[i], text, condition: c.clone(), value: f.value.clone(), clears, error, formula: f.formula, at: e.cell(&col.id), basis });
         }
         for o in self.overrides(e) {
             if let Some(both) = c.and(&o.condition) {
