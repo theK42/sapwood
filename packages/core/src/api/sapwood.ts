@@ -2468,19 +2468,18 @@ export class Sapwood {
     const key = (n: { id: string; type: string }) => `${n.type}:${n.id}`;
     // Each by its type, so those sharing an ID with another type are told apart (§5.2).
     const all = new Map<string, { id: string; type: string }>();
+    const here = new Set<PackId>();
     let first: ApiError | null = null;
     for (const n of ids)
       try {
         const e = this.findName(n);
         all.set(key({ id: e.id!, type: e.type }), { id: e.id!, type: e.type });
+        here.add(e.pack);
       } catch (x) {
         if (!(x instanceof ApiError)) throw x;
         first ??= x;
       }
-    if (pack === null) {
-      const here = new Set([...all.values()].map((n) => formById(this.project, n.id, n.type)?.pack));
-      pack = (wb.projectPacks().find((x) => !here.has(x.id)) ?? wb.projectPacks()[0]!).name;
-    }
+    pack ??= (wb.projectPacks().find((x) => !here.has(x.id)) ?? wb.projectPacks()[0]!).name;
     const to = pack;
     const offers = new Map<string, MoveOffer>();
     if (first) return { pack: to, all: [...all.values()], offers: [], report: null, error: first.message };

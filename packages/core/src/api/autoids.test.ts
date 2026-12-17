@@ -101,6 +101,12 @@ describe("ids: auto", () => {
     expect(issues(s, "ref.auto").map((i) => i.message)).toEqual([`to: "${id}" is a Step, whose IDs are automatic: nothing can refer to it`]);
   });
 
+  it("is offered another pack than its own to move to", () => {
+    const s = load();
+    const id = s.query("Step")[0]!.$id;
+    expect(s.reviewMove([id], null)).toMatchObject({ pack: "dlc", error: null });
+  });
+
   it("is an error split over sheets, unless the type says it may be", () => {
     const more = [["Step", "", "More", 9]];
     expect(issues(load()).length).toBe(0);
