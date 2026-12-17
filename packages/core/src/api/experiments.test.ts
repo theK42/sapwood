@@ -359,7 +359,21 @@ describe("promote and archive", () => {
     expect(s.get("w1")).toMatchObject({ damage: 5, "damage@ios": 8 });
   });
 
-    it("warns when the base moves under a kept side", () => {
+  it("keeps a side's own translation where the winner changed the same one", () => {
+    const s = Sapwood.load(SCHEMA.replace("dimensions:\n", "dimensions:\n  locale: { base: en, values: [en, fr] }\n"), {
+      sheets: [{ name: "Weapons", layouts: { Weapon: ["damage", "name", "ammo", "name@fr"] }, rows: [["Weapon", "w1", 10, "Sword", "", "Épée"]] }],
+    });
+    s.createExperiment("t", ["b", "c"]);
+    s.setExperiment("t", { state: "live" });
+    s.setInArm("t/b", "w1", { "name@fr": "Glaive" });
+    s.setInArm("t/c", "w1", { "name@fr": "Sabre" });
+    s.archiveExperiment("t", "b");
+    expect(s.get("w1")["name@fr"]).toBe("Glaive");
+    expect(s.getInArm("t/c", "w1")["name@fr"]).toBe("Sabre");
+    expect(s.getInArm("t/control", "w1")["name@fr"]).toBe("Épée");
+  });
+
+  it("warns when the base moves under a kept side", () => {
     const s = setUp();
     s.archiveExperiment("priceTest", "cheap");
     s.set("w1", { damage: 6 });

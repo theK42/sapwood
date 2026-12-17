@@ -1491,8 +1491,8 @@ export class Sapwood {
           if (mine.some((r) => r.removed)) continue; // it has none of it: the promotion doesn't reach it
           for (const key of t.keys) {
             const covering = this.coveringCell(mine, t.type, key);
-            if (covering) (this.confirming ??= []).push(covering); // its own change stands, over the new base
-            else this.freezeKey(side, t, key);
+            if (!covering) this.freezeKey(side, t, key);
+            else if (covering.cell) (this.confirming ??= []).push(covering.cell); // its own change stands, over the new base
           }
         }
         for (const t of removed.values()) {
@@ -1595,17 +1595,18 @@ export class Sapwood {
   }
 
   /**
-   * The cell of a side's own change to a key: a row with the key's condition exactly, changing
+   * A side's own change to a key, if it has one, and its cell (null for a translation: what it
+   * stands over is its row's text, not the base's value): a row with the key's condition exactly, changing
    * the field. A less specific one doesn't cover it, since the base's override for the key won
    * over it where it holds; a more specific one still wins over what freezing writes.
    */
-  private coveringCell(mine: readonly Entity[], type: string, key: string): { sheet: SheetId; row: RowId; col: ColId } | null {
+  private coveringCell(mine: readonly Entity[], type: string, key: string): { cell: { sheet: SheetId; row: RowId; col: ColId } | null } | null {
     const { spec, cond } = this.keyParts(type, key);
     for (const r of mine) {
       if (r.removed || !(spec in this.armFields(r))) continue;
       if (cond === undefined ? r.cond !== undefined : r.cond === undefined || !sameRowCondition(this.schema, r.cond, cond)) continue;
       const at = (spec.includes("@") ? null : r.fields.get(spec)?.cells[0]) ?? null;
-      return at?.col ? { sheet: at.sheet, row: at.row, col: at.col } : null;
+      return { cell: at?.col ? { sheet: at.sheet, row: at.row, col: at.col } : null };
     }
     return null;
   }
