@@ -143,6 +143,7 @@ export function docFromRowLines(schemaYaml: string, lines: Iterable<string>): { 
   if (!header) throw new Error("Not a project in rows: it's empty");
   for (const [id, cells] of stores) p.doc.sheets.get(id)!.cells = cells;
   for (const [id, row, col, input] of formulas) p.doc.sheets.get(id)!.cells.set(cellKey(row, col), p.parseInput(id, input));
+  p.takeAppends(); // cells a formula names past a sheet's end
   primeResolved(schema); // so a project built from the document keeps the parse issues too
   return { doc: cloneDoc(p.doc), schemaIssues: schema.issues };
 }

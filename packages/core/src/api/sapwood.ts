@@ -3374,7 +3374,11 @@ export class Sapwood {
     if (isFormula(v)) {
       const text = v.$formula;
       if (typeof text !== "string" || !text.startsWith("=")) throw new ApiError("bad-value", `${label}: $formula is text starting with =`);
-      return this.project.parseInput(sheet, text);
+      const content = this.project.parseInput(sheet, text);
+      // Cells it names past a sheet's end are made in the same change, as typing it does.
+      const grown = this.project.takeAppends();
+      if (grown) this.grown!.ops.push(...grown.ops), this.grown!.inverses.push(grown.inverse);
+      return content;
     }
     const r = parseJson(this.schema, type, v);
     if (!r.ok) throw new ApiError("bad-value", `${label}: ${r.message}`);

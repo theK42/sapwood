@@ -768,6 +768,16 @@ export class Project {
     return out;
   }
 
+  /**
+   * Rows and columns a formula just read (parseInput) named past a sheet's end, added to the
+   * document: null if there are none. For a change built outside `edit` (Sapwood's).
+   */
+  takeAppends(): Edit | null {
+    const inverse: Op[] = [];
+    const ops = this.syncAppends(inverse);
+    return ops.length ? { ops, inverse } : null;
+  }
+
   private dropAppends(inverse: Op[]): void {
     if (inverse.length) this.apply(inverse);
     inverse.length = 0;

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc, docFromJson, docToJson } from "../ops/doc.ts";
+import { docFromRowLines } from "../project/load.ts";
 import { ApiError, Sapwood, type ApiErrorCode, type JsonValue, type Patch } from "./sapwood.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
@@ -189,6 +190,22 @@ describe("writes", () => {
     expect(fails("formula", () => s.set("Blaster", { damage: 3 }))).toContain("=E2*4");
     s.set("Blaster", { damage: 3 }, { force: true });
     expect(s.get("Blaster").damage).toBe(3);
+  });
+
+  it("a formula naming cells past the sheet's end makes them, in the same change", () => {
+    const s = small();
+    const before = canonDoc(s.doc);
+    const c = s.set("w1", { damage: { $formula: "=Z90" } });
+    expect(c.ops.map((o) => o.kind)).toEqual(["insert", "insert", "setCell"]);
+    // A copy built from the document alone reads the same.
+    expect(Sapwood.fromDoc(docFromJson(docToJson(s.doc))).get("w1").damage).toEqual({ $value: null, $formula: "=Z90" });
+    s.undo();
+    expect(canonDoc(s.doc)).toEqual(before);
+  });
+
+  it("the rows form makes the cells a formula names past a sheet's end", () => {
+    const { doc } = docFromRowLines("types: { Ammo: { fields: { speed: float } } }", ['{"format":"sapwood-rows"}', '{"sheet":"Ammo"}', '["Ammo","a1","=Z90"]']);
+    expect(Sapwood.fromDoc(docFromJson(docToJson(doc))).get("a1").speed).toEqual({ $value: null, $formula: "=Z90" });
   });
 
   it("create goes after the last of its type, on that sheet", () => {
