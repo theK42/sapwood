@@ -168,7 +168,7 @@ function diffSheet(before: Project, after: Project, id: SheetId): SheetDiff | nu
     const changed = byRow.get(r)!;
     const e = s1.kind === "data" ? entityDiff(before, after, s0, s1, r, changed, at0, at1, c1, in0, in1) : null;
     if (e) {
-      if (e.change !== "changed" || e.fields.length || e.renamedFrom) entities.push(e);
+      if (e.change !== "changed" || e.fields.length || e.renamedFrom !== undefined) entities.push(e);
       continue;
     }
     const gone = !at1.has(r);

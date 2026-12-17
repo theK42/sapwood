@@ -55,6 +55,17 @@ describe("a diff", () => {
     expect(diffProjects(p, p)).toEqual({ schema: [], sheets: [] });
   });
 
+  it("says an entity was given an ID where it had none, and the other way round", () => {
+    const s = start();
+    const p = s.project;
+    p.set(p.sheetId("W"), "B2", "");
+    const blank = Project.fromDoc(cloneDoc(p.doc));
+    p.set(p.sheetId("W"), "B2", "a");
+    const ids = (d: ReturnType<typeof diffProjects>) => d.sheets.flatMap((x) => x.entities.map((e) => [e.id, e.renamedFrom]));
+    expect(ids(diffProjects(blank, p))).toEqual([["a", ""]]);
+    expect(ids(diffProjects(p, blank))).toEqual([["", "a"]]);
+  });
+
   it("says what changed in the schema, and an entity removed", () => {
     const s = start();
     const before = Project.fromDoc(cloneDoc(s.project.doc));
