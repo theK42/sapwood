@@ -18,58 +18,36 @@
 //! listed among that cell's readers: they're found by looking along the row.
 
 use super::bind::{self, Bound, Formula, Rows, compile, rows_of};
-use super::book::{can_reach, Book, SheetN};
+use super::book::{can_reach, SheetN};
 use super::cx::{Collect, Corners, Ev, Ranges, RuleEntity, Unmet};
 use super::parse::{Code, number_to_col, parse};
-use super::time::{date_serial, duration_days, may_be_time};
+use super::sheets::{bad_text, field_kind, first_cols, Keys, Mixed, Readers, SHEET_BITS, Spill};
+pub use super::sheets::{Columns, Ent, Entry, FieldKind, Key, Names, Place, Sheets, TimeKind};
+use super::time::may_be_time;
 use super::value::*;
 use crate::axis::Ids;
 use crate::apply::{expand, plain, undo_all};
 use crate::doc::{AxisKind, Doc, Kind, Res, Sheet};
-use crate::grid::{Cells, Grid, Slot};
+use crate::grid::{Grid, Slot};
 use crate::json::{Json, Str};
 use crate::op::Op;
+use crate::paged::Paged;
 use crate::resolve::{FieldType, Resolved, sheet_layout};
 use crate::schema::Schema;
 use Scalar::{Bad, Blank, Bool, Num, Text};
 use indexmap::IndexSet;
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, OnceLock};
 
 /// The most cells one formula's array may spill into.
 const SPILL_LIMIT: usize = 100_000;
 /// Past this many changed cells, readers of changes are told "all" instead.
 const CHANGE_LIMIT: usize = 20_000;
-/// Readers of a cell kept in a list, past which a set.
-const SMALL_READERS: usize = 16;
 /// Saved values are of this engine: bump it with core's VALUES_VERSION.
 pub const VALUES_VERSION: u32 = 2;
 
 // ------------------------------------------------------------ keys
-
-/// A cell: its sheet's number, its column's and its row's.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub struct Key(u64);
-const ROW_BITS: u32 = 28;
-const COL_BITS: u32 = 17;
-const SHEET_BITS: u32 = 17;
-impl Key {
-    /// No cell's: a rule's.
-    pub const NONE: Key = Key(u64::MAX >> 2);
-    pub fn new(sheet: SheetN, row: u32, col: u32) -> Key {
-        Key((sheet as u64) << (ROW_BITS + COL_BITS) | (col as u64) << ROW_BITS | row as u64)
-    }
-    pub fn sheet(self) -> SheetN {
-        (self.0 >> (ROW_BITS + COL_BITS)) as u32 & ((1 << SHEET_BITS) - 1)
-    }
-    pub fn col(self) -> u32 {
-        (self.0 >> ROW_BITS) as u32 & ((1 << COL_BITS) - 1)
-    }
-    pub fn row(self) -> u32 {
-        self.0 as u32 & ((1 << ROW_BITS) - 1)
-    }
-}
 
 /// What a formula reads: a cell, an entity by its ID, a type's list of entities, or one field of all of them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -92,64 +70,6 @@ impl Dep {
     }
     fn as_cell(self) -> Option<Key> {
         (self.0 >> 62 == 0).then_some(Key(self.0))
-    }
-}
-
-/// Keys are numbers already spread over their bits by what they mean: one multiplication mixes them.
-#[derive(Default)]
-struct Mix(u64);
-impl Hasher for Mix {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, _: &[u8]) {
-        unreachable!("keys are numbers")
-    }
-    fn write_u64(&mut self, n: u64) {
-        let x = (n ^ self.0).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        self.0 = x ^ (x >> 32);
-    }
-}
-type Mixed = BuildHasherDefault<Mix>;
-type Keys = HashSet<Key, Mixed>;
-
-/// The formulas that read something: mostly one, or a few.
-enum Readers {
-    One(Key),
-    Few(Vec<Key>),
-    Many(Box<Keys>),
-}
-impl Readers {
-    fn add(&mut self, k: Key) {
-        match self {
-            Readers::One(x) if *x == k => {}
-            Readers::One(x) => *self = Readers::Few(vec![*x, k]),
-            Readers::Few(xs) if xs.contains(&k) => {}
-            Readers::Few(xs) if xs.len() < SMALL_READERS => xs.push(k),
-            Readers::Few(xs) => *self = Readers::Many(Box::new(xs.drain(..).chain([k]).collect())),
-            Readers::Many(xs) => drop(xs.insert(k)),
-        }
-    }
-    /// Whether any are left.
-    fn drop(&mut self, k: Key) -> bool {
-        match self {
-            Readers::One(x) => *x != k,
-            Readers::Few(xs) => {
-                xs.retain(|x| *x != k);
-                !xs.is_empty()
-            }
-            Readers::Many(xs) => {
-                xs.remove(&k);
-                !xs.is_empty()
-            }
-        }
-    }
-    fn each(&self, f: &mut impl FnMut(Key)) {
-        match self {
-            Readers::One(x) => f(*x),
-            Readers::Few(xs) => xs.iter().copied().for_each(f),
-            Readers::Many(xs) => xs.iter().copied().for_each(f),
-        }
     }
 }
 
@@ -229,65 +149,7 @@ impl Column {
     }
 }
 
-/// Each sheet's formulas and what they came to.
-#[derive(Default)]
-struct Kept {
-    /// Formulas' values, cells a formula's array spilled into, and the errors of text that's no formula.
-    values: Grid<Cells>,
-    /// By column number.
-    metas: HashMap<u32, Column>,
-}
-
-/// What an array spilled.
-struct Spill {
-    /// The cells, besides its own.
-    cells: Vec<Key>,
-    array: Arc<Table>,
-}
-
 // ------------------------------------------------------------ names and entities
-
-/// Numbers for names, given as they're met and kept for good.
-#[derive(Default)]
-pub struct Names {
-    of: hashbrown::HashMap<Str, u32>,
-    names: Vec<Str>,
-}
-impl Names {
-    pub fn find(&self, name: &str) -> Option<u32> {
-        self.of.get(name).copied()
-    }
-    pub fn number(&mut self, name: &str) -> u32 {
-        if let Some(n) = self.find(name) {
-            return n;
-        }
-        self.add(name.into())
-    }
-    /// The same, of a name to share if it's new.
-    pub fn number_of(&mut self, name: &Str) -> u32 {
-        self.find(name).unwrap_or_else(|| self.add(name.clone()))
-    }
-    /// Room for this many more.
-    pub fn reserve(&mut self, more: usize) {
-        self.of.reserve(more);
-        self.names.reserve(more);
-    }
-    pub fn len(&self) -> usize {
-        self.names.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
-    }
-    pub fn add(&mut self, name: Str) -> u32 {
-        let n = self.names.len() as u32;
-        self.names.push(name.clone());
-        self.of.insert(name, n);
-        n
-    }
-    pub fn name(&self, n: u32) -> &Str {
-        &self.names[n as usize]
-    }
-}
 
 /// Rows that may read differently than when a project last asked (project/validate.rs).
 #[derive(Default)]
@@ -309,15 +171,6 @@ impl ReadChanges {
     }
 }
 
-/// The entity on a row.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Ent {
-    pub id: Str,
-    /// Its ID in lower case, by number: IDs are unique regardless of case.
-    pub lower: u32,
-    pub ty: u32,
-}
-pub type Place = (SheetN, u32);
 #[derive(Default, Clone)]
 enum Places {
     #[default]
@@ -345,55 +198,6 @@ impl Places {
 /// A type's rows, by sheet, in document order.
 type TypeRows = Vec<(SheetN, Vec<u32>)>;
 
-/// How a field's literals read in formulas (§5.3): dates and durations as numbers; text-like
-/// fields (string, enum, ref, JSON) as typed, so "2d" in a string field stays text; anything else
-/// as an untyped cell would.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum FieldKind {
-    Date,
-    Duration,
-    Text,
-    Other,
-}
-fn field_kind(t: &FieldType) -> FieldKind {
-    match t {
-        FieldType::Simple(k) => match &**k {
-            "datetime" => FieldKind::Date,
-            "duration" => FieldKind::Duration,
-            "string" | "json" => FieldKind::Text,
-            _ => FieldKind::Other,
-        },
-        _ => FieldKind::Text,
-    }
-}
-/// What a number shows as.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum TimeKind {
-    Date,
-    Duration,
-}
-
-/// Which column holds each field of a type on a sheet with rows of it.
-#[derive(PartialEq, Debug)]
-struct Columns {
-    /// By field number; None for a field with no column of its own, which reads as blank.
-    of: HashMap<u32, Option<u32>>,
-    /// The other way: each column's fields, the first deciding how its literals read.
-    at: HashMap<u32, (Vec<u32>, FieldKind)>,
-}
-
-/// What a cell holds, to the formulas reading it.
-pub enum Entry {
-    None,
-    /// As formulas see it: a date or duration is a number.
-    Literal(Scalar),
-    Formula,
-    /// Formula text that didn't parse or bind.
-    Invalid,
-    /// Spilled into by the formula in this cell.
-    Spilled(Key),
-}
-
 /// The fields of a type that read differently in formulas under another schema.
 struct FieldsChanged {
     /// None: every one.
@@ -405,12 +209,13 @@ struct FieldsChanged {
 // ------------------------------------------------------------ the engine
 
 pub struct Engine {
-    /// The truth: every change is an op applied here, then followed below.
-    pub doc: Doc,
-    pub book: Book,
-    kept: Vec<Kept>,
+    /// The document, the truth: every change is an op applied there, then followed below. And what its cells come to.
+    pub sheets: Sheets,
+    /// By the sheet's number, then the column's: what's kept for each formula.
+    metas: Vec<HashMap<u32, Column>>,
     /// Formulas made ready, by their kept text's address (which the Arc keeps its own).
     compiled: HashMap<usize, (Arc<str>, Arc<Formula>)>,
+    /// Who reads anything but an entity by its ID (`Sheets.id_readers`).
     readers: HashMap<u64, Readers, Mixed>,
     /// Ranges by number, with the formulas reading them; free numbers are None.
     ranges: Vec<Option<RangeDep>>,
@@ -420,19 +225,12 @@ pub struct Engine {
     range_cols: HashMap<(SheetN, u32), HashSet<u32>>,
     sheet_ranges: HashMap<SheetN, HashSet<u32>>,
 
-    pub types: Names,
-    pub fields: Names,
-    /// Entities' IDs, in lower case.
-    pub ids: Names,
-    ents: Vec<Vec<Option<Ent>>>,
+    /// By the number of an ID in lower case: the rows with it.
     places: Vec<Places>,
     /// How many rows of each type each sheet holds.
     counts: HashMap<(SheetN, u32), usize>,
     /// Each type's rows, worked out when asked for, until they change.
     type_rows: Vec<OnceLock<Arc<TypeRows>>>,
-    columns: HashMap<(SheetN, u32), Columns>,
-    /// Each sheet's columns A and B as of when its entities were last read.
-    system_cols: HashMap<SheetN, [Option<u32>; 2]>,
     /// Field names some formula reads of entities, or has: made on first asking, then added to.
     names_read: Option<HashSet<Str>>,
 
@@ -442,8 +240,6 @@ pub struct Engine {
     /// Cells whose formulas' values were given, not worked out (`restore_values`).
     restoring: bool,
 
-    spills: HashMap<Key, Spill, Mixed>,
-    spilled: HashMap<Key, Key, Mixed>,
     /// Formulas whose result is an array where it may spill: they spill, or would.
     anchors: IndexSet<Key, Mixed>, // in order of arrival: the first may take the cells another wants
     /// How often each spilled in this recalculation: one that keeps changing what it reads is a cycle.
@@ -470,33 +266,25 @@ pub struct Engine {
     /// For the same: arrays don't spill, and show their first value.
     pub no_spills: bool,
 }
-
-/// A value as it's kept: an error as its code's number and what's said of it.
-fn bad_text(e: &FError) -> String {
-    let code = (b'A' + Code::ALL.iter().position(|c| *c == e.code).unwrap() as u8) as char;
-    match &e.detail {
-        None => code.to_string(),
-        Some(d) => format!("{code}{d}"),
+/// What it has its cells come to is read as its own.
+impl Deref for Engine {
+    type Target = Sheets;
+    fn deref(&self) -> &Sheets {
+        &self.sheets
     }
 }
-fn slot_value(s: Slot) -> Scalar {
-    match s {
-        Slot::Num(n) => Num(n),
-        Slot::Bool(b) => Bool(b),
-        Slot::Text(t) => Text(t.into()),
-        Slot::Bad(t) => Bad(FError { code: Code::ALL[(t.as_bytes()[0] - b'A') as usize], detail: (t.len() > 1).then(|| t[1..].into()) }),
-        Slot::Blank | Slot::Formula(..) => Blank,
+impl DerefMut for Engine {
+    fn deref_mut(&mut self) -> &mut Sheets {
+        &mut self.sheets
     }
 }
 
 impl Engine {
     /// Of a document, with everything to work out at the first `flush`.
     pub fn new(doc: Doc) -> Engine {
-        let book = Book::new(&doc);
         let mut e = Engine {
-            doc,
-            book,
-            kept: Vec::new(),
+            sheets: Sheets::new(doc),
+            metas: Vec::new(),
             compiled: HashMap::new(),
             readers: Default::default(),
             ranges: Vec::new(),
@@ -504,22 +292,14 @@ impl Engine {
             ranges_of: Default::default(),
             range_cols: HashMap::new(),
             sheet_ranges: HashMap::new(),
-            types: Names::default(),
-            fields: Names::default(),
-            ids: Names::default(),
-            ents: Vec::new(),
             places: Vec::new(),
             counts: HashMap::new(),
             type_rows: Vec::new(),
-            columns: HashMap::new(),
-            system_cols: HashMap::new(),
             names_read: None,
             pending: Vec::new(),
             dirty_rows: HashSet::new(),
             ents_dirty: true,
             restoring: false,
-            spills: Default::default(),
-            spilled: Default::default(),
             anchors: Default::default(),
             respills: Default::default(),
             fields_read: false,
@@ -547,7 +327,7 @@ impl Engine {
         for (row, col, slot) in s.cells.iter() {
             match slot {
                 Slot::Formula(..) => {
-                    self.kept[n as usize].metas.entry(col).or_default().make(row).stale = true;
+                    self.metas[n as usize].entry(col).or_default().make(row).stale = true;
                     self.pending.push(Key::new(n, row, col));
                 }
                 Slot::Bad(b) => {
@@ -560,13 +340,11 @@ impl Engine {
     }
     fn room_for(&mut self, n: SheetN) {
         assert!(n < 1 << SHEET_BITS, "too many sheets for one engine");
-        while self.kept.len() <= n as usize {
-            self.kept.push(Kept::default());
-            self.ents.push(Vec::new());
+        while self.metas.len() <= n as usize {
+            self.metas.push(HashMap::new());
+            self.values.push(Grid::default());
+            self.ents.push(Paged::default());
         }
-    }
-    fn schema(&self) -> &Resolved {
-        self.doc.schema.resolved()
     }
     fn number_types(&mut self) {
         let schema = self.doc.schema.clone();
@@ -576,36 +354,22 @@ impl Engine {
                 self.fields.number(&f.name);
             }
         }
-        self.type_rows.resize_with(self.types.names.len(), OnceLock::new);
+        self.type_rows.resize_with(self.types.len(), OnceLock::new);
     }
 
     // -------------------------------------------------------- reading
 
-    pub fn key_text(&self, k: Key) -> String {
-        let line = |a, n| self.book.line_id(&self.doc, k.sheet(), a, n);
-        format!("{}|{}|{}", self.book.id(k.sheet()), line(AxisKind::Row, k.row()), line(AxisKind::Col, k.col()))
-    }
-    /// A cell by its IDs.
-    pub fn key(&self, sheet: &str, row: &str, col: &str) -> Option<Key> {
-        let n = self.book.find(sheet)?;
-        let s = self.book.sheet(&self.doc, n);
-        Some(Key::new(n, s.rows.ids.find(row)?, s.cols.ids.find(col)?))
-    }
     fn meta(&self, k: Key) -> Option<&Meta> {
-        self.kept.get(k.sheet() as usize)?.metas.get(&k.col())?.get(k.row())
+        self.metas.get(k.sheet() as usize)?.get(&k.col())?.get(k.row())
     }
     fn meta_mut(&mut self, k: Key) -> Option<&mut Meta> {
-        self.kept.get_mut(k.sheet() as usize)?.metas.get_mut(&k.col())?.get_mut(k.row())
+        self.metas.get_mut(k.sheet() as usize)?.get_mut(&k.col())?.get_mut(k.row())
     }
     pub fn state(&self, k: Key) -> State {
         match self.meta(k) {
             Some(m) if m.stale => State::Stale { waiting: m.waiting },
             m => State::Fresh { uses_index: m.is_some_and(|m| m.uses_index) },
         }
-    }
-    /// A formula's value, a spilled cell's, or an invalid one's error.
-    pub fn stored(&self, k: Key) -> Scalar {
-        self.kept[k.sheet() as usize].values.get(k.row(), k.col()).map_or(Blank, slot_value)
     }
     fn store(&mut self, k: Key, v: &Scalar) {
         let err;
@@ -619,113 +383,19 @@ impl Engine {
                 Slot::Bad(&err)
             }
         };
-        self.kept[k.sheet() as usize].values.set(k.row(), k.col(), Some(slot));
+        self.values[k.sheet() as usize].set(k.row(), k.col(), Some(slot));
     }
     fn unstore(&mut self, k: Key) {
-        self.kept[k.sheet() as usize].values.set(k.row(), k.col(), None);
+        self.values[k.sheet() as usize].set(k.row(), k.col(), None);
     }
 
-    /// `s` is the cell's sheet.
-    pub fn entry(&self, s: &Sheet, k: Key) -> Entry {
-        match s.cells.get(k.row(), k.col()) {
-            Some(Slot::Num(n)) => Entry::Literal(Num(n)),
-            Some(Slot::Bool(b)) => Entry::Literal(Bool(b)),
-            Some(Slot::Text(t)) => Entry::Literal(match self.time_of(s, k, t) {
-                Some((n, _)) => Num(n),
-                None => Text(t.into()),
-            }),
-            Some(Slot::Formula(..)) => Entry::Formula,
-            Some(Slot::Bad(_)) => Entry::Invalid,
-            Some(Slot::Blank) | None => match self.spilled.get(&k) {
-                Some(a) if !self.spilled.is_empty() => Entry::Spilled(*a),
-                _ => Entry::None,
-            },
-        }
-    }
-    /// A formula, an invalid one, or a cell spilled into.
-    pub fn holds_result(&self, k: Key) -> bool {
-        self.book.get(&self.doc, k.sheet()).is_some_and(|s| !matches!(self.entry(s, k), Entry::None | Entry::Literal(_)))
-    }
-    pub fn spilled(&self, k: Key) -> Option<Arc<Table>> {
-        self.spills.get(&k).map(|s| s.array.clone())
-    }
-    /// A sheet's cells with something in them, spilled ones too.
-    pub fn held(&self, n: SheetN) -> Vec<Key> {
-        let s = self.book.sheet(&self.doc, n);
-        let spilled = self.spilled.keys().copied().filter(|k| k.sheet() == n && s.cells.get(k.row(), k.col()).is_none());
-        s.cells.iter().map(|(row, col, _)| Key::new(n, row, col)).chain(spilled).collect()
-    }
-    /// A cell's value as the grid has it: a date typed is its text.
-    pub fn value(&self, k: Key) -> Scalar {
-        let Some(s) = self.book.get(&self.doc, k.sheet()) else { return Blank };
-        match s.cells.get(k.row(), k.col()) {
-            Some(Slot::Formula(..) | Slot::Bad(_) | Slot::Blank) | None => self.stored(k),
-            Some(literal) => slot_value(literal),
-        }
-    }
-    /// The positions a range covers, from 1: its rows, then its columns.
-    pub fn spans(&self, sheet: SheetN, at: Corners) -> Option<((usize, usize), (usize, usize))> {
-        let (rows, cols) = (self.book.rows(&self.doc, sheet), self.book.cols(&self.doc, sheet));
-        let span = |p: &super::book::Positions, a: Option<u32>, b: Option<u32>| match (a, b) {
-            (Some(a), Some(b)) => p.span(a, b),
-            _ => Some((1, p.len())),
-        };
-        Some((span(rows, at[0], at[2])?, span(cols, at[1], at[3])?))
-    }
 
     // -------------------------------------------------------- dates and durations
 
-    /// How a cell's column reads a literal; None off any typed field.
-    pub fn literal_kind(&self, s: &Sheet, k: Key) -> Option<FieldKind> {
-        if s.kind != Kind::Data {
-            return None;
-        }
-        let sys = self.system_cols.get(&k.sheet()).copied().unwrap_or_default();
-        let sys = if sys == [None; 2] { first_cols(s) } else { sys };
-        if sys[0] == Some(k.col()) {
-            return Some(FieldKind::Text); // a type's name, or a comment
-        }
-        let e = self.ent(k.sheet(), k.row())?;
-        if sys[1] == Some(k.col()) {
-            return Some(FieldKind::Text); // an ID
-        }
-        self.columns.get(&(k.sheet(), e.ty))?.at.get(&k.col()).map(|c| c.1)
-    }
-    /// A literal's date or duration, if its column reads it as one.
-    pub fn time_of(&self, s: &Sheet, k: Key, t: &str) -> Option<(f64, TimeKind)> {
-        if !may_be_time(t) {
-            return None;
-        }
-        let kind = self.literal_kind(s, k);
-        if kind == Some(FieldKind::Text) {
-            return None;
-        }
-        let date = || date_serial(t).map(|n| (n, TimeKind::Date));
-        let duration = || duration_days(t).map(|n| (n, TimeKind::Duration));
-        match kind {
-            Some(FieldKind::Duration) => duration(),
-            Some(FieldKind::Date) => date(),
-            _ => date().or_else(duration),
-        }
-    }
 
-    /// A field read by name (`ENTITY(x).start`): a date or a duration if it is one in the types
-    /// that have it, on some sheet; a date if they differ.
-    pub fn field_time(&self, field: &str) -> Option<TimeKind> {
-        let f = self.fields.find(field)?;
-        let has = |(&(_, ty), c): (&(SheetN, u32), &Columns)| {
-            c.of.contains_key(&f).then(|| self.schema().types.get(self.types.name(ty))?.named(field).map(|f| field_kind(&f.ty)))?
-        };
-        let kinds: Vec<FieldKind> = self.columns.iter().filter_map(has).collect();
-        let one = |k, t| kinds.contains(&k).then_some(t);
-        one(FieldKind::Date, TimeKind::Date).or(one(FieldKind::Duration, TimeKind::Duration))
-    }
 
     // -------------------------------------------------------- entities, read
 
-    pub fn ent(&self, sheet: SheetN, row: u32) -> Option<&Ent> {
-        self.ents.get(sheet as usize)?.get(row as usize)?.as_ref()
-    }
     /// Where an ID (in lower case, by number) is.
     pub fn places(&self, lower: u32) -> &[Place] {
         self.places.get(lower as usize).map_or(&[], Places::list)
@@ -737,11 +407,6 @@ impl Engine {
     }
     pub fn first_in_document(&self, at: &[Place]) -> Place {
         *at.iter().min_by_key(|(s, r)| (self.book.tab(*s), self.book.rows(&self.doc, *s).pos(*r).unwrap_or(usize::MAX))).expect("a place")
-    }
-    /// A field's column on a sheet with rows of its type: None if the type has no such field,
-    /// Some(None) if the field has no column of its own there.
-    pub fn field_column(&self, sheet: SheetN, ty: u32, field: &str) -> Option<Option<u32>> {
-        self.columns.get(&(sheet, ty))?.of.get(&self.fields.find(field)?).copied()
     }
     /// A type's rows, in document order.
     pub fn rows_of_type(&self, ty: u32) -> Arc<TypeRows> {
@@ -831,7 +496,7 @@ impl Engine {
             Op::CreateSheet { sheet, .. } => self.sheet_made(sheet),
             Op::RemoveSheet { .. } => self.sheets_changed(),
             Op::OrderSheet { .. } | Op::OrderPack { .. } => {
-                self.book.sheets_changed(&self.doc);
+                self.sheets.reordered();
                 self.ents_dirty = true; // types' entities are in the sheets' order
                 self.sheets_changed();
             }
@@ -913,7 +578,7 @@ impl Engine {
                 return; // it has no content to clear
             }
             self.pending.push(a);
-            self.spilled.remove(&k);
+            Arc::make_mut(&mut self.spilled).remove(&k);
             self.unstore(k);
         }
         if self.anchors.shift_remove(&k) {
@@ -924,7 +589,7 @@ impl Engine {
         self.note_changed(k);
         match slot {
             Some(Slot::Formula(t, _)) => {
-                let m = self.kept[k.sheet() as usize].metas.entry(k.col()).or_default().make(k.row());
+                let m = self.metas[k.sheet() as usize].entry(k.col()).or_default().make(k.row());
                 m.stale = true;
                 if let Some(names) = &mut self.names_read {
                     note_fields(t, names);
@@ -991,7 +656,7 @@ impl Engine {
             self.index_ranges_again(n);
             let now = first_cols(&s);
             if self.system_cols.get(&n) != Some(&now) {
-                let was = self.system_cols.insert(n, now).unwrap_or_default();
+                let was = Arc::make_mut(&mut self.system_cols).insert(n, now).unwrap_or_default();
                 // Formulas in a type or ID column have rules of their own (`column_rules`).
                 was.into_iter().chain(now).flatten().collect::<HashSet<u32>>().into_iter().for_each(|c| self.push_column(n, c));
                 self.dirty_rows.extend(s.rows.iter_live().map(|r| (n, r)));
@@ -1006,7 +671,7 @@ impl Engine {
 
     /// The cells in these rows or columns.
     fn cells_on(&self, n: SheetN, s: &Sheet, axis: AxisKind, lines: &[u32], out: &mut Vec<Key>) {
-        let values = &self.kept[n as usize].values;
+        let values = &self.values[n as usize];
         for &l in lines {
             if axis == AxisKind::Row {
                 out.extend(s.cells.in_row(l).map(|(c, _)| Key::new(n, l, c)));
@@ -1047,14 +712,14 @@ impl Engine {
     fn sheet_made(&mut self, id: &str) {
         let n = self.book.number(id);
         let was = self.book.take_gone(n);
-        self.book.sheets_changed(&self.doc);
+        self.sheets.reordered();
         self.book.moved(n, AxisKind::Row);
         self.book.moved(n, AxisKind::Col);
         self.room_for(n);
         self.renumber(n, &was);
         self.sheets_changed();
         let s = self.book.sheet(&self.doc, n).clone();
-        self.system_cols.insert(n, first_cols(&s));
+        Arc::make_mut(&mut self.system_cols).insert(n, first_cols(&s));
         if !s.rows.is_empty() || !s.cols.is_empty() {
             self.load(n, &s);
             // As edits, so formulas that read it are told.
@@ -1090,7 +755,8 @@ impl Engine {
         }
         drop(s);
         self.compiled.clear(); // they have columns by number
-        let mut line = |axis: AxisKind, i: u32| self.book.line(&mut self.doc, n, axis, was[(axis == AxisKind::Col) as usize].id(i));
+        let Sheets { doc, book, .. } = &mut self.sheets;
+        let mut line = |axis: AxisKind, i: u32| book.line(doc, n, axis, was[(axis == AxisKind::Col) as usize].id(i));
         for r in self.ranges.iter_mut().flatten().filter(|r| r.sheet == n) {
             for (i, at) in r.at.iter_mut().enumerate() {
                 *at = at.map(|x| line(if i.is_multiple_of(2) { AxisKind::Row } else { AxisKind::Col }, x));
@@ -1100,7 +766,7 @@ impl Engine {
         let next: HashMap<u64, u64> = cells.into_iter().map(|k| (k.0, Key::new(n, line(AxisKind::Row, k.row()), line(AxisKind::Col, k.col())).0)).collect();
         let moved: Vec<(u64, Readers)> = next.iter().map(|(a, b)| (*b, self.readers.remove(a).expect("readers"))).collect();
         self.readers.extend(moved);
-        let reads = self.kept.iter_mut().flat_map(|k| k.metas.values_mut()).flat_map(|c| c.0.iter_mut().flatten()).flat_map(|b| b.iter_mut());
+        let reads = self.metas.iter_mut().flat_map(|m| m.values_mut()).flat_map(|c| c.0.iter_mut().flatten()).flat_map(|b| b.iter_mut());
         let renumber = |d: &mut Dep| d.0 = next.get(&d.0).copied().unwrap_or(d.0);
         for m in reads {
             match &mut m.reads {
@@ -1126,8 +792,8 @@ impl Engine {
         for set in [&mut self.positional, &mut self.sheet_readers, &mut self.text_readers] {
             set.retain(|k| k.sheet() != n);
         }
-        self.spills.retain(|k, _| k.sheet() != n);
-        self.spilled.retain(|k, _| k.sheet() != n);
+        Arc::make_mut(&mut self.spills).retain(|k, _| k.sheet() != n);
+        Arc::make_mut(&mut self.spilled).retain(|k, _| k.sheet() != n);
         self.spill_room.retain(|k, _| k.sheet() != n);
         self.pending.retain(|k| k.sheet() != n);
         let readers = self.readers_of_sheet(n);
@@ -1142,16 +808,17 @@ impl Engine {
             }
         }
         self.pending.append(&mut told);
-        self.kept[n as usize] = Kept::default();
-        self.ents[n as usize] = Vec::new();
-        self.system_cols.remove(&n);
+        self.metas[n as usize] = HashMap::new();
+        self.values[n as usize] = Grid::default();
+        self.ents[n as usize] = Paged::default();
+        Arc::make_mut(&mut self.system_cols).remove(&n);
         self.book.going(n, s);
-        self.book.sheets_changed(&self.doc);
+        self.sheets.reordered();
     }
 
     /// Sheets or packs came, went, or were renamed or put in another order: SHEET and SHEETS read again.
     fn sheets_changed(&mut self) {
-        self.book.sheets_changed(&self.doc);
+        self.sheets.reordered();
         self.pending.extend(self.sheet_readers.iter().chain(&self.text_readers));
     }
     fn every_formula(&self) -> impl Iterator<Item = Key> {
@@ -1241,7 +908,7 @@ impl Engine {
         let names = self.names_read.get_or_insert_with(|| {
             let mut names = HashSet::new();
             let mut last = 0;
-            for s in self.doc.sheets.values() {
+            for s in self.sheets.doc.sheets.values() {
                 for (_, _, x) in s.cells.iter() {
                     if let Slot::Formula(t, _) = x
                         && t.as_ptr() as usize != last
@@ -1293,10 +960,10 @@ impl Engine {
         let types: Vec<u32> = self.counts.keys().filter(|(s, _)| *s == n).map(|(_, t)| *t).collect();
         for ty in types {
             let Some(next) = self.columns_for(n, ty) else {
-                self.columns.remove(&(n, ty));
+                Arc::make_mut(&mut self.columns).remove(&(n, ty));
                 continue;
             };
-            let Some(old) = self.columns.insert((n, ty), next) else { continue };
+            let Some(old) = Arc::make_mut(&mut self.columns).insert((n, ty), next) else { continue };
             let new = &self.columns[&(n, ty)];
             if old == *new {
                 continue;
@@ -1332,10 +999,13 @@ impl Engine {
 
     // -------------------------------------------------------- waking readers
 
+    fn readers(&self, d: Dep) -> Option<&Readers> {
+        if d.0 & FIELD == ENTITY { self.id_readers.get((d.0 ^ ENTITY) as usize) } else { self.readers.get(&d.0) }
+    }
     fn wake(&mut self, d: Dep) {
-        if let Some(r) = self.readers.get(&d.0) {
-            r.each(&mut |k| self.pending.push(k));
-        }
+        let mut out = std::mem::take(&mut self.pending);
+        self.readers_into(d, &mut out);
+        self.pending = out;
     }
     /// The formulas reading an entity that name one of these fields (None: any).
     fn wake_entity(&mut self, lower: u32, fields: Option<&HashSet<Str>>) {
@@ -1343,9 +1013,7 @@ impl Engine {
             return;
         }
         let mut readers = Vec::new();
-        if let Some(r) = self.readers.get(&Dep::entity(lower).0) {
-            r.each(&mut |k| readers.push(k));
-        }
+        self.readers_into(Dep::entity(lower), &mut readers);
         for k in readers {
             if fields.is_none_or(|fs| self.formula(k).is_some_and(|f| f.0.fields.iter().any(|x| fs.contains(x)))) {
                 self.pending.push(k);
@@ -1354,7 +1022,7 @@ impl Engine {
     }
     /// The literals in a row that may read as a date or duration: they change with the row's type.
     fn push_times(&mut self, n: SheetN, row: u32, into: Option<&mut Vec<Key>>) {
-        let Some(s) = self.book.get(&self.doc, n) else { return };
+        let Some(s) = self.sheets.book.get(&self.sheets.doc, n) else { return };
         let times = s.cells.in_row(row).filter(|(_, x)| matches!(x, Slot::Text(t) if may_be_time(t))).map(|(c, _)| Key::new(n, row, c));
         into.unwrap_or(&mut self.pending).extend(times);
     }
@@ -1364,8 +1032,8 @@ impl Engine {
         if let Some(r) = self.readers.get(&Dep::cell(k).0) {
             r.each(f);
         }
-        let Some(kept) = self.kept.get(k.sheet() as usize) else { return };
-        for (&c, col) in &kept.metas {
+        let Some(metas) = self.metas.get(k.sheet() as usize) else { return };
+        for (&c, col) in metas {
             if col.get(k.row()).is_some_and(|m| m.reads.list().contains(&Dep::cell(k))) {
                 f(Key::new(k.sheet(), k.row(), c));
             }
@@ -1382,7 +1050,7 @@ impl Engine {
         let f = match self.compiled.get(&at) {
             Some((_, f)) => f.clone(),
             None => {
-                let f = Arc::new(compile(t, &mut (&mut self.doc, &mut self.book)));
+                let f = Arc::new(compile(t, &mut (&mut self.sheets.doc, &mut self.sheets.book)));
                 if self.compiled.len() > 100_000 {
                     self.compiled.clear();
                 }
@@ -1390,7 +1058,7 @@ impl Engine {
                 f
             }
         };
-        let rows = rows_of(&f, others, k.row(), &mut (&mut self.doc, &mut self.book));
+        let rows = rows_of(&f, others, k.row(), &mut (&mut self.sheets.doc, &mut self.sheets.book));
         Some((f, rows))
     }
 
@@ -1432,7 +1100,9 @@ impl Engine {
         // One on the formula's own row isn't listed: each_reader looks along it.
         let listed = |d: &&Dep| d.as_cell().is_none_or(|c| c.sheet() != k.sheet() || c.row() != k.row());
         for d in had.list().iter().filter(listed) {
-            if let std::collections::hash_map::Entry::Occupied(mut e) = self.readers.entry(d.0)
+            if d.0 & FIELD == ENTITY {
+                self.id_readers.at_mut((d.0 ^ ENTITY) as usize).drop(k);
+            } else if let std::collections::hash_map::Entry::Occupied(mut e) = self.readers.entry(d.0)
                 && !e.get_mut().drop(k)
             {
                 e.remove();
@@ -1440,7 +1110,13 @@ impl Engine {
         }
         for d in deps.iter().filter(listed) {
             self.fields_read |= d.0 >= FIELD;
-            self.readers.entry(d.0).and_modify(|r| r.add(k)).or_insert(Readers::One(k));
+            if d.0 & FIELD == ENTITY {
+                let i = (d.0 ^ ENTITY) as usize;
+                self.id_readers.grow(i + 1);
+                self.id_readers.at_mut(i).add(k);
+            } else {
+                self.readers.entry(d.0).or_default().add(k);
+            }
         }
     }
 
@@ -1759,7 +1435,7 @@ impl Engine {
     }
     fn type_number(&mut self, t: &str) -> u32 {
         let n = self.types.number(t);
-        self.type_rows.resize_with(self.types.names.len(), OnceLock::new);
+        self.type_rows.resize_with(self.types.len(), OnceLock::new);
         n
     }
 
@@ -1929,14 +1605,14 @@ impl Engine {
         };
         let mut changed = Vec::new();
         for (&t, v) in cells.iter().zip(&arr.cells).skip(1) {
-            if self.spilled.insert(t, k).is_some() && self.stored(t).same(v) {
+            if Arc::make_mut(&mut self.spilled).insert(t, k).is_some() && self.stored(t).same(v) {
                 continue;
             }
             self.store(t, v);
             changed.push(t);
             self.note_changed(t);
         }
-        let old = self.spills.remove(&k).map(|s| s.cells).unwrap_or_default();
+        let old = Arc::make_mut(&mut self.spills).remove(&k).map(|s| s.cells).unwrap_or_default();
         if !old.is_empty() {
             let next: Keys = cells.iter().copied().collect();
             for t in old.into_iter().filter(|t| !next.contains(t)) {
@@ -1944,19 +1620,19 @@ impl Engine {
                 changed.push(t);
             }
         }
-        self.spills.insert(k, Spill { cells: cells[1..].to_vec(), array: arr.clone() });
+        Arc::make_mut(&mut self.spills).insert(k, Spill { cells: cells[1..].to_vec(), array: arr.clone() });
         (arr.cells[0].clone(), changed)
     }
     fn take_back(&mut self, t: Key, from: Key) {
         if self.spilled.get(&t) == Some(&from) {
-            self.spilled.remove(&t);
+            Arc::make_mut(&mut self.spilled).remove(&t);
             self.unstore(t);
             self.note_changed(t);
         }
     }
     /// A formula's spill taken back (it no longer makes an array, or can't spill it). The cells that were in it.
     fn unspill(&mut self, k: Key) -> Vec<Key> {
-        let cells = self.spills.remove(&k).map(|s| s.cells).unwrap_or_default();
+        let cells = Arc::make_mut(&mut self.spills).remove(&k).map(|s| s.cells).unwrap_or_default();
         cells.iter().for_each(|&t| self.take_back(t, k));
         cells
     }
@@ -1990,10 +1666,7 @@ impl Engine {
         let low = lower(&id);
         let lower = match self.ids.find(&low) {
             Some(n) => n,
-            None => {
-                let name = if *low == *id { id.clone() } else { low.as_ref().into() };
-                self.ids.add(name)
-            }
+            None => self.ids.number(&low),
         };
         Some(Ent { id, lower, ty })
     }
@@ -2002,9 +1675,9 @@ impl Engine {
         let ents = &mut self.ents[n as usize];
         if ents.len() <= row as usize {
             now.as_ref()?;
-            ents.resize(row as usize + 1, None);
+            ents.grow(row as usize + 1);
         }
-        let old = std::mem::replace(&mut ents[row as usize], now.clone());
+        let old = std::mem::replace(ents.at_mut(row as usize), now.clone());
         if let Some(o) = &old {
             let left = self.places(o.lower).iter().copied().filter(|p| *p != (n, row)).collect();
             self.places[o.lower as usize].set(left);
@@ -2012,7 +1685,7 @@ impl Engine {
             *c -= 1;
             if *c == 0 {
                 self.counts.remove(&(n, o.ty));
-                self.columns.remove(&(n, o.ty));
+                Arc::make_mut(&mut self.columns).remove(&(n, o.ty));
             }
         }
         if let Some(e) = &now {
@@ -2026,7 +1699,7 @@ impl Engine {
             if !self.columns.contains_key(&(n, e.ty))
                 && let Some(c) = self.columns_for(n, e.ty)
             {
-                self.columns.insert((n, e.ty), c);
+                Arc::make_mut(&mut self.columns).insert((n, e.ty), c);
             }
         }
         // Where only the ID changed, the type's rows stand.
@@ -2038,7 +1711,7 @@ impl Engine {
         old
     }
     fn readers_into(&self, d: Dep, out: &mut Vec<Key>) {
-        if let Some(r) = self.readers.get(&d.0) {
+        if let Some(r) = self.readers(d) {
             r.each(&mut |k| out.push(k));
         }
     }
@@ -2083,7 +1756,7 @@ impl Engine {
         let sheets: Vec<(SheetN, Arc<Sheet>)> = self.doc.sheets.iter().map(|(id, s)| (self.book.find(id).expect("a sheet"), s.clone())).collect();
         for (n, s) in sheets {
             self.room_for(n);
-            self.system_cols.insert(n, first_cols(&s));
+            Arc::make_mut(&mut self.system_cols).insert(n, first_cols(&s));
             if s.kind == Kind::Data {
                 let len = self.ents[n as usize].len() as u32;
                 rows.extend((0..s.rows.ids.len() as u32).filter(|&r| s.rows.live(r) || (r < len && self.ent(n, r).is_some())).map(|r| (n, r)));
@@ -2119,22 +1792,6 @@ impl Engine {
     pub fn spill_needs(&self, k: Key) -> Option<(usize, usize)> {
         self.spill_room.get(&k).copied()
     }
-    /// The spill a cell is part of: where its formula is, and how many rows and columns. None for an array of one cell.
-    pub fn spill_area(&self, k: Key) -> Option<(Key, usize, usize)> {
-        let a = self.spilled.get(&k).copied().unwrap_or(k);
-        self.spills.get(&a).filter(|s| !s.cells.is_empty()).map(|s| (a, s.array.h, s.array.w))
-    }
-    /// The formulas that read an entity by its ID, ignoring case.
-    pub fn readers_of_id(&self, id: &str) -> Vec<Key> {
-        let mut out = Vec::new();
-        if let Some(n) = self.ids.find(&id.to_lowercase()) {
-            self.readers_into(Dep::entity(n), &mut out);
-        }
-        out
-    }
-    pub fn formula_text(&self, k: Key) -> Option<String> {
-        bind::formula_text(&self.doc, &self.book, k.sheet(), k.row(), k.col())
-    }
     /// What a cell's formula reads, and the formulas that read the cell, for the debug command line.
     pub fn graph(&self, k: Key) -> Json {
         let mut readers = Vec::new();
@@ -2147,7 +1804,7 @@ impl Engine {
             let n = d.0 & (u64::MAX >> 2);
             match d.0 >> 62 {
                 0 => cells.push(Json::from(self.key_text(Key(d.0)))),
-                1 => other.push(Json::from(format!("entity {}", self.ids.name(n as u32)))),
+                1 => other.push(Json::from(format!("entity {}", self.ids.id(n as u32)))),
                 2 => other.push(Json::from(format!("every {}", self.types.name(n as u32)))),
                 _ => other.push(Json::from(format!("every {}'s {}", self.types.name((n >> 31) as u32), self.fields.name((n & 0x7fff_ffff) as u32)))),
             }
@@ -2202,7 +1859,7 @@ impl Engine {
                 let x = d.0 & (u64::MAX >> 2);
                 match d.0 >> 62 {
                     0 => cells.push(self.key_text(Key(d.0)).into()),
-                    1 => watch[0].push(self.ids.name(x as u32).into()),
+                    1 => watch[0].push(self.ids.id(x as u32).into()),
                     2 => watch[1].push(self.types.name(x as u32).into()),
                     _ => watch[2].push(format!("{}\0{}", self.types.name((x >> 31) as u32), self.fields.name((x & 0x7fff_ffff) as u32)).into()),
                 }
@@ -2250,7 +1907,8 @@ impl Engine {
         for c in cells.iter().filter_map(Json::str) {
             let mut p = c.split('|');
             let (sheet, row, col) = (self.book.number(p.next()?), p.next()?, p.next()?);
-            let (row, col) = (self.book.line(&mut self.doc, sheet, AxisKind::Row, row), self.book.line(&mut self.doc, sheet, AxisKind::Col, col));
+            let Sheets { doc, book, .. } = &mut self.sheets;
+            let (row, col) = (book.line(doc, sheet, AxisKind::Row, row), book.line(doc, sheet, AxisKind::Col, col));
             self.room_for(sheet);
             deps.push(Dep::cell(Key::new(sheet, row, col)));
         }
@@ -2272,11 +1930,6 @@ impl Engine {
     }
 }
 
-/// The first two columns not deleted.
-fn first_cols(s: &Sheet) -> [Option<u32>; 2] {
-    let mut live = s.cols.iter_live();
-    [live.next(), live.next()]
-}
 /// The error formula text that's no formula shows.
 fn invalid(content: &str) -> Scalar {
     let j = Json::parse(content).expect("a content's JSON");

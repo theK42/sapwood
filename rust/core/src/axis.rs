@@ -37,6 +37,11 @@ impl IdTable {
     fn find(&self, id: &str) -> Option<usize> {
         self.of.find(hash(id), |&i| self.at(i as usize) == id).map(|&i| i as usize)
     }
+    fn reserve(&mut self, more: usize) {
+        let IdTable { text, ends, of } = self;
+        ends.reserve(more);
+        of.reserve(more, |&j| hash(&text[if j == 0 { 0 } else { ends[j as usize - 1] as usize }..ends[j as usize] as usize]));
+    }
     fn push(&mut self, id: &str) {
         let i = self.ends.len() as u32;
         self.text.push_str(id);
@@ -92,6 +97,12 @@ impl Ids {
             None => Arc::make_mut(&mut self.recent).push(id),
         }
         n
+    }
+    /// Room for this many more, if nothing else has these.
+    pub fn reserve(&mut self, more: usize) {
+        if let Some(b) = Arc::get_mut(&mut self.base) {
+            b.reserve(more);
+        }
     }
     /// Versions of one sheet: where a part of it is still shared between them, its numbers mean the same IDs.
     pub fn related(&self, o: &Ids) -> bool {

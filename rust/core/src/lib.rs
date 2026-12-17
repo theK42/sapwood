@@ -9,6 +9,7 @@ pub mod grid;
 pub mod json;
 pub mod lines;
 pub mod op;
+pub mod paged;
 pub mod project;
 pub mod rebase;
 pub mod reconcile;

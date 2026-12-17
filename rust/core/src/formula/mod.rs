@@ -25,6 +25,7 @@ pub mod parse;
 pub mod precise;
 pub mod samples;
 pub mod shapes;
+pub mod sheets;
 pub mod stats;
 pub mod textfns;
 pub mod time;

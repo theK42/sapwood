@@ -64,12 +64,13 @@ impl Positions {
     }
 }
 
+#[derive(Clone)]
 struct At {
     id: Str,
     /// Its place among the document's sheets, if it's there.
     index: Option<usize>,
-    rows: OnceLock<Positions>,
-    cols: OnceLock<Positions>,
+    rows: OnceLock<Arc<Positions>>,
+    cols: OnceLock<Arc<Positions>>,
     /// The last number used in a new row's or column's ID.
     counters: [u64; 2],
     /// While it's gone, the numbers its rows and columns had, and those formulas have named since.
@@ -79,11 +80,11 @@ struct At {
 /// Sheets by pack and name in lower case.
 type Names = HashMap<Str, HashMap<String, SheetN>>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Book {
-    numbers: HashMap<Str, SheetN>,
+    numbers: Arc<HashMap<Str, SheetN>>,
     sheets: Vec<At>,
-    names: OnceLock<Names>,
+    names: OnceLock<Arc<Names>>,
     /// Goes into new rows' and columns' IDs, so those two writers make at once differ.
     pub salt: String,
 }
@@ -120,7 +121,7 @@ impl Book {
         }
         let (n, id) = (self.sheets.len() as SheetN, Str::from(id));
         self.sheets.push(At { id: id.clone(), index: None, rows: OnceLock::new(), cols: OnceLock::new(), counters: [0; 2], gone: Default::default() });
-        self.numbers.insert(id, n);
+        Arc::make_mut(&mut self.numbers).insert(id, n);
         n
     }
     pub fn find(&self, id: &str) -> Option<SheetN> {
@@ -154,10 +155,10 @@ impl Book {
         doc.sheets.get_index_mut(self.sheets[n as usize].index?).map(|(_, s)| s)
     }
     pub fn rows(&self, doc: &Doc, n: SheetN) -> &Positions {
-        self.sheets[n as usize].rows.get_or_init(|| self.get(doc, n).map(|s| Positions::of(&s.rows)).unwrap_or_default())
+        self.sheets[n as usize].rows.get_or_init(|| self.get(doc, n).map(|s| Positions::of(&s.rows)).unwrap_or_default().into())
     }
     pub fn cols(&self, doc: &Doc, n: SheetN) -> &Positions {
-        self.sheets[n as usize].cols.get_or_init(|| self.get(doc, n).map(|s| Positions::of(&s.cols)).unwrap_or_default())
+        self.sheets[n as usize].cols.get_or_init(|| self.get(doc, n).map(|s| Positions::of(&s.cols)).unwrap_or_default().into())
     }
 
     /// A sheet is going: its rows' and columns' numbers are kept, for what formulas still say of them.
@@ -208,7 +209,7 @@ impl Book {
             for (id, s) in &doc.sheets {
                 out.entry(s.pack.clone()).or_default().entry(s.name.to_lowercase()).or_insert(self.numbers[id]);
             }
-            out
+            out.into()
         });
         names.get(pack)?.get(&name.to_lowercase()).copied()
     }

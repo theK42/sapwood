@@ -10,139 +10,50 @@ use super::condition::Condition;
 use super::json_schema;
 use super::overrides::{Override, basis_of, is_stale, main_row, row_condition, same_row_condition, source_text, stale_message, translation_value, unsettled, value_basis};
 use super::read::{Entity, Entry, Reader, Row, SingletonEntry};
+use super::records::{Few, NONE, Rec, Records, RefKind};
 use super::values::{FieldValue, datetime, duration};
 use super::{At, Issue, View};
 use crate::doc::{Kind, Sheet};
 use crate::formula::book::{SheetN, can_reach, pack_name, root};
 use crate::formula::cx::RuleEntity;
-use crate::formula::engine::{Engine, Key, Names, Place, ReadChanges};
+use crate::formula::engine::{Engine, Key, Place, ReadChanges};
 use crate::formula::js;
 use crate::formula::time::iso_ms;
 use crate::formula::value::{Scalar, Value};
 use crate::grid::Slot;
 use crate::json::{Json, Str};
 use crate::lines::each;
+use crate::paged::Paged;
 use crate::resolve::{Field, FieldType, Resolved, RowClass, read_row};
 use crate::schema::Schema;
 use crate::schema_issues::schema_issues;
 use crate::text::{js_space, js_trim, name_char};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::sync::Arc;
-
-const NONE: u32 = u32::MAX;
 
 // ------------------------------------------------------------ what's kept
 
-/// A row's entity, as others see it.
-#[derive(Clone, Default, Debug)]
-struct Rec {
-    /// Whether the row holds one.
-    there: bool,
-    active: bool,
-    /// The ID's formula uses ROW() or COLUMN().
-    positional: bool,
-    ty: u32,
-    /// Its ID's number (NONE for none).
-    id: u32,
-    /// An override row's condition as written (§15.3): `id` is its entity's.
-    cond: Option<Str>,
-    /// The IDs it refers to, each with what the field says of it (`Held.kinds`).
-    refs: Box<[(u32, u32)]>,
-}
-
-/// IDs as written, by number, each knowing its number in lower case.
-#[derive(Default)]
-struct Ids {
-    names: Names,
-    /// For each: the number its entities are listed under.
-    low: Vec<u32>,
-    lows: Names,
-    /// By the number in lower case: the rows with the ID, active or not.
-    rows: Vec<Few>,
-}
-impl Ids {
-    /// Room for this many more.
-    fn reserve(&mut self, more: usize) {
-        self.names.reserve(more);
-        self.low.reserve(more);
-        self.lows.reserve(more);
-        self.rows.reserve(more);
-    }
-    fn number(&mut self, id: &Str) -> u32 {
-        if let Some(n) = self.names.find(id) {
-            return n;
-        }
-        let n = self.names.add(id.clone());
-        let lower = id.to_lowercase();
-        let low = if lower == **id { self.lows.number_of(id) } else { self.lows.number(&lower) };
-        self.low.push(low);
-        if self.rows.len() <= low as usize {
-            self.rows.push(Few::None);
-        }
-        n
-    }
-}
-
-/// A few rows: most IDs are used once.
-#[derive(Default)]
-enum Few {
-    #[default]
-    None,
-    One(Place),
-    Many(Box<IndexSet<Place>>),
-}
-impl Few {
-    fn list(&self) -> Vec<Place> {
-        match self {
-            Few::None => Vec::new(),
-            Few::One(p) => vec![*p],
-            Few::Many(l) => l.iter().copied().collect(),
-        }
-    }
-    fn add(&mut self, p: Place) {
-        match self {
-            Few::None => *self = Few::One(p),
-            Few::One(q) => *self = Few::Many(Box::new(IndexSet::from([*q, p]))),
-            Few::Many(l) => drop(l.insert(p)),
-        }
-    }
-    fn remove(&mut self, p: Place) {
-        match self {
-            Few::One(q) if *q == p => *self = Few::None,
-            Few::Many(l) => {
-                l.swap_remove(&p);
-                if l.len() == 1 {
-                    *self = Few::One(l[0]);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// What a ref's field says of it: the types it may point at, and whether at descendant packs.
-type RefKind = (Option<Vec<Str>>, bool);
 type Issues = HashMap<Place, Vec<Issue>>;
 
 pub struct Held {
     /// The schema it was last brought up to date under.
     schema: Arc<Schema>,
     schema_issues: Vec<Issue>,
-    ids: Ids,
-    types: Names,
-    kinds: IndexSet<RefKind>,
-    /// By the sheet's number, then the row's.
-    recs: Vec<Vec<Rec>>,
+    pub records: Records,
     /// Issues found reading rows.
     read: Issues,
     /// Entities' own values'.
     own: Issues,
     id_issues: Issues,
     ref_issues: Issues,
-    /// Rows in singleton blocks.
-    blocks: HashMap<SheetN, HashSet<u32>>,
-    singletons: HashMap<SheetN, (Vec<SingletonEntry>, Vec<Issue>)>,
+}
+impl Deref for Held {
+    type Target = Records;
+    fn deref(&self) -> &Records {
+        &self.records
+    }
 }
 
 impl Held {
@@ -150,16 +61,11 @@ impl Held {
         let mut h = Held {
             schema: schema.clone(),
             schema_issues: Vec::new(),
-            ids: Ids::default(),
-            types: Names::default(),
-            kinds: IndexSet::new(),
-            recs: Vec::new(),
+            records: Records::default(),
             read: Issues::new(),
             own: Issues::new(),
             id_issues: Issues::new(),
             ref_issues: Issues::new(),
-            blocks: HashMap::new(),
-            singletons: HashMap::new(),
         };
         h.check_schema();
         h
@@ -167,48 +73,6 @@ impl Held {
     fn check_schema(&mut self) {
         let say = |i: crate::schema_issues::SchemaIssue| Issue { warning: false, code: "schema", message: format!("{}: {}", i.path, i.message), at: None, also: Vec::new() };
         self.schema_issues = schema_issues(&self.schema).into_iter().map(say).collect();
-    }
-    fn rec(&self, p: Place) -> Option<&Rec> {
-        self.recs.get(p.0 as usize)?.get(p.1 as usize).filter(|r| r.there)
-    }
-    fn id(&self, r: &Rec) -> Option<&Str> {
-        (r.id != NONE).then(|| self.ids.names.name(r.id))
-    }
-    fn ty(&self, r: &Rec) -> &Str {
-        self.types.name(r.ty)
-    }
-    /// The entities with an ID, ignoring case, in the document's order.
-    fn with_id(&self, v: &View, id: &str) -> Vec<(Place, &Rec)> {
-        let lower = id.to_lowercase();
-        self.ids.lows.find(&lower).map_or(Vec::new(), |low| self.listed(v, low))
-    }
-    fn listed(&self, v: &View, low: u32) -> Vec<(Place, &Rec)> {
-        let mut l = self.ids.rows[low as usize].list();
-        if l.len() > 1 {
-            l.sort_by_cached_key(|p| v.order(*p));
-        }
-        l.into_iter().map(|p| (p, self.rec(p).expect("its record"))).collect()
-    }
-    /// The active entities whose refs name any of these IDs (by their numbers in lower case), in no order.
-    fn users(&self, lows: &HashSet<u32>) -> Vec<Place> {
-        let sheets: Vec<(SheetN, &Vec<Rec>)> = (0..).zip(&self.recs).collect();
-        let pieces: Vec<(SheetN, usize, &[Rec])> = sheets.iter().flat_map(|(n, r)| r.chunks(PIECE * 4).enumerate().map(|(i, c)| (*n, i * PIECE * 4, c))).collect();
-        each(&pieces, |(n, from, recs)| {
-            let hit = |r: &Rec| r.there && r.active && r.refs.iter().any(|x| lows.contains(&self.ids.low[x.0 as usize]));
-            recs.iter().enumerate().filter(|x| hit(x.1)).map(|(i, _)| (*n, (from + i) as u32)).collect::<Vec<_>>()
-        })
-        .concat()
-    }
-    /// For finding references: the rows with the ID; those that may refer to it (commented-out ones all,
-    /// as their refs aren't kept); and the sheets with singletons.
-    pub fn candidates(&self, v: &View, id: &str) -> (Vec<Place>, Vec<Place>, Vec<SheetN>) {
-        let defining = self.with_id(v, id).into_iter().map(|x| x.0).collect();
-        let mut using = self.ids.lows.find(&id.to_lowercase()).map_or(Vec::new(), |low| self.users(&HashSet::from([low])));
-        for (n, recs) in (0..).zip(&self.recs) {
-            using.extend((0..).zip(recs).filter(|x| x.1.there && !x.1.active).map(|x| (n, x.0)));
-        }
-        using.sort_by_cached_key(|p| v.order(*p));
-        (defining, using, v.data().map(|r| r.n).filter(|n| self.blocks.get(n).is_some_and(|b| !b.is_empty())).collect())
     }
 }
 
@@ -568,33 +432,34 @@ pub fn update(eng: &Engine, held: &mut Option<Held>, mut changes: ReadChanges) {
     if changes.sheets.is_empty() && changes.rows.is_empty() {
         return;
     }
-    h.recs.resize_with(h.recs.len().max(eng.book.len()), Vec::new);
+    let k = &mut h.records;
+    k.recs.resize_with(k.recs.len().max(eng.book.len()), Paged::default);
     changes.rows.retain(|p, _| !changes.sheets.contains(&p.0));
 
     // ---- what's there of the rows to read again
     let mut old: HashMap<Place, Rec> = HashMap::new();
     let mut again: HashSet<SheetN> = HashSet::new(); // sheets whose singletons are to be read again
     for &n in &changes.sheets {
-        let recs = std::mem::take(&mut h.recs[n as usize]);
+        let recs = std::mem::take(&mut k.recs[n as usize]);
         if !recs.is_empty() {
-            old.extend((0..).zip(recs).filter(|r| r.1.there).map(|(row, r)| ((n, row), r)));
+            old.extend((0..).zip(recs.iter()).filter(|r| r.1.there).map(|(row, r)| ((n, row), r.clone())));
             for m in [&mut h.read, &mut h.own, &mut h.id_issues, &mut h.ref_issues] {
                 m.retain(|p, _| p.0 != n);
             }
         } else {
             h.read.retain(|p, _| p.0 != n);
         }
-        h.blocks.remove(&n);
-        h.singletons.remove(&n);
+        k.blocks.remove(&n);
+        k.singletons.remove(&n);
     }
     for &p in changes.rows.keys() {
-        let held = h.singletons.contains_key(&p.0);
-        let block = h.blocks.get_mut(&p.0).is_some_and(|b| b.remove(&p.1));
+        let held = k.singletons.contains_key(&p.0);
+        let block = k.blocks.get_mut(&p.0).is_some_and(|b| b.contains(&p.1) && Arc::make_mut(b).remove(&p.1));
         if block || held {
             again.insert(p.0);
         }
-        if let Some(r) = h.recs[p.0 as usize].get_mut(p.1 as usize).filter(|r| r.there) {
-            old.insert(p, std::mem::take(r));
+        if k.rec(p).is_some() {
+            old.insert(p, std::mem::take(k.recs[p.0 as usize].at_mut(p.1 as usize)));
         }
         for m in [&mut h.read, &mut h.own, &mut h.id_issues, &mut h.ref_issues] {
             m.remove(&p);
@@ -609,7 +474,7 @@ pub fn update(eng: &Engine, held: &mut Option<Held>, mut changes: ReadChanges) {
     let mut pieces: Vec<(&Reader, Vec<u32>)> = Vec::new();
     for r in v.data() {
         if changes.sheets.contains(&r.n) {
-            h.recs[r.n as usize] = vec![Rec::default(); r.s.rows.ids.len()];
+            k.recs[r.n as usize] = Paged::of(r.s.rows.ids.len());
             pieces.extend(r.rows().chunks(PIECE).map(|c| (r, c.to_vec())));
         } else if let Some(l) = rows.get(&r.n) {
             let pos = eng.book.rows(&eng.doc, r.n);
@@ -624,11 +489,11 @@ pub fn update(eng: &Engine, held: &mut Option<Held>, mut changes: ReadChanges) {
     // IDs are numbered one after another; refs, most of which name one of them, then find theirs at once.
     if first {
         let n = read.iter().flat_map(|p| &p.0).filter(|x| x.rec.as_ref().is_some_and(|r| r.0.id.is_some())).count();
-        h.ids.reserve(n);
+        k.ids.reserve(n);
     }
-    let ids: Vec<u32> = read.iter().flat_map(|p| &p.0).filter_map(|x| Some(x.rec.as_ref()?.0.id.as_ref().map_or(NONE, |id| h.ids.number(id)))).collect();
+    let ids: Vec<u32> = read.iter().flat_map(|p| &p.0).filter_map(|x| Some(x.rec.as_ref()?.0.id.as_ref().map_or(NONE, |id| k.ids.number(id)))).collect();
     let mut ids = ids.into_iter();
-    let names = &h.ids.names;
+    let names = &k.ids.names;
     let found: Vec<Vec<u32>> = each(&read, |(list, _)| list.iter().filter_map(|x| x.rec.as_ref()).flat_map(|r| &r.1).map(|(id, _)| names.find(id).unwrap_or(NONE)).collect());
 
     // ---- note what they say
@@ -638,7 +503,7 @@ pub fn update(eng: &Engine, held: &mut Option<Held>, mut changes: ReadChanges) {
     let mut shares: HashMap<Str, bool> = HashMap::new();
     let (was, now) = (before.resolved(), schema.resolved());
     for (((r, _), (list, kinds)), found) in pieces.iter().zip(read).zip(found) {
-        let kinds: Vec<u32> = kinds.into_iter().map(|k| h.kinds.insert_full(k).0 as u32).collect();
+        let kinds: Vec<u32> = kinds.into_iter().map(|x| k.kinds.get_index_of(&x).unwrap_or_else(|| Arc::make_mut(&mut k.kinds).insert_full(x).0) as u32).collect();
         let mut found = found.into_iter();
         for x in list {
             let p = (r.n, x.row);
@@ -649,7 +514,7 @@ pub fn update(eng: &Engine, held: &mut Option<Held>, mut changes: ReadChanges) {
                 h.own.insert(p, x.own);
             }
             if x.block {
-                h.blocks.entry(r.n).or_default().insert(x.row);
+                Arc::make_mut(k.blocks.entry(r.n).or_default()).insert(x.row);
                 again.insert(r.n);
             }
             let Some((n, uses)) = x.rec else { continue };
@@ -657,54 +522,52 @@ pub fn update(eng: &Engine, held: &mut Option<Held>, mut changes: ReadChanges) {
             let refs = uses
                 .into_iter()
                 .map(|(id, kind)| match found.next().expect("one for each") {
-                    NONE => (h.ids.number(&id), kinds[kind as usize]), // nothing has this ID
+                    NONE => (k.ids.number(&id), kinds[kind as usize]), // nothing has this ID
                     n => (n, kinds[kind as usize]),
                 })
                 .collect();
-            let rec = Rec { there: true, active: n.active, positional: n.positional, ty: h.types.number_of(&n.ty), id, cond: n.cond, refs };
+            let rec = Rec { there: true, active: n.active, positional: n.positional, ty: k.types.number_of(&n.ty), id, cond: n.cond, refs };
             // An entity read again as what others see of it leaves their checks as they were: a
             // schema change reads every row of a type again, and most of a large project may
             // refer to it. One of several rows is checked again with them.
             if !first
                 && let Some(o) = old.get(&p)
                 && (o.id, &o.cond, o.ty, o.active) == (rec.id, &rec.cond, rec.ty, rec.active)
-                && (o.id == NONE || !matches!(h.ids.rows[h.ids.low[o.id as usize] as usize], Few::Many(_)))
+                && (o.id == NONE || !matches!(k.ids.rows[k.ids.low[o.id as usize] as usize], Few::Many(_)))
                 && (Arc::ptr_eq(&before, schema) || *shares.entry(n.ty.clone()).or_insert_with(|| sharing(was, &n.ty) == sharing(now, &n.ty)))
             {
                 quiet.insert(p);
             }
-            let recs = &mut h.recs[r.n as usize];
-            if recs.len() <= x.row as usize {
-                recs.resize_with(r.s.rows.ids.len(), Rec::default);
-            }
-            recs[x.row as usize] = rec;
+            let recs = &mut k.recs[r.n as usize];
+            recs.grow(r.s.rows.ids.len());
+            *recs.at_mut(x.row as usize) = rec;
             added.push(p);
         }
     }
     for (p, o) in &old {
         if o.id != NONE {
-            let low = h.ids.low[o.id as usize];
+            let low = k.ids.low[o.id as usize];
             if !quiet.contains(p) {
                 dirty.insert(low);
-                h.ids.rows[low as usize].remove(*p);
+                k.ids.rows.at_mut(low as usize).remove(*p);
             }
         }
     }
     for p in &added {
-        let id = h.recs[p.0 as usize][p.1 as usize].id;
+        let id = k.recs[p.0 as usize][p.1 as usize].id;
         if id != NONE && !quiet.contains(p) {
-            let low = h.ids.low[id as usize];
+            let low = k.ids.low[id as usize];
             if !first {
                 dirty.insert(low);
             }
-            h.ids.rows[low as usize].add(*p);
+            k.ids.rows.at_mut(low as usize).add(*p);
         }
     }
     // Rows moved: an ID they share with others has them in another order now, which decides the first.
     for (p, _) in changes.rows.iter().filter(|x| *x.1) {
-        if let Some(r) = h.rec(*p).filter(|r| r.id != NONE) {
-            let low = h.ids.low[r.id as usize];
-            if matches!(h.ids.rows[low as usize], Few::Many(_)) {
+        if let Some(r) = k.rec(*p).filter(|r| r.id != NONE) {
+            let low = k.ids.low[r.id as usize];
+            if matches!(k.ids.rows[low as usize], Few::Many(_)) {
                 dirty.insert(low);
             }
         }
@@ -712,8 +575,8 @@ pub fn update(eng: &Engine, held: &mut Option<Held>, mut changes: ReadChanges) {
     for n in again {
         let s = v.reader(n).filter(|r| r.s.kind == Kind::Data).map(|r| r.singletons());
         match s.filter(|s| !s.0.is_empty() || !s.1.is_empty()) {
-            Some(s) => drop(h.singletons.insert(n, s)),
-            None => drop(h.singletons.remove(&n)),
+            Some(s) => drop(k.singletons.insert(n, s.into())),
+            None => drop(k.singletons.remove(&n)),
         }
     }
 
@@ -921,7 +784,7 @@ impl<'a, 'e> Checker<'a, 'e> {
 
     /// An entity's rows (§15.3) are one each for where they hold, and of one type. Other types may
     /// share its ID, unless one of them, or a trait of both, says IDs are unique more widely (§5.2).
-    fn clashes(&self, p: Place, e: &Rec, id: &Str, same: &[(Place, &Rec)], at: At, out: &mut Vec<Issue>) {
+    fn clashes(&self, p: Place, e: &Rec, id: &str, same: &[(Place, &Rec)], at: At, out: &mut Vec<Issue>) {
         let h = self.h;
         let mut why: IndexSet<String> = IndexSet::new();
         let mut others: Vec<String> = Vec::new();
@@ -1436,7 +1299,7 @@ fn rules(v: &View, h: &Held, out: &mut Vec<Issue>) {
                 Err(m) => return say(false, "rule.invalid", format!("Rule {}: {m}", text("id"))),
                 Ok(r) => r,
             };
-            let of = e.map(|x| RuleEntity { id: h.id(x.1).expect("an ID").clone(), ty: h.ty(x.1).clone() });
+            let of = e.map(|x| RuleEntity { id: h.id(x.1).expect("an ID").into(), ty: h.ty(x.1).clone() });
             let why = v.eng.eval_rule(rule, of, |x| match x.bool() {
                 Ok(b) => Ok(b),
                 Err(_) => Err(x.err().map_or_else(|| format!("got {}", display(&x)), super::values::error_text)),
