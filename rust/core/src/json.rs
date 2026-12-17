@@ -280,6 +280,9 @@ pub fn quoted(s: &str) -> String {
 /// Deeper than any formula 8,192 characters long can nest, and well within a thread's stack.
 const MAX_DEPTH: u32 = 10_000;
 
+/// What half of a surrogate pair becomes, which JavaScript's text can hold and Rust's can't (core's text.ts).
+const LONE: char = '\u{fffd}';
+
 /// Reads JSON a token at a time, so a large line can be read without a value being made of it.
 pub struct Parser<'a> {
     text: &'a str,
@@ -389,12 +392,9 @@ impl<'a> Parser<'a> {
                                         self.at += 6;
                                         char::from_u32(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)).unwrap()
                                     }
-                                    _ => return self.lone(),
+                                    _ => LONE,
                                 },
-                                Some(n) => match char::from_u32(n) {
-                                    Some(c) => c,
-                                    None => return self.lone(),
-                                },
+                                Some(n) => char::from_u32(n).unwrap_or(LONE),
                                 None => return self.fail("Bad Unicode escape in JSON"),
                             }
                         }
@@ -407,11 +407,6 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    fn lone<T>(&self) -> Result<T, String> {
-        // JavaScript's text can hold half of a surrogate pair; Rust's can't. Refused, rather than changed unseen.
-        self.fail("Half of a surrogate pair in text, which isn't valid Unicode,")
-    }
-
     /// A value's text, passed over without being read: it's only known to be balanced.
     pub fn raw(&mut self) -> Result<&'a str, String> {
         let first = self.peek();

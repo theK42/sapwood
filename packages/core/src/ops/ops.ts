@@ -6,6 +6,7 @@
 // insert leaves no tombstone. Deleting tombstones them (restore brings them back).
 
 import { sameContent, type Content } from "../formula/content.ts";
+import { wellFormed } from "../text.ts";
 import { anchorIndex, type ColId, type PackId, type RowId, type SheetId, type SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
 import { CellStore } from "./cellstore.ts";
@@ -89,6 +90,7 @@ export { OpError };
  * refactor against the new head, which is what makes it an intent op.
  */
 export function expand(doc: Doc, op: Op): Op[] {
+  op = wellFormed(op);
   if (op.kind === "renameId") {
     if (op.from === op.to) throw new OpError("renameId: the new ID is the same as the old one");
     return renameIdWrites(doc, op.from, op.to, op.type).map((w) => ({ kind: "setCell", sheet: w.sheet, row: w.row, col: w.col, content: w.content }));
@@ -102,7 +104,7 @@ export function expand(doc: Doc, op: Op): Op[] {
 /** Apply one op in place. Returns its exact inverse, already in the order to apply. */
 export function applyOp(doc: Doc, op: Op): Op[] {
   const prims = expand(doc, op);
-  if (prims.length === 1 && prims[0] === op) return applyPlain(doc, op);
+  if (prims.length === 1) return applyPlain(doc, prims[0]!);
   return undoAll(prims.map((p) => applyPlain(doc, p)));
 }
 

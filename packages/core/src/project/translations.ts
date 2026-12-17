@@ -13,6 +13,7 @@
 import type { ColId, RowId, SheetId } from "../formula/model.ts";
 import { isErr } from "../formula/values.ts";
 import { errorText } from "./values.ts";
+import { readJson } from "../text.ts";
 import { cellKey, type Format } from "../ops/doc.ts";
 import { isTranslatable, type FieldDef } from "../schema/model.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
@@ -61,7 +62,7 @@ export function translationValue(def: FieldDef, text: string): string | string[]
   if (def.type.kind === "string") return text;
   let j: unknown;
   try {
-    j = JSON.parse(text);
+    j = readJson(text);
   } catch {
     return undefined;
   }

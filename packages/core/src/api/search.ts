@@ -114,8 +114,14 @@ function scoreLowered(name: string, low: string, words: readonly string[], query
   return worst;
 }
 
+/** Names in order whatever their case, the same on any machine. */
+const byName = (a: string, b: string): number => {
+  const x = a.toLowerCase(), y = b.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
+};
+
 const order = <T>(xs: { x: T; s: number; name: string }[]) =>
-  xs.sort((a, b) => a.s - b.s || a.name.length - b.name.length || a.name.localeCompare(b.name)).map((y) => y.x);
+  xs.sort((a, b) => a.s - b.s || a.name.length - b.name.length || byName(a.name, b.name)).map((y) => y.x);
 
 /** Types, sheets and entities by name. Null while a long validation is due: the entities come from it. */
 export function searchNames(project: Project, query: string, limits: SearchLimits = SEARCH_LIMITS): SearchJson | null {
@@ -144,7 +150,7 @@ export function searchNames(project: Project, query: string, limits: SearchLimit
   const n = Math.min(limits.entities, MAX_SEARCH_LIMIT);
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   type Found = { e: { at: { sheet: SheetId; row: RowId }; type: string; id: string; active: boolean; pack: string }; s: number; name: string };
-  const better = (a: Found, b: Found) => a.s - b.s || a.name.length - b.name.length || a.name.localeCompare(b.name) || entityOrder(project, a.e.at, b.e.at);
+  const better = (a: Found, b: Found) => a.s - b.s || a.name.length - b.name.length || byName(a.name, b.name) || entityOrder(project, a.e.at, b.e.at);
   const found: Found[] = []; // the best n (at least one), best first
   const keep = Math.max(1, n);
   let matched = 0;

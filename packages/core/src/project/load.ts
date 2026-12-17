@@ -9,6 +9,7 @@ import { formatNumber } from "../formula/values.ts";
 import { resolveSchema } from "../schema/resolve.ts";
 import { parseSchema, type SchemaIssue } from "../schema/yaml.ts";
 import { Project } from "./project.ts";
+import { readJson } from "../text.ts";
 
 export interface SheetDef {
   name: string;
@@ -116,7 +117,7 @@ export function docFromRowLines(schemaYaml: string, lines: Iterable<string>): { 
     if (!text) continue;
     let j: unknown;
     try {
-      j = JSON.parse(text);
+      j = readJson(text);
     } catch (e) {
       throw new Error(`Line ${n}: ${(e as Error).message}`);
     }

@@ -345,6 +345,9 @@ export interface RuleEntity {
   type: string;
 }
 
+/** A result as a cell holds it: half of a surrogate pair, as LEFT("😀", 1) makes, is U+FFFD (text.ts). */
+const whole = (v: Scalar): Scalar => (typeof v === "string" ? v.toWellFormed() : v);
+
 const NUMBER_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 
 export function parseInput(text: string): Scalar {
@@ -1902,7 +1905,7 @@ export class Engine {
         const row = rowIds[r0 + i - 1]!;
         const col = colIds[c0 + j - 1]!;
         const k = keyOf(c.sheet, row, col);
-        const v = array[i]![j]!;
+        const v = whole(array[i]![j]!);
         next.add(k);
         let t = this.cells.get(k);
         if (!t) {
@@ -1950,8 +1953,7 @@ export class Engine {
   }
 
   private toCellValue(v: Value): Scalar {
-    if (isEntity(v)) return err("#VALUE!");
-    return scalar(v);
+    return isEntity(v) ? err("#VALUE!") : whole(scalar(v));
   }
 
   // ------------------------------------------------------------ evaluation

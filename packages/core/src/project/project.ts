@@ -1307,6 +1307,7 @@ export class Project {
 
   /** User input as stored content: a formula bound against stable IDs, or a literal. */
   parseInput(sheet: SheetId, input: string): Content {
+    input = input.toWellFormed(); // text.ts
     if (input.startsWith("=") && input.length > 1) {
       try {
         return { f: bind(parseFormula(input), { wb: this.wb, sheet }) };

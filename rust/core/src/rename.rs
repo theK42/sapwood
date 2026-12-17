@@ -262,17 +262,7 @@ impl<'a> Spans<'a> {
         let start = self.at;
         let mut p = crate::json::Parser::new(self.text);
         p.at = start;
-        let value: Str = match p.string() {
-            Ok(s) => s.into(),
-            // Half of a surrogate pair, which JavaScript's text can hold: no name has one, so it's
-            // enough to pass over it, as text that's the same as nothing.
-            Err(e) if e.starts_with("Half") => {
-                p.at = start;
-                p.raw().ok()?;
-                "\u{fffd}".into()
-            }
-            Err(_) => return None,
-        };
+        let value: Str = p.string().ok()?.into();
         self.at = p.at;
         self.out.push(Span { path: self.path.clone(), key, start, end: self.at, value: value.clone() });
         Some(value)

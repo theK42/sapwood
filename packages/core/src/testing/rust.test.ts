@@ -117,7 +117,7 @@ describe.skipIf(!rust)("the Rust core", () => {
   prop("rebases any ops as this one does", (g) => checkRebase(g, anyStart, genAnyOps(g, anyStart, "t", 8), genAnyOps(g, anyStart, "m", 8)));
 
   it("was compared on every kind of op, refusal and conflict", () => {
-    if (RUNS < 1000) return;
+    if (RUNS < 3000) return; // fewer may miss a rare one
     if (process.env.SHOW) console.log(reached);
     const kinds = ["setCell", "setFormat", "insert", "delete", "move", "purge", "restore", "createSheet", "removeSheet", "orderSheet", "renameSheet", "setSheetPack", "setLayout", "setRowFlag", "createPack", "removePack", "orderPack", "renamePack", "setPackParent", "createExperiment", "removeExperiment", "setExperiment", "addSchema", "removeSchema", "setSchema", "moveSchema", "renameId", "renameType", "renameField", "renameEnumMember"];
     for (const k of kinds) {

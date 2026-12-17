@@ -6,6 +6,7 @@
 // deterministic: the same schema always prints the same bytes.
 
 import { Document, isMap, parse as parseYaml } from "yaml";
+import { wellFormed } from "../text.ts";
 import {
   emptySchema,
   type DimensionDef,
@@ -64,7 +65,7 @@ export function parseSchema(text: string, opts: ParseOptions = {}): { schema: Sc
   const schema = emptySchema();
   let doc: unknown;
   try {
-    doc = parseYaml(text, { uniqueKeys: true }) ?? {};
+    doc = wellFormed(parseYaml(text, { uniqueKeys: true }) ?? {});
   } catch (e) {
     return { schema, issues: [{ path: "", message: (e as Error).message }] };
   }

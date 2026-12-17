@@ -111,7 +111,7 @@ One run of each. Rust's times include reading the ops from JSON and writing the 
 **Limits of its own:**
 
 - JSON nested more than 10,000 deep is refused, with room on the stack for all that's allowed.
-- **Text with half a surrogate pair** (broken UTF-16, which JavaScript strings can hold and UTF-8 can't) is refused with an error. To settle before step 4, when Rust is first fed real projects: whether to replace it on the way in, in both cores.
+- **Text with half a surrogate pair** (broken UTF-16, which JavaScript strings can hold and UTF-8 can't) becomes U+FFFD, "�", on the way in, in both cores (core's `text.ts`).
 
 **Left for later steps:** the schema's own issues, and overrides (`field@condition`) in the resolved schema (both done in step 3); history, schema differences and change checks (`history.ts`, `schemaDiff.ts`, `check.ts`), with the reads and writes that use them.
 

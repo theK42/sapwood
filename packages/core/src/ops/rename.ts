@@ -29,6 +29,7 @@ import { sheetLayout } from "../project/layout.ts";
 import { classify, type RowClass } from "../project/rows.ts";
 import { cellKey, liveIds, OpError, resolvedSchema, splitCellKey, type Doc, type SheetDoc } from "./doc.ts";
 import type { Op } from "./ops.ts";
+import { readJson } from "../text.ts";
 import { defByName, isSection, mapTypeNames, schemaNodes, type SchemaDef } from "./schema.ts";
 
 export interface CellWrite {
@@ -464,7 +465,7 @@ function parseWithSpans(text: string): { value: unknown; spans: Span[] } | null 
     while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
     if (i >= text.length) throw new SyntaxError("unterminated string");
     i++;
-    return JSON.parse(text.slice(start, i)) as string;
+    return readJson(text.slice(start, i)) as string;
   };
   const val = (path: (string | number)[]): unknown => {
     ws();

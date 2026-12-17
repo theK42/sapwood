@@ -10,6 +10,7 @@
 import { durationSeconds, isoMs, isoText, serialMs } from "../formula/time.ts";
 import { FError, formatNumber, isErr, type Scalar } from "../formula/values.ts";
 import type { FieldDef, FieldType } from "../schema/model.ts";
+import { readJson } from "../text.ts";
 import type { ResolvedSchema } from "../schema/resolve.ts";
 
 /** A reference to an entity by ID. Kept distinct from text so export can shape it (§10.2). */
@@ -70,7 +71,7 @@ export function parseCell(schema: ResolvedSchema, type: FieldType, v: Scalar, is
       const t = v.trim();
       let json: unknown;
       try {
-        json = JSON.parse(t);
+        json = readJson(t);
       } catch {
         return fail(`Not valid JSON${hint}: ${t.length > 40 ? t.slice(0, 40) + "…" : t}`);
       }
