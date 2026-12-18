@@ -12,6 +12,7 @@ pub mod export;
 pub mod filter;
 pub mod form;
 pub mod json_schema;
+pub mod load;
 pub mod overrides;
 pub mod read;
 pub mod reads;

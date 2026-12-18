@@ -11,7 +11,8 @@ import { Sapwood } from "./api/sapwood.ts";
 import { ExportPluginError, transformOf, type TransformLoader } from "./export/plugins.ts";
 import type { Doc } from "./ops/doc.ts";
 import { isRowsHeaderLine } from "./project/load.ts";
-import type { RustCore } from "./rust.ts";
+import type { RustCore, RustDoc } from "./rust.ts";
+import { rustProjectDoc, rustRowsDoc } from "./api/served.ts";
 
 export * from "./rust.ts";
 
@@ -109,6 +110,23 @@ export function writeTextSync(file: string, parts: Iterable<string>): void {
     throw e;
   }
   closeSync(fd);
+  replaceWith(tmp, file);
+}
+
+/** A document of the Rust core's, written to a file in lines, replacing it in one step as writeTextSync does. */
+export function writeRustDocSync(file: string, doc: RustDoc): void {
+  const tmp = `${file}.tmp`;
+  try {
+    doc.writeSync(tmp);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  replaceWith(tmp, file);
+}
+
+/** A file renamed over another: tried again for up to about two seconds while Windows refuses it for a moment. */
+function replaceWith(tmp: string, file: string): void {
   for (let wait = 10; ; wait *= 2) {
     try {
       renameSync(tmp, file);
@@ -140,6 +158,12 @@ export function loadDefinitionFile(schemaYaml: string, file: string): Sapwood {
 export function definitionFileDoc(schemaYaml: string, file: string): Doc {
   if (isRowsFile(file)) return Sapwood.rowsDocChecked(schemaYaml, readLinesSync(file));
   return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8")).doc;
+}
+
+/** The document of a project definition file, as definitionFileDoc reads it, by the Rust core. */
+export function rustDefinitionFileDoc(core: RustCore, schemaYaml: string, file: string): RustDoc {
+  if (isRowsFile(file)) return rustRowsDoc(core, schemaYaml, readLinesSync(file), { checked: true });
+  return rustProjectDoc(core, schemaYaml, readFileSync(file, "utf8"), { checked: true });
 }
 
 function isRowsFile(file: string): boolean {
@@ -201,9 +225,14 @@ const built = join(import.meta.dirname, "../../../rust/sapwood.node");
 
 /** The Rust core from a file (the one `npm run rust` builds), or null if there's none. */
 export function loadRustCore(path = built): RustCore | null {
+  const had = loaded.get(path);
+  if (had) return had;
   if (!existsSync(path)) return null;
   const m = { exports: {} as RustCore };
   process.dlopen(m, path);
+  loaded.set(path, m.exports);
   return m.exports;
 }
+/** Each file loaded once: its documents are of its own classes, which others' don't take. */
+const loaded = new Map<string, RustCore>();
 export * from "./api/served.ts";

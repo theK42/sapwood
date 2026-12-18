@@ -72,6 +72,8 @@ export interface Core {
   open(lines: Iterable<string>): State;
   /** A document from one of this core's. */
   of(doc: Doc): State;
+  /** A document from one of the Rust core's. */
+  fromRust(doc: RustDoc): State;
   /** A project of a document (which goes on as it was), its new IDs salted. */
   project(state: State, salt?: string): Served;
   /** A project's document as it is now: a copy, which the project's changes don't reach. */
@@ -154,6 +156,7 @@ export const typescriptCore: Core = {
   name: "typescript",
   open: (lines) => new TsState(docFromLines(lines)),
   of: (doc) => new TsState(doc),
+  fromRust: (doc) => new TsState(docFromLines(doc.lines())),
   project(state, salt = "") {
     const s = Sapwood.fromDoc(ts(state));
     s.idSalt = salt;
@@ -253,6 +256,7 @@ export function rustCore(core: RustCore): Core {
     name: "rust",
     open: (lines) => new RustState(core, core.Doc.fromLines(Array.isArray(lines) ? lines : [...lines])),
     of: (doc) => new RustState(core, core.Doc.fromLines([...docLines(doc)])),
+    fromRust: (doc) => new RustState(core, doc),
     project: (state, salt = "") => new RustSapwood(core, rs(state), salt),
     stateOf: (s) => new RustState(core, (s as RustSapwood).state),
   };

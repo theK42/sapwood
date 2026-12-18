@@ -5,7 +5,7 @@ import {
   Sapwood, whereFilter,
   type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type EntityName, type MoveReport, type RetireReport, type ArchiveReport, type VariantsJson, type ExperimentsJson, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
-import { transformLoader } from "@thek42/sapwood-core/node";
+import { RustSapwood, transformLoader, type SentFile, type Served } from "@thek42/sapwood-core/node";
 import { dirname } from "node:path";
 import { saveProjectFile } from "./store.ts";
 
@@ -77,9 +77,9 @@ export interface Backend {
 /** A project in a local file. Each write saves it. */
 export class LocalBackend implements Backend {
   readonly file: string;
-  readonly s: Sapwood;
+  readonly s: Served;
 
-  constructor(file: string, s: Sapwood) {
+  constructor(file: string, s: Served) {
     this.file = file;
     this.s = s;
   }
@@ -91,17 +91,18 @@ export class LocalBackend implements Backend {
   }
 
   async query(type: string, q: QueryArgs): Promise<EntityJson[]> {
-    const conds = q.where.map(whereFilter);
-    const opts: Parameters<Sapwood["query"]>[1] = { where: (e) => conds.every((c) => c(e)) };
+    const opts: { pack?: string; inactive?: boolean; locale?: string; variant?: string } = {};
     if (q.pack !== undefined) opts.pack = q.pack;
     if (q.inactive) opts.inactive = true;
     if (q.locale !== undefined) opts.locale = q.locale;
     if (q.variant !== undefined) opts.variant = q.variant;
-    return this.s.query(type, opts);
+    if (this.s instanceof RustSapwood) return this.s.query(type, { ...opts, where: q.where });
+    const conds = q.where.map(whereFilter);
+    return (this.s as Sapwood).query(type, { ...opts, where: (e) => conds.every((c) => c(e)) });
   }
 
   async schema(): Promise<ResolvedSchema> {
-    return this.s.project.schema;
+    return this.s.resolved;
   }
 
   async schemaYaml(): Promise<string> {
@@ -133,7 +134,7 @@ export class LocalBackend implements Backend {
   }
 
   async refs(id: string, type?: string): Promise<RefItemJson[]> {
-    return this.s.refs(id, type, { wait: true }) as RefItemJson[];
+    return (this.s instanceof RustSapwood ? this.s.refs(id, type) : (this.s as Sapwood).refs(id, type, { wait: true })) as RefItemJson[];
   }
 
   async variants(): Promise<VariantsJson> {
@@ -157,7 +158,9 @@ export class LocalBackend implements Backend {
   }
 
   async export(allowInvalid: boolean, skipPlugins = false): Promise<ExportFile[]> {
-    return this.s.exportWith(transformLoader(dirname(this.file)), { allowInvalid, skipPlugins });
+    const load = transformLoader(dirname(this.file));
+    if (this.s instanceof RustSapwood) return textOf(await this.s.exportFiles({ allowInvalid, skipPlugins }, load));
+    return (this.s as Sapwood).exportWith(load, { allowInvalid, skipPlugins });
   }
 
   async translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string> {
@@ -171,8 +174,16 @@ export class LocalBackend implements Backend {
   }
 }
 
+/** Exported files, to write: their text in parts. */
+function textOf(files: readonly SentFile[]): ExportFile[] {
+  return files.map((f) => {
+    const dec = new TextDecoder();
+    return { path: f.path, bytes: f.bytes, sha256: f.sha256, parts: Array.from({ length: f.parts }, (_, k) => dec.decode(f.part(k), { stream: k < f.parts - 1 })) };
+  });
+}
+
 /** An entity, or a singleton named by its type (they have no ID). */
-export function readOne(s: Sapwood, id: string): Readable {
+export function readOne(s: Served, id: string): Readable {
   try {
     return s.get(id);
   } catch (e) {

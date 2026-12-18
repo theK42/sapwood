@@ -33,6 +33,7 @@ get {id, type?, locale?, variant?}
 query {type, where?, pack?, inactive?, locale?, variant?}
 singleton {type}
 translationLines {locale, todo?}
+exportRows {}      where each exported entity's row is, for export plugins
 experiments
 getInArm {arm, id, type?}      an entity as an arm has it: arm is priceTest/cheap
 armMarks {sheet}      the cells experiments' arms change
@@ -164,6 +165,7 @@ pub fn read(v: &Version, name: &str, args: &Json) -> Answer<String> {
         }
         "singleton" => text(r.singleton(a.need("type")?)?),
         "translationLines" => text(r.translation_lines(a.need("locale")?, a.yes("todo"))?),
+        "exportRows" => text(r.export_rows()),
         "experiments" => text(r.experiments()),
         "getInArm" => text(r.get_in_arm(a.need("arm")?, a.need("id")?, a.text("type").map(|t| &**t))?),
         "armMarks" => text(r.arm_marks(r.sheet(a.need("sheet")?)?)),

@@ -173,6 +173,47 @@ impl<'v> Reads<'v> {
         x.tree().iter().map(|p| obj! {"pack": crate::formula::book::pack_name(self.doc(), p), "files": count(p)}).collect()
     }
 
+    /// Where each exported entity's row is, for export plugins (§10.4; core's rowIndex), by pack name:
+    /// `{rows: {type: {id: at}}, arrays: {type: [at]}}`, each `at` its sheet's name, its row from
+    /// 0, and its place across the workbook. An `ids: auto` type's are an array, in its file's order.
+    pub fn export_rows(&self) -> Json {
+        use indexmap::IndexMap;
+        type Of = (IndexMap<Str, IndexMap<Str, Json>>, IndexMap<Str, Vec<Json>>);
+        let schema = self.v.schema;
+        let doc = self.doc();
+        let mut out: IndexMap<Str, Of> = IndexMap::new();
+        let mut order = 0usize;
+        for r in self.v.data() {
+            let pack = crate::formula::book::pack_name(doc, &r.s.pack);
+            let rows = self.rows(r.n);
+            for &row in r.rows() {
+                let p = (r.n, row);
+                let Some(rec) = self.h.rec(p) else { continue };
+                if !rec.there || !rec.active || rec.id == NONE || !self.is_main(p, rec) {
+                    continue;
+                }
+                let ty = self.h.ty(rec);
+                let at = obj! {"sheet": &r.s.name, "row": rows.pos(row).map_or(0, |n| n - 1), "order": order};
+                order += 1;
+                let of = out.entry(pack.clone()).or_default();
+                if schema.types.get(ty).is_some_and(|t| t.auto) {
+                    of.1.entry(ty.clone()).or_default().push(at);
+                } else {
+                    of.0.entry(ty.clone()).or_default().insert(self.h.id(rec).expect("an ID").into(), at);
+                }
+            }
+        }
+        let map = |m: IndexMap<Str, Json>| m.into_iter().collect::<Map>();
+        out.into_iter()
+            .map(|(pack, (rows, arrays))| {
+                let rows: Map = rows.into_iter().map(|(t, ids)| (t, map(ids).into())).collect();
+                let arrays: Map = arrays.into_iter().map(|(t, l)| (t, l.into())).collect();
+                (pack, obj! {"rows": rows, "arrays": arrays})
+            })
+            .collect::<Map>()
+            .into()
+    }
+
     /// The lines for translators of a locale other than the base (§15.5; core's translationLines): each
     /// active entity's localized fields with source text, by type then ID. With `todo`, those with no translation or a stale one.
     pub fn translation_lines(&self, locale: &str, todo: bool) -> Answer<Json> {

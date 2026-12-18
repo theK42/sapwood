@@ -4,6 +4,9 @@
 // is done here: reading YAML and translators' files, and exports that run plugins.
 
 import { ExportRefused } from "../export/json.ts";
+import { ExportNeedsPlugins } from "../export/plugins.ts";
+import { transformExport, type ExportPack, type ExportRows } from "../export/transform.ts";
+import { exportsOf } from "../schema/model.ts";
 import type { ExportFile, ExportOptions } from "../export/json.ts";
 import type { TransformLoader } from "../export/plugins.ts";
 import type { Validation } from "../project/validate.ts";
@@ -13,6 +16,8 @@ import type { Op } from "../ops/ops.ts";
 import type { RuleDef, Schema } from "../schema/model.ts";
 import { resolveSchema, type ResolvedSchema } from "../schema/resolve.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
+import { parse as parseYaml } from "yaml";
+import type { ProjectDef } from "../project/load.ts";
 import { isRefusal, returnedFor, type Refusal, type RustCore, type RustDoc, type RustVersion, type RustWriter } from "../rust.ts";
 import { linesToCsv, linesToXliff, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { NO_PREVIEW, type SchemaPreview } from "./schemaPreview.ts";
@@ -45,6 +50,7 @@ export interface Served {
   get: Same<"get">;
   query(type: string, opts?: Omit<QueryOptions, "where">): ReturnType<Sapwood["query"]>;
   singleton: Same<"singleton">;
+  refs: Same<"refs">;
   validate: Same<"validate">;
   tryValidate: Same<"tryValidate">;
   validationDue: Same<"validationDue">;
@@ -86,11 +92,41 @@ export interface Served {
 }
 
 /** An edited schema's YAML, read and checked as Sapwood does: what it says, or why not. */
-function edited(yaml: string, existing: Schema): Schema | ApiError {
-  const { schema, issues } = parseSchema(yaml, { existing });
+function edited(yaml: string, existing?: Schema): Schema | ApiError {
+  const { schema, issues } = parseSchema(yaml, existing ? { existing } : {});
   const bad = issues.length ? issues : resolveSchema(schema).issues;
   if (!bad.length) return schema;
   return new ApiError("bad-schema", `The schema has problems:\n${bad.map((i) => `- ${i.path ? `${i.path}: ` : ""}${i.message}`).join("\n")}`);
+}
+
+/** A new project's schema: refused with its problems (`bad-schema`) if `checked`, else read as far as it goes. */
+function newSchema(yaml: string, checked: boolean): Schema {
+  if (!checked) return parseSchema(yaml).schema;
+  const schema = edited(yaml);
+  if (schema instanceof ApiError) throw schema;
+  return schema;
+}
+
+/**
+ * A new project's document, by the Rust core, from schema YAML and a project definition, as
+ * project.yaml has it (core's loadProject). `checked`: a schema with problems is refused, as for
+ * `init`, where a problem let through would be saved and then no longer said.
+ */
+export function rustProjectDoc(core: RustCore, schemaYaml: string, def: ProjectDef | string, opts: { checked?: boolean } = {}): RustDoc {
+  const d = typeof def === "string" ? (parseYaml(def) as ProjectDef) : def;
+  return core.Doc.load(JSON.stringify(newSchema(schemaYaml, opts.checked ?? false)), JSON.stringify(d ?? { sheets: [] }));
+}
+
+/** A new project's document, by the Rust core, from the rows form, a line at a time (core's docFromRowLines). */
+export function rustRowsDoc(core: RustCore, schemaYaml: string, lines: Iterable<string>, opts: { checked?: boolean } = {}): RustDoc {
+  const l = new core.RowsLoader(JSON.stringify(newSchema(schemaYaml, opts.checked ?? false)));
+  let batch: string[] = [];
+  for (const line of lines) {
+    batch.push(line);
+    if (batch.length === 10_000) (l.lines(batch), (batch = []));
+  }
+  l.lines(batch);
+  return l.finish();
 }
 
 /** A refusal as this core says it: an ApiError, or an OpError for an op that didn't apply. */
@@ -189,6 +225,9 @@ export class RustSapwood implements Served {
   query(type: string, opts: Omit<QueryOptions, "where"> & { where?: string[] } = {}) {
     return this.read<ReturnType<Sapwood["query"]>>("query", { type, ...opts });
   }
+  refs(id: string, type?: string) {
+    return this.read<ReturnType<Sapwood["refs"]>>("refs", { id, ...(type === undefined ? {} : { type }) });
+  }
   singleton(type: string) {
     return this.read<ReturnType<Sapwood["singleton"]>>("singleton", { type });
   }
@@ -256,18 +295,26 @@ export class RustSapwood implements Served {
    */
   async exportFiles(opts: ExportOptions, load?: TransformLoader): Promise<SentFile[]> {
     const v = this.version();
-    const r = await v.export(JSON.stringify(opts));
-    if (!isRefusal(r)) {
-      const parts = r.parts();
-      return (JSON.parse(r.files()) as { path: string; bytes: number; sha256: string }[]).map((f, i) => ({ ...f, parts: parts[i]!, part: (k) => r.part(i, k)! }));
-    }
-    if (r.code === "invalid") {
+    const plugins = exportsOf(this.schema);
+    const skip = opts.skipPlugins || !plugins.length;
+    if (!skip && !load) throw new ExportNeedsPlugins(plugins.map((p) => p.name));
+    const r = await v.export(JSON.stringify({ ...opts, skipPlugins: true }));
+    if (isRefusal(r)) {
+      if (r.code !== "invalid") throw thrown(r);
       const [errors, warnings] = v.count();
       throw new ExportRefused({ errors, warnings } as Validation);
     }
-    if (r.code !== "needs-plugins") throw thrown(r);
-    const s = Sapwood.fromDoc(this.doc);
-    return sentFiles(load ? await s.exportWith(load, opts) : s.export(opts));
+    const parts = r.parts();
+    const sent: SentFile[] = (JSON.parse(r.files()) as { path: string; bytes: number; sha256: string }[]).map((f, i) => ({ ...f, parts: parts[i]!, part: (k) => r.part(i, k)! }));
+    if (skip) return sent;
+    // The plugins run here, over the files as the Rust core wrote them.
+    const text = (f: SentFile): string[] => {
+      const dec = new TextDecoder();
+      return Array.from({ length: f.parts }, (_, k) => dec.decode(f.part(k), { stream: k < f.parts - 1 }));
+    };
+    const files: ExportFile[] = sent.map((f) => ({ path: f.path, bytes: f.bytes, sha256: f.sha256, parts: text(f) }));
+    const packs = (JSON.parse(this.w.doc().header()) as { packs: ExportPack[] }).packs;
+    return sentFiles(await transformExport(files, packs, this.read<ExportRows>("exportRows"), this.schema, load!));
   }
 
   // ------------------------------------------------------------ previews

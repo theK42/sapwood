@@ -7,7 +7,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { docFromAnyLines, docLines, Sapwood, type Doc } from "@thek42/sapwood-core";
-import { readLinesSync, writeLinesSync } from "@thek42/sapwood-core/node";
+import { loadRustCore, readLinesSync, RustSapwood, writeLinesSync, writeRustDocSync, type RustCore, type Served } from "@thek42/sapwood-core/node";
 import { UsageError } from "./values.ts";
 
 export const PROJECT_FILE = "sapwood.json";
@@ -27,17 +27,24 @@ export function findProject(cwd: string, explicit?: string): string {
   }
 }
 
-export function loadProjectFile(file: string): Sapwood {
-  let doc: Doc;
+/**
+ * The core projects are held by: the Rust core (docs/rust-core.md), unless it isn't built here,
+ * or $SAPWOOD_CORE is typescript.
+ */
+export const rustCore: RustCore | null = process.env.SAPWOOD_CORE === "typescript" ? null : loadRustCore();
+
+export function loadProjectFile(file: string): Served {
   try {
-    doc = docFromAnyLines(readLinesSync(file));
+    if (rustCore) return new RustSapwood(rustCore, rustCore.Doc.readSync(file));
+    const doc: Doc = docFromAnyLines(readLinesSync(file));
+    return Sapwood.fromDoc(doc);
   } catch (e) {
     throw new UsageError(`Can't read ${file}: ${(e as Error).message}`);
   }
-  return Sapwood.fromDoc(doc);
 }
 
 /** Save, replacing the file in one step so an interrupted save leaves the old one whole. */
-export function saveProjectFile(file: string, s: Sapwood): void {
-  writeLinesSync(file, docLines(s.doc));
+export function saveProjectFile(file: string, s: Served): void {
+  if (s instanceof RustSapwood) writeRustDocSync(file, s.state);
+  else writeLinesSync(file, docLines(s.doc));
 }

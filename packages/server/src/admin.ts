@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { docFromAnyLines, docsEqual, Sapwood, SAPWOOD_VERSION, type TransformLoader } from "@thek42/sapwood-core";
-import { definitionFileDoc, loadRustCore, readLinesSync, transformLoader } from "@thek42/sapwood-core/node";
+import { definitionFileDoc, loadRustCore, readLinesSync, rustDefinitionFileDoc, rustProjectDoc, transformLoader } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -189,14 +189,24 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       if (sources > 1) throw new Usage("Pass one of --doc, --sample, or --schema and --from");
       // Only the document is stored: a rows file's project isn't built (at millions of rows it
       // would cost gigabytes for nothing).
-      const doc =
-        p.values.sample
-          ? Sapwood.load(...sample(io.files)).doc
+      // By the Rust core where it's built.
+      const rust = loadRustCore();
+      const schemaText = () => (p.values.schema === undefined ? "" : read(p.values.schema));
+      const doc = rust
+        ? p.values.sample
+          ? rustProjectDoc(rust, ...sample(io.files))
           : p.values.doc !== undefined
-          ? Sapwood.fromDoc(docFromAnyLines(readLinesSync(resolve(io.cwd, p.values.doc as string)))).doc
+          ? rust.Doc.readSync(resolve(io.cwd, p.values.doc as string))
           : p.values.from === undefined
-          ? Sapwood.loadChecked(p.values.schema === undefined ? "" : read(p.values.schema), { sheets: [] }).doc
-          : definitionFileDoc(p.values.schema === undefined ? "" : read(p.values.schema), resolve(io.cwd, p.values.from as string));
+          ? rustProjectDoc(rust, schemaText(), { sheets: [] }, { checked: true })
+          : rustDefinitionFileDoc(rust, schemaText(), resolve(io.cwd, p.values.from as string))
+        : p.values.sample
+        ? Sapwood.load(...sample(io.files)).doc
+        : p.values.doc !== undefined
+        ? Sapwood.fromDoc(docFromAnyLines(readLinesSync(resolve(io.cwd, p.values.doc as string)))).doc
+        : p.values.from === undefined
+        ? Sapwood.loadChecked(schemaText(), { sheets: [] }).doc
+        : definitionFileDoc(schemaText(), resolve(io.cwd, p.values.from as string));
       const db = open(p.values);
       try {
         const repo = new Repo(db);
@@ -338,9 +348,10 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
           db.close();
           throw new Usage(`$SAPWOOD_INIT_PROJECT is empty or krbsg (got ${kind})`);
         }
-        const s = kind === "krbsg" ? Sapwood.load(...sample(io.files)) : Sapwood.load("", { sheets: [] });
+        const [schemaYaml, def] = kind === "krbsg" ? sample(io.files) : ["", { sheets: [] }];
+        const doc = core ? rustProjectDoc(core, schemaYaml, def) : Sapwood.load(schemaYaml, def).doc;
         const u = new Auth(db).addUser(io.env.SAPWOOD_INIT_ADMIN, "admin", "sapwood-server");
-        const c = repo.init(s.doc, u.login);
+        const c = repo.init(doc, u.login);
         io.out(`Started the project on main (commit ${c.id}, ${kind === "krbsg" ? "the KRBSG sample" : "empty"}), with ${u.login} as Admin.`);
       }
       if (!repo.initialized) {

@@ -23,7 +23,8 @@ import { localizedFields, resolveText, rowTranslations, sourceText, translationV
 import { Sha256 } from "./sha256.ts";
 import { holds, layerRows, rowCondition, rowOverrides } from "../project/overrides.ts";
 import { existsIn, layered, valueIn, variantsOf, type Layered, type Variant } from "./variants.ts";
-import { deepFreeze, ExportNeedsPlugins, ExportPluginError, notJson, type ExportTransform, type JsonMap, type RowAt, type TransformLoader } from "./plugins.ts";
+import { transformExport, type ExportPack, type ExportRows } from "./transform.ts";
+import { ExportNeedsPlugins, type RowAt, type TransformLoader } from "./plugins.ts";
 
 export interface ExportOptions {
   branch?: string;
@@ -64,6 +65,9 @@ export function exportFileOf(path: string, parts: string[]): ExportFile {
 
 /** A file's whole text: for files known to be small (tests, the manifest). */
 export const exportText = (f: ExportFile): string => f.parts.join("");
+
+/** An exported file from its text in parts. */
+export const fileOfParts = (path: string, parts: string[]): ExportFile => fileOf(path, parts);
 
 function fileOf(path: string, parts: string[]): ExportFile {
   const h = new Sha256();
@@ -179,9 +183,22 @@ export function exportJson(project: Project, opts: ExportOptions = {}): ExportFi
 
 /** The export (§10), with the schema's export plugins run (§10.4), their code found by `load`. */
 export async function exportJsonWith(project: Project, opts: ExportOptions, load: TransformLoader): Promise<ExportFile[]> {
-  const built = buildExport(project, opts);
-  if (!opts.skipPlugins) await runTransforms(project, built, load);
-  return writeExport(built);
+  const files = writeExport(buildExport(project, { ...opts, skipPlugins: true }));
+  if (opts.skipPlugins || !exportsOf(project.schema.schema).length) return files;
+  return transformExport(files, exportPacks(project), exportRows(project), project.schema.schema, load);
+}
+
+/** The packs, for transformExport. */
+export const exportPacks = (project: Project): ExportPack[] => [...project.wb.packs.values()].map((p) => ({ id: p.id, name: p.name, parent: p.parent }));
+
+/** Where each exported entity's row is, by pack name, for transformExport. */
+export function exportRows(project: Project): ExportRows {
+  const { rows, arrays } = rowIndex(project, validate(project));
+  const out: ExportRows = {};
+  const name = (p: PackId) => project.wb.packName(p);
+  for (const [p, byType] of rows) (out[name(p)] ??= { rows: {}, arrays: {} }).rows = Object.fromEntries(byType);
+  for (const [p, a] of arrays) (out[name(p)] ??= { rows: {}, arrays: {} }).arrays = a;
+  return out;
 }
 
 /**
@@ -578,101 +595,6 @@ function writeExport(b: Built): ExportFile[] {
   }
   files.unshift(exportFile("manifest.json", JSON.stringify(manifest, null, 2) + "\n"));
   return files;
-}
-
-/**
- * Run the schema's transforms (§10.4) over every file, each in the schema's order: a pack's
- * own file, then its locale files. Each sees the file as the one before left it, its
- * ancestors' files as Sapwood wrote them, and where each entity's row is.
- */
-async function runTransforms(project: Project, b: Built, load: TransformLoader): Promise<void> {
-  const defs = exportsOf(project.schema.schema);
-  if (!defs.length) return;
-  const loaded: { def: (typeof defs)[number]; t: ExportTransform }[] = [];
-  for (const def of defs) {
-    try {
-      loaded.push({ def, t: await load(def) });
-    } catch (e) {
-      throw e instanceof ExportPluginError ? e : new ExportPluginError(def.name, `couldn't be loaded: ${(e as Error).message}`);
-    }
-  }
-  const wb = project.wb;
-  // As Sapwood wrote them, read-only: what ancestors are read as.
-  const raw = new Map<PackDoc, JsonMap>();
-  const rawOf = (d: PackDoc): JsonMap => raw.get(d) ?? raw.set(d, deepFreeze(structuredClone(d.doc)) as JsonMap).get(d)!;
-  const ids = new Map<PackDoc, number>();
-  const idOf = (d: PackDoc) => ids.get(d) ?? ids.set(d, ids.size).get(d)!;
-  const chain = (pack: PackId): PackId[] => {
-    const out: PackId[] = [];
-    for (let p = wb.packs.get(pack)!.parent; p !== null; p = wb.packs.get(p)!.parent) out.push(p);
-    return out;
-  };
-  const rowsOf = rowIndex(project, b.v);
-  const schema = deepFreeze(structuredClone(project.schema.schema));
-  const rowsFor = new Map<PackId, { rows: { [type: string]: { [id: string]: RowAt } }; arrays: { [type: string]: RowAt[] } }>();
-  const rowsAt = (pack: PackId) => {
-    let r = rowsFor.get(pack);
-    if (r) return r;
-    const rows: { [type: string]: { [id: string]: RowAt } } = {};
-    for (const p of [pack, ...chain(pack)]) for (const [type, ids] of rowsOf.rows.get(p) ?? []) Object.assign((rows[type] ??= {}), ids);
-    rowsFor.set(pack, (r = { rows: deepFreeze(rows), arrays: deepFreeze(rowsOf.arrays.get(pack) ?? {}) }));
-    return r;
-  };
-  // Each file is transformed once for each set of ancestors' files it's seen with: with
-  // variants, most packs' files are shared, and so are their results.
-  const done = new Map<string, PackDoc>();
-  const raws = b.files.map((packs) => packs.map((p) => p));
-  for (let at = 0; at < b.files.length; at++) {
-    const packs = b.files[at]!;
-    const byPack = new Map(raws[at]!.map((p) => [p.own.pack, p]));
-    for (let k = 0; k < packs.length; k++) {
-      const p = raws[at]![k]!;
-      const up = chain(p.own.pack);
-      const transformOne = async (d: PackDoc, li: number): Promise<PackDoc> => {
-        const anc = up.map((q) => (li < 0 ? byPack.get(q)!.own : byPack.get(q)!.locales[li]!));
-        const key = [d, ...anc].map(idOf).join(",");
-        const hit = done.get(key);
-        if (hit) return hit;
-        const r = await transformDoc(d, anc);
-        done.set(key, r);
-        return r;
-      };
-      packs[k] = { own: await transformOne(p.own, -1), locales: await Promise.all(p.locales.map((d, li) => transformOne(d, li))) };
-    }
-  }
-  b.ran = defs.map((d) => d.name);
-
-  async function transformDoc(d: PackDoc, anc: PackDoc[]): Promise<PackDoc> {
-    const { rows, arrays } = rowsAt(d.pack);
-    let file = rawOf(d);
-    let first = true;
-    for (const { def, t } of loaded) {
-      const input = {
-        pack: d.name,
-        parent: wb.packs.get(d.pack)!.parent === null ? null : wb.packs.get(wb.packs.get(d.pack)!.parent!)!.name,
-        locale: d.locale,
-        file: first ? structuredClone(file) : file,
-        ancestors: anc.map((a) => ({ pack: a.name, file: rawOf(a) })),
-        rows,
-        arrays,
-        schema,
-        options: (def.options ?? {}) as JsonMap,
-      };
-      first = false;
-      let out: unknown;
-      try {
-        out = await t.transform(input);
-      } catch (e) {
-        throw new ExportPluginError(def.name, `failed on ${d.name}${d.locale ? `.${d.locale}` : ""}.json: ${(e as Error)?.message ?? String(e)}`);
-      }
-      if (out === null || typeof out !== "object" || Array.isArray(out))
-        throw new ExportPluginError(def.name, `returned ${Array.isArray(out) ? "a list" : String(out)} for ${d.name}${d.locale ? `.${d.locale}` : ""}.json: return the file, a JSON map`);
-      const why = notJson(out);
-      if (why) throw new ExportPluginError(def.name, `returned what isn't JSON for ${d.name}${d.locale ? `.${d.locale}` : ""}.json: ${why}`);
-      file = out as JsonMap;
-    }
-    return { ...d, doc: file as { [k: string]: JsonOut } };
-  }
 }
 
 /** Where each exported entity's row is, by pack, then type, then ID. */

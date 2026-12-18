@@ -9,7 +9,7 @@ use sapwood_core::lines::{roomy, writing};
 use sapwood_core::op::Op;
 use sapwood_core::project::Project as Entities;
 use sapwood_core::project::export::{File as ExportFile, Options};
-use sapwood_core::project::{diff, reads};
+use sapwood_core::project::{diff, load, reads};
 use sapwood_core::project::version::{Answer, Version as Reading};
 use sapwood_core::project::write::Writer as Writing;
 use sapwood_core::rebase::{Side, rebase};
@@ -32,6 +32,30 @@ fn other(m: String) -> Error<&'static str> {
 }
 fn ops(json: &str) -> Result<Vec<Op>, &'static str> {
     Json::parse(json).and_then(|j| Op::list(&j)).map_err(other)
+}
+
+/// A new project's document in the rows form, given a line at a time (core's docFromRowLines).
+#[napi]
+pub struct RowsLoader(Option<load::Rows>);
+#[napi]
+impl RowsLoader {
+    #[napi(constructor, catch_unwind)]
+    pub fn new(schema_json: String) -> Result<RowsLoader, &'static str> {
+        let schema = Json::parse(&schema_json).map_err(other)?;
+        load::Rows::new(&schema).map(|r| RowsLoader(Some(r))).map_err(other)
+    }
+    /// Lines, in order.
+    #[napi(catch_unwind)]
+    pub fn lines(&mut self, lines: Vec<String>) -> Result<(), &'static str> {
+        let r = self.0.as_mut().ok_or_else(|| other("finished".into()))?;
+        lines.iter().try_for_each(|l| r.line(l)).map_err(other)
+    }
+    /// The document; the loader is done with.
+    #[napi(catch_unwind)]
+    pub fn finish(&mut self) -> Result<Doc, &'static str> {
+        let r = self.0.take().ok_or_else(|| other("finished".into()))?;
+        roomy(|| r.finish()).map(Doc).map_err(other)
+    }
 }
 
 /// A version of a document. `apply` moves this one on; forks and others read from it stay as they are.
@@ -95,6 +119,26 @@ impl Doc {
     pub fn from_lines(text: Vec<String>) -> Result<Doc, &'static str> {
         let mut text = text.into_iter();
         roomy(|| lines::read(|| Ok(text.next()))).map(Doc).map_err(other)
+    }
+    /// A new project's document from its definition, as `project.yaml` has it, parsed; the schema parsed too (core's loadProject).
+    #[napi(factory, catch_unwind)]
+    pub fn load(schema_json: String, def_json: String) -> Result<Doc, &'static str> {
+        roomy(|| {
+            let (schema, def) = (Json::parse(&schema_json)?, Json::parse(&def_json)?);
+            load::load(&schema, &def)
+        })
+        .map(Doc)
+        .map_err(other)
+    }
+    /// `read`, on this thread.
+    #[napi(factory)]
+    pub fn read_sync(path: String) -> Result<Doc> {
+        Read(path).compute().map(Doc)
+    }
+    /// `write`, on this thread.
+    #[napi]
+    pub fn write_sync(&self, path: String) -> Result<()> {
+        Save(self.0.clone(), path).compute()
     }
     /// A document's file, in lines or one JSON document.
     #[napi(ts_return_type = "Promise<Doc>")]

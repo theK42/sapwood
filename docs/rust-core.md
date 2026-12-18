@@ -65,7 +65,13 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 
 **5. Writes.** Patches, schema changes, wizards, moves, landing. The server drops the TypeScript project: this is where memory falls. **Done** ([below](#step-5-writes)).
 
-**6. The CLI, MCP and the web,** and the TypeScript core is removed.
+**6. The CLI, MCP and the web,** and the TypeScript core is removed. In this order, each compared with TypeScript while it's still there:
+
+1. **What's left on the server.** A new project from `project.yaml` or the rows form, built in Rust. Export plugins run on what the Rust core gives them (the files before any transform, and where each entity's row is), not on a TypeScript project. Old snapshots read without one.
+2. **The CLI and MCP:** a local `sapwood.json` is held by the Rust core through the Node binding, as the server holds projects. MCP comes with it: it works through the CLI's backends.
+3. **The web:** the same crate as WebAssembly, behind the same requests, for projects held in the browser (under 25k rows). The web stops holding a TypeScript `Project` for its outline: it reads the outline as JSON, from the server or from the WebAssembly core.
+4. **The TypeScript core removed:** `Project`, the formula engine, validation and the `Sapwood` class. Core keeps what's around it: types, schema YAML, translators' files, export plugins, the facade. Its API tests run on the Rust core; the comparisons with TypeScript end, and the random edits check the Rust core against its own invariants instead.
+5. **Shipping:** the Node binding built for Windows, macOS and Linux (x64 and ARM) in CI, as optional npm packages; the WebAssembly in the web build; the Docker image building its own. Publishing waits for the word, as releases do.
 
 Cell search can't come sooner than step 2: it finds computed values as well as text, so it needs the engine.
 
@@ -347,6 +353,24 @@ rust/target/release/sapwood-rust call DOC NAME [ARGS] [OUT]         # any change
 | Memory in use, at most | 9.3 GB | | 14.1 GB | | 2.8 GB | |
 
 No request failed, and the server's thread was never held up for a second. Its JavaScript heap stayed at 1.1 GB, collected in 0.3 s over the 5 minutes (TypeScript's took 46 s in 10). At the busy hour's own pace for 10 minutes it was the same: held up 239 ms at most, 2.8 GB. Reading the 2M rows and validating them when the server starts takes 12 to 13 s, as it did.
+
+## Step 6: the CLI, MCP and the web
+
+**1. What was left on the server.** New projects are built in Rust (`project/load.rs`): from a definition, as `project.yaml` has it, and from the rows form, a line at a time. The schema's YAML and `project.yaml` are read in JavaScript and given to Rust as JSON (`rustProjectDoc` and `rustRowsDoc` in core's `api/served.ts`). Export plugins run in JavaScript over the export as the Rust core writes it without them (`export/transform.ts`): each pack's file is read back and transformed, and the files, their hashes and the manifests are written again, as they'd have been. The Rust core gives what plugins read besides the files: where each entity's row is (the `exportRows` read). TypeScript's export runs its plugins the same way now, so its plugin tests test this. `sapwood-server init`, and a container's first start, build the project in Rust where it's built.
+
+**2. The CLI and MCP.** A local `sapwood.json` is read, held and saved by the Rust core where it's built (`$SAPWOOD_CORE=typescript` for this one), through the same backend; MCP works through it, so it's on Rust too.
+
+```
+npx vitest run packages/core/src/testing/rust.load.test.ts         # new projects, from definitions and the rows form
+npx vitest run packages/core/src/testing/rust.plugins.test.ts      # exports that run plugins
+SAPWOOD_CORE=typescript npx vitest run packages/cli packages/mcp   # the CLI and MCP on this core
+```
+
+**Compared with TypeScript:** new projects from 5,000 random definitions in each form, over two schemas (the sample's, and one with dimensions, locales, structs and arrays), and the 200k-row generated project in the rows form: the same documents, or the same refusal. Exports with plugins on 150 randomly edited projects with locales, variants and experiments, and the plugin path that replaced TypeScript's on 600, before the old one was removed: the same files. The CLI and MCP tests pass on both cores, and `init --sample` writes the same file.
+
+**Differences that stay:** a line of the rows form that isn't JSON is refused at the same line, in words of its own (V8's are its own too).
+
+**Speed:** building the 200k-row project from the rows form takes 2.3 s in Rust and 1.9 s in TypeScript. It's done once, when a project is imported.
 
 ## Shipping it
 

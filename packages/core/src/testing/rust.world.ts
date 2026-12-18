@@ -50,7 +50,7 @@ function refsHere(p: Project, id: string, type?: string): unknown {
   return json({ definitions: definitions.map(entity), references });
 }
 
-const SCHEMA = `
+export const SCHEMA = `
 settings: { idScope: type }
 dimensions:
   locale: { values: [en, fr, ja], base: en }

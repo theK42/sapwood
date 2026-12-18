@@ -8,6 +8,8 @@ export interface RustDoc {
   json(): string;
   fork(): RustDoc;
   apply(opsJson: string): string;
+  /** Write it to a file, in lines. */
+  writeSync(path: string): void;
   /** `apply`, as `{inverse, keys}`: core's applyIndexed. */
   applyIndexed(opsJson: string): string;
   /** core's entityTouches, each step a list of ops as JSON: `[{index, idBefore, idAfter}]`. */
@@ -106,7 +108,16 @@ export interface RustCore {
   Writer: new (doc: RustDoc, salt?: string) => RustWriter;
   Engine: new (doc: RustDoc, saved?: string) => RustEngine;
   functionNames(): string[];
-  Doc: { fromLines(lines: string[]): RustDoc; read(path: string): Promise<RustDoc> };
+  Doc: {
+    fromLines(lines: string[]): RustDoc;
+    read(path: string): Promise<RustDoc>;
+    /** `read`, on this thread. */
+    readSync(path: string): RustDoc;
+    /** A new project's document from its definition, both parsed (core's loadProject). */
+    load(schemaJson: string, defJson: string): RustDoc;
+  };
+  /** A new project's document in the rows form, given lines in order (core's docFromRowLines). */
+  RowsLoader: new (schemaJson: string) => { lines(lines: string[]): void; finish(): RustDoc };
   moveFormula(input: string, rows: number, cols: number): string;
   formulaR1C1(input: string, row: number, col: number): string | null;
 }

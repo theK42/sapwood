@@ -13,7 +13,7 @@ import {
   ApiError, cellHistoryKeys, conflictId, entityHistoryKey, HISTORY_ALL, restoreChecks, Sapwood,
   type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportOptions, type HistoryStep, type TransformLoader, type Op, type Side, type ValidatingJson, type ValidationJson,
 } from "@thek42/sapwood-core";
-import { RustSapwood, sentFiles, type SentFile, type Served } from "@thek42/sapwood-core/node";
+import { RustSapwood, sentFiles, type RustDoc, type SentFile, type Served } from "@thek42/sapwood-core/node";
 import { defaultCore, type Core, type Resolutions, type State } from "./core.ts";
 import { now, type Db } from "./db.ts";
 import { Background } from "./background.ts";
@@ -441,13 +441,14 @@ export class Repo {
   }
 
   /** Start the project: its first commit, on `main`. */
-  init(doc: Doc, author: string, message = "Start the project"): CommitInfo {
+  /** Start the project with a document: of this core's, or of the Rust core's. */
+  init(doc: Doc | RustDoc, author: string, message = "Start the project"): CommitInfo {
     if (this.initialized) throw new RepoError("exists", "The project is already started");
     return this.db.tx(() => {
       const id = newId();
       const at = now();
       this.db.run("INSERT INTO commits (id, branch, depth, parent, parent2, task, author, message, at) VALUES (?, 'main', 0, NULL, NULL, NULL, ?, ?, ?)", id, author, message, at);
-      writeSnapshot(this.db, id, this.core.of(doc));
+      writeSnapshot(this.db, id, "lines" in doc ? this.core.fromRust(doc) : this.core.of(doc));
       this.db.run("INSERT INTO branches (name, parent, fork_commit, head, archived, created_by, created_at) VALUES ('main', NULL, NULL, ?, 0, ?, ?)", id, author, at);
       this.db.setMeta("initialized", at);
       return this.commit(id);
