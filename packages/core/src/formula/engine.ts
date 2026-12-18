@@ -1327,9 +1327,11 @@ export class Engine {
     if (this.wb.sheet(sheet).kind !== "data") return;
     const pos = this.wb.sheet(sheet).cols.posOf(col);
     if (pos === 1 || pos === 2) this.dirtyEntityRows.set(row, sheet);
-    if (pos === 1) {
-      // Whether column B is an ID (with the ID rules) depends on column A.
-      const b = this.entryAt(sheet, row, this.wb.sheet(sheet).cols.idAt(2));
+    const cols = this.wb.sheet(sheet).cols;
+    if (pos === 1 && cols.length >= 2) {
+      // Whether column B is an ID (with the ID rules) depends on column A. (A sheet with no
+      // column B has nothing there: idAt would make one, past its end.)
+      const b = this.entryAt(sheet, row, cols.idAt(2));
       if (isCell(b) && b.formula) this.pending.push(b.key);
     }
   }

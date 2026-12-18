@@ -36,6 +36,19 @@ const issues = (s: Sapwood, code?: string) => s.validate().issues.filter((i) => 
 const json = (files: ExportFile[], path: string) => JSON.parse(exportText(files.find((f) => f.path === path)!));
 
 describe("ids: auto", () => {
+  it("making a sheet of one column, its type's, makes no column past it", () => {
+    // Column A holds the type, and there's no ID column: reading what's in column B mustn't make one.
+    const s = Sapwood.load("types:\n  Drop:\n    ids: auto\n    fields: { n: int }", { packs: [{ name: "dlc" }], sheets: [{ name: "Drops", rows: [["Drop", "", 1]] }] });
+    s.create("Drop", {}, { pack: "dlc" });
+    const sheet = [...s.project.doc.sheets.values()].find((x) => x.pack === "dlc")!;
+    expect(sheet.cols.order).toHaveLength(1);
+    expect(s.project.wb.sheet(sheet.id).cols.length).toBe(1);
+    // So the next column made there is the second ID, as a project read from the document makes it.
+    s.set(s.query("Drop", { pack: "dlc" })[0]!.$id, { n: 4 });
+    expect(sheet.cols.order).toEqual(Sapwood.fromDoc(s.project.doc).project.doc.sheets.get(sheet.id)!.cols.order);
+    expect(sheet.cols.order[1]).toBe(`${sheet.id}c2`);
+  });
+
   it("is written and read back, and checked", () => {
     const yaml = load("sheets").schemaYaml();
     expect(yaml).toMatch(/\n  Step:\n    id: \w+\n    ids: auto\n    split: sheets\n/);
