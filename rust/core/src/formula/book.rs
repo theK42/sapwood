@@ -85,6 +85,7 @@ pub struct Book {
     numbers: Arc<HashMap<Str, SheetN>>,
     sheets: Vec<At>,
     names: OnceLock<Arc<Names>>,
+    made: u32,
     /// Goes into new rows' and columns' IDs, so those two writers make at once differ.
     pub salt: String,
 }
@@ -167,7 +168,9 @@ impl Book {
 
     /// A sheet is going: its rows' and columns' numbers are kept, for what formulas still say of them.
     pub fn going(&mut self, n: SheetN, s: &Sheet) {
-        self.sheets[n as usize].gone = [s.rows.ids.clone(), s.cols.ids.clone()];
+        let at = &mut self.sheets[n as usize];
+        at.gone = [s.rows.ids.clone(), s.cols.ids.clone()];
+        at.counters = [0; 2];
     }
     /// A sheet is there again: the numbers its rows and columns had, or were given, meanwhile.
     pub fn take_gone(&mut self, n: SheetN) -> [Ids; 2] {
@@ -199,6 +202,17 @@ impl Book {
             counters[i] += 1;
             let id = format!("{id}{c}{}{}", self.salt, counters[i]);
             if !taken(&id) {
+                return id.into();
+            }
+        }
+    }
+
+    /// An ID for a new sheet.
+    pub fn fresh_sheet(&mut self, doc: &Doc) -> Str {
+        loop {
+            self.made += 1;
+            let id = format!("s{}{}", self.salt, self.made);
+            if !doc.sheets.contains_key(&*id) {
                 return id.into();
             }
         }
@@ -248,7 +262,8 @@ pub fn can_reach(doc: &Doc, from: &str, to: &str) -> bool {
 pub fn pack_name(doc: &Doc, id: &str) -> Str {
     doc.packs.get(id).map_or_else(|| id.into(), |p| p.name.clone())
 }
-fn pack_by_name(doc: &Doc, name: &str) -> Option<Str> {
+/// A pack by its name, or an experiment's arm (§15.6), which is one too.
+pub fn pack_by_name(doc: &Doc, name: &str) -> Option<Str> {
     doc.packs.values().find(|p| *p.name == *name).map(|p| p.id.clone()).or_else(|| doc.arm_of(name).map(|_| name.into()))
 }
 

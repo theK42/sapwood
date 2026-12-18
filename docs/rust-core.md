@@ -63,7 +63,7 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 
 **4. Reads, and the first use.** Search, rows, forms, queries, export. The server can then keep a Rust copy of each branch's head beside the TypeScript one, fed the same ops, and answer reads from it off the main thread. Off by default, with a setting to answer from both and log any difference: real use becomes a test. Until step 5 it costs the memory of both. **Done** ([below](#step-4-reads-and-the-first-use)).
 
-**5. Writes.** Patches, schema changes, wizards, moves, landing. The server drops the TypeScript project: this is where memory falls.
+**5. Writes.** Patches, schema changes, wizards, moves, landing. The server drops the TypeScript project: this is where memory falls. **Done** ([below](#step-5-writes)).
 
 **6. The CLI, MCP and the web,** and the TypeScript core is removed.
 
@@ -303,6 +303,50 @@ The first such run was worse with Rust on (an entity's p99 6.9 s): reads waited 
 - Half a surrogate pair in a text was kept in TypeScript, and can't be in Rust: it becomes U+FFFD as it comes in. Search ordered names by the machine's language.
 
 **Differences that stay:** the wording of what's wrong with a regular expression; the order an outline lists deleted columns in; and where many entities share an ID, which of them suggestions show past the first several.
+
+## Step 5: writes
+
+In `rust/core/src/project/write/`: a writer (`mod.rs`) that makes every change the API makes, each by name with a JSON object (`calls.rs` lists them: patches, raw ops, undo and redo, the schema, previews, translators' files), and gives back the ops, their inverse and its report, or a refusal, as Sapwood does. Beside it, what history and landing need of a document: the keys a commit touches, the commits that changed an entity or a cell, and the diff a commit's page shows (`history.rs`, `project/diff.rs`). In core, `api/served.ts`: what a server uses of a project (`Served`), which Sapwood is, and `RustSapwood`, the Rust core's project behind the same methods. In the server, `core.ts`: documents (`State`) and projects of either core, which the repo holds without minding which.
+
+```
+npx vitest run packages/core/src/testing/rust.writes.test.ts       # RUNS=8000 QUICK=1 for a long run
+SAPWOOD_CORE=rust npx vitest run packages/server                    # the server's tests, the Rust core holding the projects
+node packages/server/bench/load.ts run DIR --rust on
+rust/target/release/sapwood-rust call DOC NAME [ARGS] [OUT]         # any change or preview; help lists them
+```
+
+**To use it,** start the server with `--rust on`: the Rust core holds every project, at heads, tasks and past commits, and reads them off Node's thread. `--rust check` is as in step 4. What's left to TypeScript in the server is what has no Rust in it: reading YAML (a schema's text is read in JavaScript and given to Rust as JSON), translators' CSV and XLIFF files both ways, and exports through plugins, which run on a TypeScript project made for them.
+
+**Compared with TypeScript:**
+
+- **Every change,** on projects edited at random: ten calls each, any patch, op, schema change, preview, undo or redo, with the same ops, inverse and report, or the same refusal, and the same document after; reads of the project between; and at the end, its history: the keys each step touched, the steps that changed entities and cells, and the diffs. Long runs found the faults below, one at a time; once they were fixed, a run of 9 minutes (about 4,000 projects) found no difference.
+- **The server's tests,** all of them, with the Rust core holding the projects; those of TypeScript's own machinery (validation in the background, saved values, step 4's copies) are skipped.
+
+**Faults this found in the TypeScript core,** fixed there too, with tests:
+
+- A formula set through the API, or read from rows, didn't make the cells it names past a sheet's end.
+- Archiving an experiment lost an arm's own translation where the winner had changed the same one.
+- A translator's file wasn't previewed where a sheet had no column for its locale yet.
+- Moving an array's row was offered its own pack.
+- A diff didn't show an entity given an ID where it had none, or the other way round.
+- Writing the type of a row on a sheet of one column made a second column in the workbook, not in the document, so the next column made there skipped an ID.
+
+**And in the Rust core,** where TypeScript was right: confirming an arm's override, a duration read by name from a type with no rows, a schema's rule an op had left without its `=`, and a preview that changed the schema and back, which must leave it as it was, its keys in their order.
+
+**The load test** at 2M rows, a team of 49, with the Rust core holding the projects: at twice the busy hour's pace for 5 minutes, beside step 4's runs at the same pace (one run of each).
+
+| | TypeScript, p50 | p99 | Step 4, Rust reads, p50 | p99 | Step 5, `--rust on`, p50 | p99 |
+|---|---|---|---|---|---|---|
+| Search cells, at the head | 1.8 s | 6.0 s | 0.44 s | 4.0 s | 221 ms | 247 ms |
+| Query a small type | 332 ms | 2.8 s | 30 ms | 1.1 s | 21 ms | 33 ms |
+| References | 38 ms | 360 ms | 14 ms | 493 ms | 13 ms | 187 ms |
+| Search names | 8 ms | 971 ms | 2 ms | 1.2 s | 4 ms | 168 ms |
+| An entity | 1 ms | 613 ms | 1 ms | 1.1 s | 2 ms | 55 ms |
+| Edit a cell, in a task | 6 ms | 1.1 s | 6 ms | 507 ms | 5 ms | 66 ms |
+| The server's thread held up, at most | 1.7 s | | 1.0 s | | 237 ms | |
+| Memory in use, at most | 9.3 GB | | 14.1 GB | | 2.8 GB | |
+
+No request failed, and the server's thread was never held up for a second. Its JavaScript heap stayed at 1.1 GB, collected in 0.3 s over the 5 minutes (TypeScript's took 46 s in 10). At the busy hour's own pace for 10 minutes it was the same: held up 239 ms at most, 2.8 GB. Reading the 2M rows and validating them when the server starts takes 12 to 13 s, as it did.
 
 ## Shipping it
 

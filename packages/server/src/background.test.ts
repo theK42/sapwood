@@ -24,7 +24,10 @@ const big = (): Doc =>
 const said = (s: Sapwood) => s.validate({ limit: Infinity }).issues.map((i) => JSON.stringify(i));
 const itemsSheet = (s: Sapwood) => [...s.project.wb.sheets.values()].find((x) => x.name === "Items1")!.name;
 
-describe("the background", () => {
+/** This core's own machinery: with $SAPWOOD_CORE=rust the Rust core holds the projects, and has none of it. */
+const rustHolds = process.env.SAPWOOD_CORE === "rust";
+
+describe.skipIf(rustHolds)("the background", () => {
   it("validates a slice at a time, through edits, and ends where a fresh validation does", async () => {
     const s = Sapwood.fromDoc(big());
     const bg = new Background({ sliceMs: 1, progressEvery: 0 });
@@ -57,7 +60,7 @@ describe("the background", () => {
   });
 });
 
-describe("a server with a full validation under way", () => {
+describe.skipIf(rustHolds)("a server with a full validation under way", () => {
   function setup() {
     const db = new Db(":memory:");
     const repo = new Repo(db, { background: new Background({ sliceMs: 5, progressEvery: 0 }) });

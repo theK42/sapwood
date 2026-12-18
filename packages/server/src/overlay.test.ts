@@ -2,6 +2,7 @@
 // between its head and its tasks by their ops.
 import { describe, expect, it } from "vitest";
 import { docsEqual, Sapwood } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 import { Repo } from "./repo.ts";
@@ -12,7 +13,7 @@ function setup(opts: { overlayOps?: number } = {}) {
   return repo;
 }
 
-const damage = (s: Sapwood, id = "w1") => s.get(id).damage;
+const damage = (s: Served, id = "w1") => s.get(id).damage;
 
 describe("tasks over their branch's project", () => {
   it("each task reads as its own, however often they're switched between", () => {
@@ -231,7 +232,7 @@ describe("tasks over their branch's project", () => {
     const repo = setup({ overlayOps: 1 });
     const main = repo.head("main");
     repo.createBranch("eng", "main", "ada");
-    for (const [i, change] of [(s: Sapwood) => s.set("w1", { damage: 11 }), (s: Sapwood) => s.set("a1", { speed: 1 })].entries()) {
+    for (const [i, change] of [(s: Served) => s.set("w1", { damage: 11 }), (s: Served) => s.set("a1", { speed: 1 })].entries()) {
       const e = repo.createTask("eng", "ada");
       repo.write(e.id, "ada", change);
       repo.land(e.id, "ada", { message: `eng ${i}` });

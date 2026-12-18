@@ -2,8 +2,9 @@ import fc from "fast-check";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { applyOps, docsEqual, Sapwood, type Op, type Patch } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { PROJECT, SCHEMA, contents } from "./fixtures.ts";
 import { Repo, RepoError } from "./repo.ts";
 
 function setup() {
@@ -211,7 +212,7 @@ describe("merge and sync, at random", () => {
           const fresh = new Repo(db);
           // The same documents, and the same computed values as a project built afresh
           // (heads and task views are moved along by ops, not rebuilt).
-          const values = (s: Sapwood) => s.export({ allowInvalid: true });
+          const values = contents;
           for (const b of ["main", "dev", "feat"]) {
             expect(docsEqual(fresh.head(b).doc, repo.head(b).doc)).toBe(true);
             expect(values(repo.head(b))).toEqual(values(fresh.head(b)));

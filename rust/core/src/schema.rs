@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 pub const SECTIONS: [&str; 10] = ["dimensions", "enums", "traits", "structs", "unions", "types", "rules", "wizards", "settings", "export"];
-const WITH_FIELDS: [&str; 3] = ["traits", "structs", "types"];
+pub const WITH_FIELDS: [&str; 3] = ["traits", "structs", "types"];
 pub fn is_section(p: &str) -> bool {
     SECTIONS.contains(&p)
 }

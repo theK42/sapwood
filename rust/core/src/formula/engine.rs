@@ -233,6 +233,8 @@ pub struct Engine {
     type_rows: Vec<OnceLock<Arc<TypeRows>>>,
     /// Field names some formula reads of entities, or has: made on first asking, then added to.
     names_read: Option<HashSet<Str>>,
+    /// The schema whose types and fields all have numbers.
+    numbered: Option<Arc<Schema>>,
 
     pending: Vec<Key>,
     dirty_rows: HashSet<Place>,
@@ -261,6 +263,8 @@ pub struct Engine {
     reads: Option<ReadChanges>,
     /// How many formulas the last recalculation worked out, second tries included.
     pub evaluations: usize,
+    /// Goes up with each op applied.
+    pub changes: u64,
     /// For tests and the oracle: a range where one value goes gives its first cell, as Excel 365's spill would show.
     pub first_intersection: bool,
     /// For the same: arrays don't spill, and show their first value.
@@ -296,6 +300,7 @@ impl Engine {
             counts: HashMap::new(),
             type_rows: Vec::new(),
             names_read: None,
+            numbered: None,
             pending: Vec::new(),
             dirty_rows: HashSet::new(),
             ents_dirty: true,
@@ -310,6 +315,7 @@ impl Engine {
             changed: None,
             reads: None,
             evaluations: 0,
+            changes: 0,
             first_intersection: false,
             no_spills: false,
         };
@@ -346,8 +352,12 @@ impl Engine {
             self.ents.push(Paged::default());
         }
     }
+    /// Each type and field of the schema has a number: those new to it are given one.
     fn number_types(&mut self) {
         let schema = self.doc.schema.clone();
+        if self.numbered.as_ref().is_some_and(|s| Arc::ptr_eq(s, &schema)) {
+            return;
+        }
         for (name, t) in &schema.resolved().types {
             self.types.number(name);
             for f in &t.fields {
@@ -355,6 +365,7 @@ impl Engine {
             }
         }
         self.type_rows.resize_with(self.types.len(), OnceLock::new);
+        self.numbered = Some(schema);
     }
 
     // -------------------------------------------------------- reading
@@ -473,6 +484,7 @@ impl Engine {
         let going = if let Op::RemoveSheet { sheet } = op { self.book.find(sheet) } else { None };
         let held = going.map(|n| self.book.sheet(&self.doc, n).clone());
         let back = plain(&mut self.doc, op)?;
+        self.changes += 1;
         if let (Some(n), Some(s)) = (going, held) {
             self.sheet_gone(n, &s);
         }
@@ -957,6 +969,7 @@ impl Engine {
     /// A sheet's layouts may be different: formulas reading a field that moved, or literals that
     /// read differently in the columns left or taken (a date column moved), are told.
     fn sync_columns(&mut self, n: SheetN) {
+        self.number_types(); // a change to the schema may go on to change columns, before schema_changed
         let types: Vec<u32> = self.counts.keys().filter(|(s, _)| *s == n).map(|(_, t)| *t).collect();
         for ty in types {
             let Some(next) = self.columns_for(n, ty) else {

@@ -4,7 +4,10 @@
 
 pub mod api;
 pub mod condition;
+pub mod diff;
+pub mod dimensions;
 pub mod entities;
+pub mod experiments;
 pub mod export;
 pub mod filter;
 pub mod form;
@@ -15,11 +18,13 @@ pub mod reads;
 pub mod records;
 pub mod refs;
 pub mod search;
+pub mod suggest;
 pub mod validate;
 pub mod values;
 pub mod variants;
 pub mod version;
 pub mod view;
+pub mod write;
 
 use crate::doc::{Doc, Kind, LayoutColumn, Res};
 use crate::formula::book::SheetN;
@@ -33,7 +38,7 @@ use read::{column_spec, Entity, Entry, Reader, Row, SingletonEntry};
 use std::collections::HashMap;
 use std::sync::Arc;
 use validate::Held;
-use version::{Kept, Version};
+use version::{Kept, Reads, Version};
 
 /// A cell, or a whole row.
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +219,11 @@ impl Project {
         let issues = self.validate();
         let records = self.held.as_ref().expect("held").records.clone();
         Version::new(self.eng.sheets.clone(), records, issues, self.kept.clone())
+    }
+    /// The project as it stands, its entities to find by their IDs.
+    pub fn reads(&mut self) -> Reads<'_> {
+        let (eng, held) = self.held();
+        Reads { of: None, v: View::new(eng), h: &held.records }
     }
     pub fn view(&mut self) -> View<'_> {
         self.eng.flush();

@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { applyOps, cloneDoc, docsEqual, Sapwood, type Doc } from "@thek42/sapwood-core";
 import { Db } from "./db.ts";
 import { readSnapshot, writeSnapshot } from "./snapshots.ts";
+import { typescriptCore } from "./core.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -37,10 +38,10 @@ function edit(doc: Doc, name: string, text: string): void {
 it("a sheet changed since the last snapshot is written again; one unchanged keeps its pieces", () => {
   const d = db();
   const doc = twoSheets();
-  writeSnapshot(d, "c1", doc);
+  writeSnapshot(d, "c1", typescriptCore.of(doc));
   const before = cloneDoc(doc);
   edit(doc, "Items", "Avocado"); // in place, after the snapshot
-  writeSnapshot(d, "c2", doc);
+  writeSnapshot(d, "c2", typescriptCore.of(doc));
   expect(docsEqual(readSnapshot(d, "c1")!, before)).toBe(true);
   expect(docsEqual(readSnapshot(d, "c2")!, doc)).toBe(true);
   const [a, b] = [hashes(d, "c1"), hashes(d, "c2")];
@@ -49,9 +50,9 @@ it("a sheet changed since the last snapshot is written again; one unchanged keep
 
   edit(doc, "More", "Coconut");
   edit(doc, "Items", "Apricot"); // a sheet changed in place before, and again after a snapshot
-  writeSnapshot(d, "c3", doc);
+  writeSnapshot(d, "c3", typescriptCore.of(doc));
   expect(docsEqual(readSnapshot(d, "c3")!, doc)).toBe(true);
-  writeSnapshot(d, "c4", doc); // nothing changed
+  writeSnapshot(d, "c4", typescriptCore.of(doc)); // nothing changed
   expect(hashes(d, "c4")).toEqual(hashes(d, "c3"));
   d.close();
 });
@@ -59,8 +60,8 @@ it("a sheet changed since the last snapshot is written again; one unchanged keep
 it("each database stores its own pieces, whatever another was given", () => {
   const doc = twoSheets();
   const [x, y] = [db(), db()];
-  writeSnapshot(x, "c1", doc);
-  writeSnapshot(y, "c1", doc);
+  writeSnapshot(x, "c1", typescriptCore.of(doc));
+  writeSnapshot(y, "c1", typescriptCore.of(doc));
   expect(docsEqual(readSnapshot(y, "c1")!, doc)).toBe(true);
   x.close();
   y.close();

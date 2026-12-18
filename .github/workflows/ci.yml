@@ -60,6 +60,11 @@ jobs:
       - run: npx vitest run packages/server/src/http.test.ts
         env:
           SAPWOOD_RUST_READS: check
+      # The server's tests with the Rust core holding every project (step 5: serve --rust on).
+      - run: npx vitest run packages/server
+        env:
+          SAPWOOD_RUST: "1"
+          SAPWOOD_CORE: rust
 
   image:
     needs: [check, rust]

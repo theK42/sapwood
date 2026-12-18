@@ -1,6 +1,6 @@
 // A small project for the server's tests, and the Rust core to read it with.
 
-import { loadRustCore } from "@thek42/sapwood-core/node";
+import { loadRustCore, type Served } from "@thek42/sapwood-core/node";
 import type { Repo } from "./repo.ts";
 import { RustReads, type RustMode } from "./rustreads.ts";
 
@@ -43,4 +43,11 @@ export function rustReads(repo: Repo): { rust?: RustReads } {
     throw new Error(line);
   };
   return { rust: new RustReads(repo, { mode, core, wait: true, log }) };
+}
+
+/** Everything a project holds, read as either core gives it: each type's entities, inactive ones too, and each singleton. */
+export function contents(s: Served): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, t] of s.resolved.types) out[name] = t.def.singleton ? s.singleton(name) : s.query(name, { inactive: true });
+  return out;
 }

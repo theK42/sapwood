@@ -2,8 +2,9 @@ import fc from "fast-check";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { applyOps, cloneDoc, docsEqual, Sapwood, type Doc, type Op, type Patch } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { PROJECT, SCHEMA, contents } from "./fixtures.ts";
 import { Repo, RepoError, type Carried } from "./repo.ts";
 
 const USERS = ["ada", "bob"] as const;
@@ -140,12 +141,12 @@ describe("what was undone, carried over", () => {
           check(c, exact);
         }
         // A restarted server reads every open task, and the head, the same.
-        expect(repo.head("main").export({ allowInvalid: true })).toEqual(new Repo(db).head("main").export({ allowInvalid: true }));
+        expect(contents(repo.head("main"))).toEqual(contents(new Repo(db).head("main")));
         const again = new Repo(db);
         for (const t of repo.tasks({ branch: "main", state: "open" })) {
           expect(docsEqual(again.view(t.id).doc, repo.view(t.id).doc)).toBe(true);
           // Computed values too: task views are moved along by ops, not rebuilt.
-          expect(repo.view(t.id).export({ allowInvalid: true })).toEqual(again.view(t.id).export({ allowInvalid: true }));
+          expect(contents(repo.view(t.id))).toEqual(contents(again.view(t.id)));
           expect(again.task(t.id).canRedo).toBe(repo.task(t.id).canRedo);
         }
       }),

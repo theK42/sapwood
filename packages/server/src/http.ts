@@ -20,7 +20,7 @@ import {
   type RuleDef,
   type ExperimentState,
 } from "@thek42/sapwood-core";
-import { isRefusal } from "@thek42/sapwood-core/node";
+import { isRefusal, RustSapwood, type SentFile, type Served } from "@thek42/sapwood-core/node";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
 import { Events } from "./events.ts";
 import { oauthRoutes } from "./oauth.ts";
@@ -34,12 +34,12 @@ type Env = { Variables: { me: Principal; token: string; byCookie: boolean; free:
 type C = Context<Env>;
 
 interface Place {
-  /** Its project. At a branch's head, it's got ready as it's asked for: not at all if the Rust core answers. */
-  readonly s: Sapwood;
+  /** Its project, of either core. At a branch's head, it's got ready as it's asked for: not at all if the Rust core answers. */
+  readonly s: Served;
   branch: string;
   /** At a branch's head, which the Rust core may answer for (rustreads.ts). */
   head?: true;
-  files(allowInvalid: boolean, skipPlugins: boolean): Promise<ExportFile[]>;
+  files(allowInvalid: boolean, skipPlugins: boolean): Promise<SentFile[]>;
   /** At a task: the task, as it is once read (a read can rebase it). */
   task?: TaskInfo;
   /** Each experiment's state as landed on the branch, by name in lower case: at a task, its base's. Absent where all of it is landed. */
@@ -643,7 +643,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     // Making, renaming, moving, ordering and deleting packs is a Developer's (DESIGN §11.2); sheets are an Editor's.
     if (list.some((x) => ["createPack", "renamePack", "movePack", "orderPack", "deletePack"].includes(String((x as { op?: unknown } | null)?.op)))) may(c, "developer", "write", repo.task(id).branch);
     // A wizard that makes packs is a Developer's to run, unless its step allows Editors (DESIGN §9.3).
-    const wizards = repo.view(id).project.schema.schema.wizards;
+    const wizards = repo.view(id).resolved.schema.wizards;
     for (const x of list as { op?: unknown; wizard?: unknown }[])
       if (x?.op === "runWizard") {
         const w = wizards.find((y) => y.name === x.wizard);
@@ -748,7 +748,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
       task: repo.task(t.id),
       files: (any, plain) => repo.exportOf(s, { branch: t.branch, allowInvalid: any, skipPlugins: plain }),
       watch: () => events.watchValidation(t.id),
-      landedExperiments: () => new Map([...repo.stateAt(repo.task(t.id).base).experiments.values()].map((x) => [x.name.toLowerCase(), x.state])),
+      landedExperiments: () => repo.state(repo.task(t.id).base).experiments() as Map<string, ExperimentState>,
     };
   });
   reads(app, "/api/commits/:c", repo.background, (c) => {
@@ -773,7 +773,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    * this one (`here`: readByName unless it says otherwise), which Rust may be asked the same as
    * to check. One that needs a long validation says how far it has got, and has it run.
    */
-  const answer = async (c: C, name: ReadName, args: ReadArgs, here: (p: Place) => unknown = (p) => readByName(p.s, name, args)): Promise<Response> => {
+  const answer = async (c: C, name: ReadName, args: ReadArgs, here: (p: Place) => unknown = (p) => (p.s instanceof RustSapwood ? p.s.read(name, args as Record<string, unknown>) : readByName(p.s as Sapwood, name, args))): Promise<Response> => {
     const r = await byRust(c, name, args);
     if (r) return c.body(r as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
     const p = place(c);
@@ -784,6 +784,12 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   /** Rust's answer, as JSON, if it's the one to give it: a refusal is thrown as here. */
   const byRust = async (c: C, name: ReadName, args: ReadArgs): Promise<Uint8Array | null> => {
     const p = place(c);
+    if (p.s instanceof RustSapwood) {
+      // The Rust core's project: read off Node's thread.
+      const r = await p.s.ask(name, args as Record<string, unknown>);
+      if (isRefusal(r)) throw new ApiError(r.code as ApiErrorCode, r.message);
+      return r;
+    }
     if (rust?.mode !== "on" || !p.head) return null;
     const r = await rust.ask(p.branch, name, args);
     if (r && isRefusal(r)) throw new ApiError(r.code as ApiErrorCode, r.message);
@@ -805,7 +811,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   /** The whole document (DocJson), for a client that keeps its own copy; at a task, with the task. */
   app.get(`${prefix}/doc`, (c) => {
     const p = place(c);
-    return c.json({ doc: docToJson(p.s.doc), ...(p.task ? { task: p.task } : {}) });
+    return c.json({ doc: (p.s instanceof RustSapwood ? JSON.parse(p.s.state.json()) : docToJson(p.s.doc)) as JsonValue, ...(p.task ? { task: p.task } : {}) });
   });
   /**
    * What the web app reads of a large project, rather than the whole document (DESIGN §12.4
@@ -817,8 +823,10 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    */
   app.get(`${prefix}/outline`, async (c) => {
     const r = await byRust(c, "outline", { shape: c.req.query("shape") ?? "" });
-    if (r) return c.body(r as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
     const p = place(c);
+    // At a task, with the task (as below).
+    if (r && p.task) return c.json({ ...(JSON.parse(Buffer.from(r).toString()) as Record<string, JsonValue>), task: p.task as unknown as JsonValue });
+    if (r) return c.body(r as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
     const o = p.s.outline();
     if (!("validating" in o.validation)) checked(p, "outline", {}, () => o);
     if ("validating" in o.validation) want(p);
@@ -1106,8 +1114,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (rust?.mode === "on" && p.head) await background.free();
     const files = await p.files(opts.allowInvalid, opts.skipPlugins);
     if (rust?.mode === "check" && p.head) rust.checkExport(p.branch, opts, files);
-    const enc = new TextEncoder();
-    return files.map((f) => ({ path: f.path, bytes: f.bytes, sha256: f.sha256, parts: f.parts.length, part: (i) => enc.encode(f.parts[i]) }));
+    return files;
   };
   app.get(`${prefix}/export`, async (c) => {
     const files = await exported(c);

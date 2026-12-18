@@ -39,7 +39,7 @@ impl<'v> Reads<'v> {
         self.v.sheets.book.sheet(self.doc(), n)
     }
     pub fn issues_on(&self, p: Place) -> impl Iterator<Item = &'v Issue> {
-        self.of.on_row(p).iter().map(|&i| &self.of.issues[i as usize])
+        self.of().on_row(p).iter().map(|&i| &self.of().issues[i as usize])
     }
     /// A column's position, if it's there.
     pub fn col_pos(&self, n: SheetN, col: &str) -> Option<usize> {
@@ -74,7 +74,7 @@ impl<'v> Reads<'v> {
     /// Validation's counts: overall, by sheet, and those on no sheet; each errors, then warnings.
     fn counts(&self) -> Json {
         let mut by: HashMap<Option<SheetN>, [usize; 2]> = HashMap::new();
-        for i in &self.of.issues {
+        for i in &self.of().issues {
             by.entry(i.at.as_ref().map(|a| a.sheet)).or_default()[i.warning as usize] += 1;
         }
         let pair = |c: [usize; 2]| Json::from(vec![c[0].into(), c[1].into()]);
@@ -82,7 +82,7 @@ impl<'v> Reads<'v> {
         for (n, c) in by.iter().filter_map(|(n, c)| Some(((*n)?, *c))) {
             sheets.set(self.s(n).id.clone(), pair(c));
         }
-        let (errors, warnings) = self.of.counts();
+        let (errors, warnings) = self.of().counts();
         obj! {"errors": errors, "warnings": warnings, "sheets": sheets, "project": pair(by.get(&None).copied().unwrap_or_default())}
     }
 
@@ -107,7 +107,7 @@ impl<'v> Reads<'v> {
         let mut row = Map::new();
         row.set("id", s.rows.id(r).into());
         row.set("cells", cells.into());
-        if !self.of.on_row(p).is_empty() {
+        if !self.of().on_row(p).is_empty() {
             let mut out = Vec::new();
             for i in self.issues_on(p) {
                 let mut one = |col: Option<usize>| out.push(obj! {"col": col.map(|c| c - 1), "level": level(i), "code": i.code, "message": i.message.as_str()});
@@ -197,7 +197,7 @@ impl<'v> Reads<'v> {
         let sheet = q.sheet.as_ref().map(|s| self.sheet(s)).transpose()?;
         let mut items = Vec::new();
         let mut total = 0;
-        for i in self.of.in_order().iter().map(|&i| &self.of.issues[i as usize]) {
+        for i in self.of().in_order().iter().map(|&i| &self.of().issues[i as usize]) {
             if q.level.as_ref().is_some_and(|l| **l != *level(i)) || (sheet.is_some() && i.at.as_ref().map(|a| a.sheet) != sheet) {
                 continue;
             }
@@ -206,7 +206,7 @@ impl<'v> Reads<'v> {
             }
             total += 1;
         }
-        let (errors, warnings) = self.of.counts();
+        let (errors, warnings) = self.of().counts();
         Ok(obj! {"errors": errors, "warnings": warnings, "total": total, "offset": q.offset, "items": items})
     }
     fn issue_row(&self, i: &Issue) -> Json {
@@ -239,18 +239,18 @@ impl<'v> Reads<'v> {
         let wanted = |i: &Issue| q.level.as_ref().is_none_or(|l| **l == *level(i)) && sheets.as_ref().is_none_or(|l| i.at.as_ref().is_some_and(|a| l.contains(&a.sheet)));
         let mut issues = Vec::new();
         let mut total = 0;
-        for i in self.of.issues.iter().filter(|i| wanted(i)) {
+        for i in self.of().issues.iter().filter(|i| wanted(i)) {
             if total >= q.offset && issues.len() < q.limit {
                 issues.push(self.issue_json(i));
             }
             total += 1;
         }
-        let (errors, warnings) = self.of.counts();
+        let (errors, warnings) = self.of().counts();
         let next = q.offset + issues.len();
         let out = obj! {"errors": errors, "warnings": warnings, "total": total, "offset": q.offset, "issues": issues};
         Ok(if next < total && q.limit > 0 { out.with("next", next.into()) } else { out })
     }
-    fn issue_json(&self, i: &Issue) -> Json {
+    pub fn issue_json(&self, i: &Issue) -> Json {
         let mut m = Map::new();
         m.set("level", level(i).into());
         m.set("code", i.code.into());
@@ -306,7 +306,7 @@ impl<'v> Reads<'v> {
         let at = |x: f64, l: &[u32]| if x >= 0.0 { l.get(x as usize).copied() } else { None };
         let (mut names, mut types): (Vec<Str>, Map) = (Vec::new(), Map::new());
         let answer = |defines: Option<&Str>, names: &[Str], types: Map| obj! {"defines": defines, "names": names, "types": types};
-        let (Some(r), Some(c)) = (at(row, self.rows(n).live()), at(col, self.cols(n).live())) else { return answer(None, &names, types) };
+        let Some(r) = at(row, self.rows(n).live()) else { return answer(None, &names, types) };
         let e = self.entity((n, r));
         if let Some(e) = &e
             && col == 1.0
@@ -316,6 +316,7 @@ impl<'v> Reads<'v> {
             }
             return answer(e.id.as_ref(), &names, types);
         }
+        let Some(c) = at(col, self.cols(n).live()) else { return answer(None, &names, types) };
         let input = self.v.sheets.input(Key::new(n, r, c));
         let mut name = |id: Str, ty: Option<Str>| {
             if let Some(t) = ty {

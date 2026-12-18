@@ -10,6 +10,7 @@ import {
   type Doc, type Project, type SavedChecks, type SavedValue, type SheetDoc, type SheetId,
 } from "@thek42/sapwood-core";
 import type { Db } from "./db.ts";
+import type { Core, State } from "./core.ts";
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -28,8 +29,16 @@ const known = new WeakMap<Db, WeakMap<SheetDoc["cells"], SheetHashes>>();
 const partsOf = (s: SheetDoc): unknown[] => [s.id, s.name, s.pack, s.kind, s.rows, s.cols, s.cells, s.formats, s.layouts, s.rowFlags];
 const same = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+/**
+ * The Rust core's last document stored in a database, kept (a fork: nothing writes to it) with
+ * each sheet's hashes: a sheet the next one shares with it (State.shares) is the same lines.
+ */
+const lastRust = new WeakMap<Db, { state: State; hashes: Map<string, string[]> }>();
+
 /** Store a commit's snapshot. Pieces already stored (by another snapshot) aren't stored again. */
-export function writeSnapshot(db: Db, commit: string, doc: Doc): void {
+export function writeSnapshot(db: Db, commit: string, state: State): void {
+  const doc = state.local();
+  if (!doc) return writeRust(db, commit, state);
   const piece = db.sql.prepare("INSERT INTO doc_pieces (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO NOTHING");
   const part = db.sql.prepare("INSERT INTO snapshot_pieces (commit_id, seq, hash) VALUES (?, ?, ?)");
   let mine = known.get(db);
@@ -63,6 +72,34 @@ export function writeSnapshot(db: Db, commit: string, doc: Doc): void {
   });
 }
 
+function writeRust(db: Db, commit: string, state: State): void {
+  const piece = db.sql.prepare("INSERT INTO doc_pieces (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO NOTHING");
+  const part = db.sql.prepare("INSERT INTO snapshot_pieces (commit_id, seq, hash) VALUES (?, ?, ?)");
+  const was = lastRust.get(db);
+  const hashes = new Map<string, string[]>();
+  db.tx(() => {
+    let seq = 0;
+    const line = (text: string): string => {
+      const hash = hashOf(text);
+      piece.run(hash, text);
+      part.run(commit, seq++, hash);
+      return hash;
+    };
+    line(state.header());
+    for (const id of state.sheetIds()) {
+      const known = was && state.shares(was.state, id) ? was.hashes.get(id) : undefined;
+      if (known) {
+        for (const hash of known) part.run(commit, seq++, hash);
+        hashes.set(id, known);
+        continue;
+      }
+      hashes.set(id, state.sheetLines(id).map(line));
+    }
+  });
+  const kept = state.fork();
+  db.afterCommit(() => lastRust.set(db, { state: kept, hashes }));
+}
+
 /** Whether a commit has a snapshot. */
 export function hasSnapshot(db: Db, commit: string): boolean {
   return db.one("SELECT 1 FROM snapshot_pieces WHERE commit_id = ? LIMIT 1", commit) !== undefined;
@@ -75,6 +112,13 @@ export function readSnapshot(db: Db, commit: string): Doc | undefined {
   return docFromLines((function* () {
     for (const r of rows) yield (r as { data: string }).data;
   })());
+}
+
+/** A commit's snapshot, as a document of a core; undefined if it has none. */
+export function readState(db: Db, commit: string, core: Core): State | undefined {
+  if (!hasSnapshot(db, commit)) return undefined;
+  const rows = db.all<{ data: string }>("SELECT p.data FROM snapshot_pieces s JOIN doc_pieces p ON p.hash = s.hash WHERE s.commit_id = ? ORDER BY s.seq", commit);
+  return core.open(rows.map((r) => r.data));
 }
 
 /** Some of a snapshot's lines, from its `from`th on: none past its end. */

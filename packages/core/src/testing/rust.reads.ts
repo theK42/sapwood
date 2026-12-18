@@ -50,11 +50,13 @@ export function readsOf(p: Project, g: Gen | null): Read[] {
     for (const row of some([...s.rows.order], 4)) {
       add("formAt", { sheet: s.id, row });
       add("rowPos", { sheet: s.id, row });
+      for (const col of some([...s.cols.order], 3)) add("cell", { sheet: s.id, row, col });
     }
     add("issueRows", { sheet: s.id, limit: 5, offset: 1 });
     add("validate", { sheet: s.name });
   }
   add("rows", { sheet: "nope", from: 0, count: 1 });
+  add("cell", { sheet: "nope", row: "x", col: "y" });
   add("formsAt", { rows: sheets.slice(0, 3).flatMap((s) => s.rows.order.slice(0, 3).map((row) => ({ sheet: s.id, row }))).concat({ sheet: "nope", row: "x" }) });
   for (const level of ["error", "warning"]) add("issueRows", { level }), add("validate", { level, offset: 2, limit: 3 });
   add("issueRows");
@@ -92,6 +94,13 @@ export function readsOf(p: Project, g: Gen | null): Read[] {
     add("query", { type, where: ["power>0", "$id!=a"], inactive: true });
     add("singleton", { type });
   }
+  add("experiments");
+  add("variants", { today: "2027-01-15" });
+  for (const pack of some([undefined, ...[...p.doc.packs.values()].map((x) => x.name), "nope"], 2)) add("suggestMoves", pack === undefined ? {} : { pack });
+  for (const s of some(sheets, 2)) add("armMarks", { sheet: s.id });
+  const arms = [...p.doc.experiments.values()].flatMap((x) => x.arms.map((a) => `${x.name}/${a.name}`));
+  for (const arm of some([...arms, ...arms, "price/nope", "nope/x", "price", "PRICE/ Cheap ", "price/control"], 2))
+    for (const id of some(ids, 3)) for (const type of some([undefined, "Weapon", "Ammo", "Hit"], 1)) add("getInArm", { arm, id, ...(type === undefined ? {} : { type }) });
   for (const locale of some(locales, 2)) add("translationLines", { locale }), add("translationLines", { locale, todo: true });
   return out;
 }

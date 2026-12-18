@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import { liveIds, Sapwood } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
 import { PROJECT, SCHEMA } from "./fixtures.ts";
 import { indexAllCommits } from "./historyIndex.ts";
@@ -9,7 +10,7 @@ import { Repo } from "./repo.ts";
 function project() {
   const repo = new Repo(new Db(":memory:"), { snapshotEvery: 2 });
   repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
-  const land = (message: string, fn: (s: Sapwood) => { ops: unknown[] }) => {
+  const land = (message: string, fn: (s: Served) => { ops: unknown[] }) => {
     const t = repo.createTask("main", "ada");
     repo.write(t.id, "ada", fn as never);
     repo.land(t.id, "ada", { message });
@@ -19,6 +20,12 @@ function project() {
   land("Harder still", (s) => s.set("w1", { damage: 15 }));
   land("Name it", (s) => s.set("w1", { $id: "blaster" }));
   return repo;
+}
+
+/** A sheet's ID at a branch's head, by its name, and a cell's row and column IDs by position (1-based, live ones). */
+function cells(repo: Repo, branch: string, name: string) {
+  const sh = [...repo.stateAt(repo.branch(branch).head).sheets.values()].find((x) => x.name === name)!;
+  return { sheet: sh.id, at: (r: number, c: number): [string, string] => [liveIds(sh.rows)[r - 1]!, liveIds(sh.cols)[c - 1]!] };
 }
 
 describe("history of one entity or cell (§8.7)", () => {
@@ -32,10 +39,8 @@ describe("history of one entity or cell (§8.7)", () => {
 
   it("a cell: each commit that changed it, as typed and as shown", () => {
     const repo = project();
-    const s = repo.head("main");
-    const sheet = s.project.sheetId("Weapons");
-    const sh = s.project.wb.sheet(sheet);
-    const [row, col] = [sh.rows.idAt(1), sh.cols.idAt(3)]; // w1's damage, C1
+    const { sheet, at } = cells(repo, "main", "Weapons");
+    const [row, col] = at(1, 3); // w1's damage, C1
     const h = repo.cellHistory("main", sheet, row, col).changes;
     expect(h.map((x) => [x.commit.message, x.before?.input ?? null, x.after?.input ?? null])).toEqual([
       ["Harder still", "12", "15"],
@@ -44,7 +49,7 @@ describe("history of one entity or cell (§8.7)", () => {
     ]);
     expect(h[0]!.after!.cell).toBe("Weapons!C1");
     // w2's damage is a formula: as typed, and as shown.
-    const f = repo.cellHistory("main", sheet, sh.rows.idAt(2), col).changes;
+    const f = repo.cellHistory("main", sheet, at(2, 3)[0], col).changes;
     expect(f.at(-1)!.after).toMatchObject({ input: "=C1*2", shown: "20" });
   });
 });
@@ -52,7 +57,7 @@ describe("history of one entity or cell (§8.7)", () => {
 describe("history read on the branch's project, by the index (§8.7)", () => {
   /** Lands on a branch: edits, a new entity, a rename, a deletion. */
   function busy(repo: Repo, branch: string, tag: string, a2 = "a2") {
-    const land = (fn: (s: Sapwood) => unknown) => {
+    const land = (fn: (s: Served) => unknown) => {
       const t = repo.createTask(branch, "ada");
       repo.write(t.id, "ada", fn as never);
       repo.land(t.id, "ada", { message: `${tag} ${repo.log(branch, 1000).length}` });
@@ -81,11 +86,9 @@ describe("history read on the branch's project, by the index (§8.7)", () => {
         expect(fast.older).toBe(0);
         expect(plain(fast)).toEqual(plain(repo.entityHistory(branch, id, 50, head)));
       }
-      const s = repo.head(branch);
-      const sheet = s.project.sheetId("Weapons");
-      const sh = s.project.wb.sheet(sheet);
+      const { sheet, at } = cells(repo, branch, "Weapons");
       for (const [r, c] of [[1, 3], [2, 3], [1, 4]] as const) {
-        const [row, col] = [sh.rows.idAt(r), sh.cols.idAt(c)];
+        const [row, col] = at(r, c);
         expect(plain(repo.cellHistory(branch, sheet, row, col))).toEqual(plain(repo.cellHistory(branch, sheet, row, col, 50, head)));
       }
     }

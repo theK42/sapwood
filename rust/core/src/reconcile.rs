@@ -178,7 +178,7 @@ impl Run {
 }
 
 /// The values of a longest strictly rising subsequence.
-fn longest_rising(xs: &[usize]) -> Vec<usize> {
+pub fn longest_rising(xs: &[usize]) -> Vec<usize> {
     let mut tails: Vec<usize> = Vec::new(); // where the smallest end of a run of each length is
     let mut prev: Vec<Option<usize>> = vec![None; xs.len()];
     for (i, &x) in xs.iter().enumerate() {

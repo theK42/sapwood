@@ -20,6 +20,7 @@ idsAt {sheet, row, col}
 search {query, types?, sheets?, entities?}
 searchCells {query, limit?}
 rowPos {sheet, row}
+cell {sheet, row, col}      by IDs: {sheet, cell, input, shown}, sheet a name and cell A1; null where it isn't
 formAt {sheet, row}
 form {id, type?}
 formsAt {rows: [{sheet, row}]}
@@ -32,6 +33,11 @@ get {id, type?, locale?, variant?}
 query {type, where?, pack?, inactive?, locale?, variant?}
 singleton {type}
 translationLines {locale, todo?}
+experiments
+getInArm {arm, id, type?}      an entity as an arm has it: arm is priceTest/cheap
+armMarks {sheet}      the cells experiments' arms change
+variants {today}      each dimension's values and what depends on them; today is YYYY-MM-DD
+suggestMoves {pack?}      entities used only from one branch below them
 export {branch?, commit?, schemaVersion?, exportedAt?, refs?, allowInvalid?, skipPlugins?}";
 
 struct Args<'a>(&'a Json);
@@ -89,7 +95,7 @@ fn short_hash(text: &str) -> String {
 /// A read's answer, as JSON text.
 pub fn read(v: &Version, name: &str, args: &Json) -> Answer<String> {
     let (r, a) = (v.read(), Args(args));
-    let at = |j: &Json| {
+    let at = |j: &Json| -> Answer<_> {
         let n = r.sheet(j.text("sheet").map_or("", |s| s))?;
         let row = j.text("row").and_then(|id| r.s(n).rows.ids.find(id)).filter(|&x| r.rows(n).pos(x).is_some());
         Ok(row.map(|row| (n, row)))
@@ -118,6 +124,16 @@ pub fn read(v: &Version, name: &str, args: &Json) -> Answer<String> {
         "search" => text(r.search(a.need("query")?, a.count("types", 5), a.count("sheets", 5), a.count("entities", 12))),
         "searchCells" => text(r.search_cells(a.need("query")?, a.count("limit", 50))),
         "rowPos" => text(at(args)?.and_then(|p| r.rows(p.0).pos(p.1)).map(|p| p - 1).into()),
+        "cell" => {
+            let s = &v.sheets;
+            let k = s.key(a.need("sheet")?, a.need("row")?, a.need("col")?);
+            let found = k.and_then(|k| Some((k, r.rows(k.sheet()).pos(k.row())?, r.cols(k.sheet()).pos(k.col())?)));
+            text(found.map_or(Json::Null, |(k, row, col)| {
+                let shown = super::version::display(&s.value(k));
+                let input = s.formula_text(k).unwrap_or_else(|| shown.to_string());
+                obj! {"sheet": &s.book.sheet(&s.doc, k.sheet()).name, "cell": format!("{}{row}", crate::formula::parse::number_to_col(col)), "input": input, "shown": shown}
+            }))
+        }
         "formAt" => text(at(args)?.and_then(|p| r.form_at(p)).into()),
         "form" => text(r.form(a.need("id")?, a.text("type").map(|t| &**t))?),
         "formsAt" => {
@@ -148,6 +164,14 @@ pub fn read(v: &Version, name: &str, args: &Json) -> Answer<String> {
         }
         "singleton" => text(r.singleton(a.need("type")?)?),
         "translationLines" => text(r.translation_lines(a.need("locale")?, a.yes("todo"))?),
+        "experiments" => text(r.experiments()),
+        "getInArm" => text(r.get_in_arm(a.need("arm")?, a.need("id")?, a.text("type").map(|t| &**t))?),
+        "armMarks" => text(r.arm_marks(r.sheet(a.need("sheet")?)?)),
+        "variants" => text(r.dimensions(a.need("today")?)),
+        "suggestMoves" => {
+            let within = a.text("pack").map(|p| crate::formula::book::pack_by_name(&v.sheets.doc, p).map_or_else(|| refuse("not-found", format!("No pack called {p}")), Ok)).transpose()?;
+            text(r.suggestions(within.as_deref()).iter().map(|s| s.to_json(&v.sheets.doc)).collect::<Vec<_>>().into())
+        }
         // Its files, without their text: that's for the caller to write or send (Reads::export).
         "export" => {
             let files = r.export(&a.export())?;

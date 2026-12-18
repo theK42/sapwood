@@ -10,7 +10,7 @@ import { conflictId, type Conflict, type RebaseResult } from "../ops/rebase.ts";
 import { loadRustCore } from "../node.ts";
 import type { RustCore, RustDoc } from "../rust.ts";
 
-export type { Exported, Refusal, RustCore, RustDoc, RustEngine, RustHead, RustProject, RustVersion } from "../rust.ts";
+export type { Exported, Refusal, RustCore, RustDoc, RustEngine, RustHead, RustProject, RustReadable, RustVersion, RustWriter } from "../rust.ts";
 
 /** The Rust core, or null if it isn't built (`npm run rust`). With SAPWOOD_RUST=1, as in CI, that's an error. */
 export function loadRust(): RustCore | null {

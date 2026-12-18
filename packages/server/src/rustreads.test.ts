@@ -2,6 +2,7 @@
 // answer as this core does, and nothing depends on them. Skipped if it isn't built (npm run rust).
 import { afterEach, describe, expect, it } from "vitest";
 import { Sapwood, type Patch } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 import { loadRustCore, type RustCore, type RustHead, type RustVersion } from "@thek42/sapwood-core/node";
 import { Auth } from "./auth.ts";
 import { Db } from "./db.ts";
@@ -13,7 +14,10 @@ import { RustReads, type RustOptions } from "./rustreads.ts";
 const core = loadRustCore();
 if (!core && process.env.SAPWOOD_RUST === "1") throw new Error("The Rust core isn't built: npm run rust");
 
-describe.skipIf(!core)("reads by the Rust core", () => {
+/** This core's own machinery: with $SAPWOOD_CORE=rust the Rust core holds the projects, and has none of it. */
+const rustHolds = process.env.SAPWOOD_CORE === "rust";
+
+describe.skipIf(!core || rustHolds)("reads by the Rust core", () => {
   const open: Db[] = [];
   afterEach(() => open.splice(0).forEach((d) => d.close()));
   function setup(opts: Partial<RustOptions> = {}) {
@@ -40,7 +44,7 @@ describe.skipIf(!core)("reads by the Rust core", () => {
     /** Read both ways: the same, and how many Rust answered. */
     const same = async (branch = "main") => {
       const before = rust.status().answered;
-      const sheet = [...repo.head(branch).project.wb.sheets.values()][0]!.id;
+      const sheet = [...(repo.head(branch) as Sapwood).project.wb.sheets.values()][0]!.id;
       const paths = ["outline", `sheets/${sheet}/rows`, "issue-rows", "validate", "refs/a1", "search?q=w", "cell-search?q=1", "forms/w1", "id-suggestions", "types/Weapon/entities", "types/Weapon/view", "types/Weapon/rows", "types/Weapon/placing", "entities/w1", "entities/nope", "query/Ammo?where=speed%3E700", "query/Ammo?where=x", "singletons/Config", "export", "export/nope.json", "types/Nope/view"];
       for (const p of paths) {
         const at = `/api/branches/${branch}/${p}`;

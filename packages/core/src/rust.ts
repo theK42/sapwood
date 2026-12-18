@@ -1,14 +1,33 @@
 // The Rust core's Node binding (rust/node/src/lib.rs, docs/rust-core.md): its shape. node.ts loads it.
 
+import { returnedLines, type TranslatorFormat } from "./api/translators.ts";
+
 /** rust/node/src/lib.rs */
 export interface RustDoc {
   lines(): string[];
   json(): string;
   fork(): RustDoc;
   apply(opsJson: string): string;
+  /** `apply`, as `{inverse, keys}`: core's applyIndexed. */
+  applyIndexed(opsJson: string): string;
+  /** core's entityTouches, each step a list of ops as JSON: `[{index, idBefore, idAfter}]`. */
+  entityTouches(steps: string[], id: string): string;
+  cellTouches(steps: string[], sheet: string, row: string, col: string): number[];
+  /** core's diffProjects, from this to another: on the sheets these ops touch, or any. */
+  diff(to: RustDoc, opsJson?: string | null, limit?: number): string;
+  /** Its lines, in parts: the first, then each sheet's. */
+  header(): string;
+  sheets(): string[];
+  sheetLines(sheet: string): string[];
+  /** Whether a sheet is the very one another version has: nothing on it has been written since. */
+  shares(other: RustDoc, sheet: string): boolean;
+  schema(): string;
+  /** Each one's name and state. */
+  experiments(): [string, string][];
   same(other: RustDoc): boolean;
   reconcile(to: RustDoc): string | null;
-  rebase(theirs: string, mine: string, mineWins: string[], mineFirst: boolean): { result: string; state: RustDoc };
+  /** `named`: the conflicts settled for mine, the rest keeping theirs; or if `mirrored`, named as from the other side, for theirs, the rest mine. */
+  rebase(theirs: string, mine: string, named: string[], mineFirst: boolean, mirrored?: boolean): { result: string; state: RustDoc };
   write(path: string): Promise<void>;
   parseInput(sheet: string, input: string, salt: string): string;
   formulaText(sheet: string, row: string, col: string): string | null;
@@ -37,6 +56,20 @@ export interface RustProject {
   references(id: string, type?: string): string;
   /** The project as it is now, validated: to read from while this one changes. */
   version(): RustVersion;
+}
+/** What a test reads of a project. */
+export type RustReadable = Pick<RustProject, "doc" | "issues" | "projection" | "references" | "version">;
+/** A project changed by patches: what Sapwood does. */
+export interface RustWriter extends RustReadable {
+  /** A change by name (rust/core/src/project/write/calls.rs says which there are), its arguments a JSON object: what it gives as JSON, or why not, with nothing changed. */
+  call(name: string, args: string): string | Refusal;
+  /** `call`, off Node's thread, as UTF-8: ask nothing else of it meanwhile. */
+  ask(name: string, args: string): Promise<Uint8Array | Refusal>;
+  /** Ops as they are, not a change to undo: their inverse. */
+  apply(opsJson: string): string;
+  setSalt(salt: string): void;
+  /** Forget the changes made: they can't be undone here. */
+  forget(): void;
 }
 /** Why a read gave nothing: an ApiError's. */
 export interface Refusal {
@@ -70,11 +103,24 @@ export interface RustHead {
 export interface RustCore {
   Head: new () => RustHead;
   Project: new (doc: RustDoc) => RustProject;
+  Writer: new (doc: RustDoc, salt?: string) => RustWriter;
   Engine: new (doc: RustDoc, saved?: string) => RustEngine;
   functionNames(): string[];
   Doc: { fromLines(lines: string[]): RustDoc; read(path: string): Promise<RustDoc> };
   moveFormula(input: string, rows: number, cols: number): string;
   formulaR1C1(input: string, row: number, col: number): string | null;
+}
+
+/**
+ * A change that takes a translator's file, as the Rust core takes one: by its lines, or why it
+ * doesn't read (`unread`), as reading CSV and XLIFF stays here.
+ */
+export function returnedFor({ text, format, ...rest }: { [k: string]: unknown }): { [k: string]: unknown } {
+  try {
+    return { ...rest, lines: returnedLines(text as string, format as TranslatorFormat | undefined) };
+  } catch (e) {
+    return { ...rest, unread: (e as Error).message };
+  }
 }
 
 /** Whether a read was refused: what it gives then says why, as an ApiError would. */

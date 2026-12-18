@@ -125,6 +125,7 @@ pub struct Field {
 
 #[derive(Debug)]
 pub struct Type {
+    pub id: Str,
     pub name: Str,
     pub singleton: bool,
     /// A singleton's pack; None for the root.
@@ -277,6 +278,7 @@ impl Resolved {
             let auto = d.text("ids").is_some_and(|i| **i == *"auto");
             let id_scope = d.text("idScope").cloned();
             let mut t = Type {
+                id: d.text("id").cloned().unwrap_or_else(|| "".into()),
                 name: name.clone(),
                 singleton: yes(d, "singleton"),
                 pack: d.text("pack").cloned(),

@@ -6,6 +6,7 @@ pub mod axis;
 pub mod doc;
 pub mod formula;
 pub mod grid;
+pub mod history;
 pub mod json;
 pub mod lines;
 pub mod op;

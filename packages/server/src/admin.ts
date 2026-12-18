@@ -15,6 +15,7 @@ import { Events } from "./events.ts";
 import { createApp, listen, type AppOptions, type McpHost } from "./http.ts";
 import { Repo, RepoError } from "./repo.ts";
 import { RustReads } from "./rustreads.ts";
+import { rustCore, typescriptCore } from "./core.ts";
 
 export interface AdminIo {
   cwd: string;
@@ -49,10 +50,11 @@ const HELP = `Usage: sapwood-server <command> [options]
                          --web says otherwise. Export plugins the schema names are run from
                          --plugins (or $SAPWOOD_PLUGINS): a folder with them installed, as
                          packages in its node_modules or as files in it; nothing outside it.
-                         --rust (or $SAPWOOD_RUST_READS) tries the Rust core: on, it answers
-                         reads of branches on other threads; check, it's asked the same
-                         reads as this one answers, and differences are logged and listed at
-                         /api/rust. It takes the memory of a second copy of each branch read.
+                         --rust (or $SAPWOOD_RUST_READS) tries the Rust core: on, it holds
+                         every project in place of this one, and reads them on other threads;
+                         check, it's asked the same reads of branches as this one answers,
+                         and differences are logged and listed at /api/rust (taking the
+                         memory of a second copy of each branch read).
                          --rust-core (or $SAPWOOD_RUST_CORE) is its file, if not where
                          npm run rust builds it. On a database with no project, and with
                          $SAPWOOD_INIT_ADMIN set (a login), it starts one first:
@@ -327,7 +329,8 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       const core = mode === "off" ? null : loadRustCore(corePath === undefined ? undefined : resolve(io.cwd, corePath));
       if (mode !== "off" && !core) throw new Usage(`The Rust core isn't ${corePath === undefined ? "built: npm run rust in the Sapwood folder" : `at ${corePath}`}`);
       const db = open(p.values);
-      const repo = new Repo(db, plugins ? { plugins } : {});
+      // On, the Rust core holds every project (core.ts); check, this one does and Rust's reads are compared.
+      const repo = new Repo(db, { ...(plugins ? { plugins } : {}), core: mode === "on" ? rustCore(core!) : typescriptCore });
       if (!repo.initialized && io.env.SAPWOOD_INIT_ADMIN) {
         // First start on a host with no shell (a container): set up from the environment.
         const kind = io.env.SAPWOOD_INIT_PROJECT ?? "empty";
@@ -351,7 +354,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       }
       const auth = new Auth(db, { signupRole: signup ? (signup as Role) : null });
       const events = new Events(repo, auth);
-      const rust = core && mode !== "off" ? new RustReads(repo, { mode, core }) : null;
+      const rust = core && mode === "check" ? new RustReads(repo, { mode, core }) : null;
       const server = listen(createApp(repo, auth, { ...options, events, ...(rust ? { rust } : {}) }), { port, hostname });
       io.out(`Serving the Sapwood API on http://${hostname}:${port}/api`);
       io.out(web !== null ? `The web app is on http://${hostname}:${port}/` : "The web app isn't built, so only the API is served: run npm run build:web in the Sapwood folder.");
@@ -362,7 +365,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
           : `GitHub sign-in is on: sapwood login${options.github!.clientSecret ? ", and the web" : " (the web needs $SAPWOOD_GITHUB_CLIENT_SECRET too)"}.`,
       );
       if ((clientId || options.oidc) && auth.signupRole) io.out(`Sign-up is open: anyone who signs in becomes a ${auth.signupRole}.`);
-      if (mode !== "off") io.out(mode === "on" ? "The Rust core answers reads of branches (--rust on)." : "The Rust core checks reads of branches (--rust check): differences are logged, and listed at /api/rust.");
+      if (mode !== "off") io.out(mode === "on" ? "The Rust core holds the projects (--rust on)." : "The Rust core checks reads of branches (--rust check): differences are logged, and listed at /api/rust.");
       if (io.env.SAPWOOD_BACKUP) io.out(`Backups: ${io.env.SAPWOOD_BACKUP}.`);
       else io.out(`No backups are set up: sapwood-server backup makes one, or the Docker image can replicate with Litestream (${BACKUPS_DOC}). Set $SAPWOOD_BACKUP once they're in hand.`);
       return {

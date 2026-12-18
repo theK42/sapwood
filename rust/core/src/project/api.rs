@@ -37,7 +37,7 @@ pub struct Query {
 }
 
 /// What a cell holds as JSON: an error as null.
-fn plain(v: &Scalar) -> Json {
+pub fn plain(v: &Scalar) -> Json {
     match v {
         Scalar::Num(n) => Json::Num(*n),
         Scalar::Bool(b) => Json::Bool(*b),
@@ -108,7 +108,7 @@ impl<'v> Reads<'v> {
     }
 
     /// The entity with this ID. With duplicates (an error), the active one; more than one active, or several commented out, is ambiguous.
-    fn find(&self, id: &str, ty: Option<&str>) -> Answer<Place> {
+    pub fn find(&self, id: &str, ty: Option<&str>) -> Answer<Place> {
         let schema = self.v.schema;
         let found = self.with_id(id);
         if let Some(t) = ty.filter(|t| !schema.types.contains_key(*t) && !schema.traits.contains_key(*t)) {
@@ -149,7 +149,7 @@ impl<'v> Reads<'v> {
         refuse("ambiguous", format!("Several entities have the ID \"{id}\" ({}); fix the duplicate first", places.join(", ")))
     }
     /// Whether it's of a type, or of one with a trait.
-    fn is_a(&self, r: &Rec, name: &str) -> bool {
+    pub fn is_a(&self, r: &Rec, name: &str) -> bool {
         let ty = self.h.ty(r);
         **ty == *name || self.v.schema.types.get(ty).is_some_and(|t| t.traits.contains(name))
     }
@@ -317,7 +317,7 @@ impl<'v> Reads<'v> {
         let types: Vec<u32> = types.into_iter().filter_map(|t| self.h.types.find(t)).collect();
         let mut out = Vec::new();
         for r in self.v.data().filter(|r| pack.is_none_or(|p| r.s.pack == *p)) {
-            let Some(of) = self.of.entities().get(&r.n) else { continue };
+            let Some(of) = self.of().entities().get(&r.n) else { continue };
             let mut on: Vec<(u32, u32)> = types.iter().filter_map(|t| of.get(t)).flat_map(|t| t.rows.iter().copied()).collect();
             if types.len() > 1 {
                 on.sort_unstable_by_key(|x| x.1);

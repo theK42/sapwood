@@ -49,7 +49,7 @@ impl Version {
         Version { sheets, records, issues, by_row: OnceLock::new(), in_order: OnceLock::new(), entities: OnceLock::new(), kept }
     }
     pub fn read(&self) -> Reads<'_> {
-        Reads { of: self, v: View::new(&self.sheets), h: &self.records }
+        Reads { of: Some(self), v: View::new(&self.sheets), h: &self.records }
     }
     /// How many errors and warnings there are.
     pub fn counts(&self) -> (usize, usize) {
@@ -161,14 +161,18 @@ pub fn refuse<T>(code: &'static str, message: impl Into<String>) -> Answer<T> {
     Err(Refused { code, message: message.into() })
 }
 
-/// A version being read.
+/// A version being read; or the project as it stands, by what's changing it.
 pub struct Reads<'v> {
-    pub of: &'v Version,
+    pub of: Option<&'v Version>,
     pub v: View<'v>,
     pub h: &'v Records,
 }
 
 impl<'v> Reads<'v> {
+    /// What only a version has: its issues, and each sheet's entities by type.
+    pub fn of(&self) -> &'v Version {
+        self.of.expect("a version")
+    }
     pub fn doc(&self) -> &'v Doc {
         &self.v.sheets.doc
     }
@@ -214,7 +218,7 @@ impl<'v> Reads<'v> {
     /// How many entities each type has (override rows are part of one).
     pub fn type_counts(&self) -> BTreeMap<Str, usize> {
         let mut out = BTreeMap::new();
-        for (ty, of) in self.of.entities().values().flat_map(|m| m.iter()).filter(|x| x.1.plain > 0) {
+        for (ty, of) in self.of().entities().values().flat_map(|m| m.iter()).filter(|x| x.1.plain > 0) {
             *out.entry(self.h.types.name(*ty).clone()).or_insert(0) += of.plain;
         }
         out

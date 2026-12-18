@@ -136,26 +136,41 @@ struct Export<'r, 'v> {
 impl<'v> Reads<'v> {
     /// The export: refused with validation errors, unless they're allowed, and where plugins would run.
     pub fn export(&self, opts: &Options) -> Answer<Vec<File>> {
-        let errors = self.of.counts().0;
+        let errors = self.of().counts().0;
         if errors > 0 && !opts.allow_invalid {
             let s = if errors == 1 { "" } else { "s" };
             return refuse("invalid", format!("Export refused: {errors} validation error{s}. Fix them, or export with allowInvalid."));
         }
-        let schema = self.v.schema;
         let plugins = self.doc().schema.json.get("export").and_then(Json::arr).map_or(0, |l| l.len());
         if plugins > 0 && !opts.skip_plugins {
             return refuse("needs-plugins", "This project's export runs plugins, which are JavaScript: export it there, or skip them");
         }
+        Ok(self.exporter(opts).files())
+    }
+    fn exporter<'r>(&'r self, opts: &'r Options) -> Export<'r, 'v> {
+        let schema = self.v.schema;
         let layered = if schema.dimensions.is_empty() { HashSet::new() } else { self.h.recs.iter().flat_map(|l| l.iter()).filter(|r| r.there && r.active && r.cond.is_some()).map(|r| r.id).collect() };
-        let x = Export {
+        Export {
             r: self,
             opts,
             variants: variants_of(schema),
             localized: schema.types.keys().map(|t| self.localized(t)).collect(),
             defaults: schema.types.values().map(|t| t.fields.iter().map(|f| field_default(schema, f)).collect()).collect(),
             layered,
+        }
+    }
+
+    /// How many distinct files each pack's own data comes to across the variants (§15.8), packs in
+    /// tree order; none without variants.
+    pub fn file_counts(&self) -> Vec<Json> {
+        let opts = Options { allow_invalid: true, skip_plugins: true, ..Options::default() };
+        let x = self.exporter(&opts);
+        let Some(n) = x.variants.as_ref().map(Vec::len) else { return Vec::new() };
+        let count = |pack: &Str| {
+            let types = x.pack(pack);
+            (0..n).map(|at| types.iter().flat_map(|t| t.pieces.iter().map(move |p| p.1[at])).collect::<Vec<usize>>()).collect::<HashSet<_>>().len()
         };
-        Ok(x.files())
+        x.tree().iter().map(|p| obj! {"pack": crate::formula::book::pack_name(self.doc(), p), "files": count(p)}).collect()
     }
 
     /// The lines for translators of a locale other than the base (§15.5; core's translationLines): each
@@ -174,7 +189,7 @@ impl<'v> Reads<'v> {
             }
             let Some(n) = self.h.types.find(&t.name) else { continue };
             for r in self.v.data() {
-                let Some(of) = self.of.entities().get(&r.n).and_then(|m| m.get(&n)) else { continue };
+                let Some(of) = self.of().entities().get(&r.n).and_then(|m| m.get(&n)) else { continue };
                 let shape = r.shape(ty);
                 let pieces: Vec<&[(u32, u32)]> = of.rows.chunks(PIECE).collect();
                 let lines = each(&pieces, |l| {
@@ -373,7 +388,7 @@ impl<'v> Export<'_, 'v> {
     /// A pack's entities as text, its types in order.
     fn pack(&self, pack: &Str) -> Vec<Pieces<'v>> {
         let schema = self.r.v.schema;
-        let sheets: Vec<_> = self.r.v.data().filter(|r| r.s.pack == *pack).filter_map(|r| Some((r.n, self.r.of.entities().get(&r.n)?))).collect();
+        let sheets: Vec<_> = self.r.v.data().filter(|r| r.s.pack == *pack).filter_map(|r| Some((r.n, self.r.of().entities().get(&r.n)?))).collect();
         let mut types: Vec<(usize, &'v Type)> = schema.types.values().enumerate().filter(|x| !x.1.singleton).collect();
         types.sort_by(|a, b| by_key(&a.1.name, &b.1.name));
         let mut out = Vec::new();
@@ -689,7 +704,7 @@ impl<'v> Export<'_, 'v> {
                 m.set(k, v.into());
             }
         }
-        let errors = self.r.of.counts().0;
+        let errors = self.r.of().counts().0;
         if errors > 0 {
             m.set("invalid", obj! {"errors": errors});
         }

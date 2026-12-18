@@ -10,6 +10,7 @@
 import type { Content, Literal } from "../formula/content.ts";
 import type { ColId, PackId, RowId, SheetId, SheetKind } from "../formula/model.ts";
 import { numberToCol } from "../formula/parse.ts";
+import { display } from "../formula/values.ts";
 import { exportJson, exportJsonWith, valueJson, type ExportFile, type ExportOptions, type JsonOut } from "../export/json.ts";
 import { existsIn, layered, layerIn, parseVariant, type Variant } from "../export/variants.ts";
 import { variantsJson, type VariantsJson } from "./variants.ts";
@@ -330,6 +331,13 @@ export interface CellAddress {
   cell: string;
 }
 
+/** What a cell holds, and where it is. */
+export interface CellState extends CellAddress {
+  /** As typed: a formula's text, else as shown. */
+  input: string;
+  shown: string;
+}
+
 /** A validation issue, located by names and an A1 address rather than stable IDs. */
 export interface IssueJson {
   level: "error" | "warning";
@@ -503,6 +511,24 @@ export class Sapwood {
   /** The document: the project's truth, for storing or for rebasing ops against. */
   get doc(): Doc {
     return this.project.doc;
+  }
+
+  /** The schema as resolved: what the project is read by. */
+  get resolved(): ResolvedSchema {
+    return this.project.schema;
+  }
+
+  /** What goes into the IDs of rows, columns and sheets it makes, so that two tasks making them at once don't make the same. */
+  get idSalt(): string {
+    return this.project.wb.idSalt;
+  }
+  set idSalt(salt: string) {
+    this.project.wb.idSalt = salt;
+  }
+
+  /** Ops applied as they are, all or none, not as a change to undo: what undoes them. */
+  advance(ops: readonly Op[]): Op[] {
+    return this.project.apply(ops);
   }
 
   /** The schema as YAML text. */
@@ -3793,6 +3819,18 @@ export class Sapwood {
 
   private formulaAt(sheet: SheetId, row: RowId, col: ColId): string {
     return this.project.engine.formula(sheet, this.address(sheet, row, col).cell) ?? "";
+  }
+
+  /** A cell by stable IDs: where it is, by its sheet's name and A1 address, and what it holds as typed (a formula's text) and as shown. Null where it isn't. */
+  cell(sheet: SheetId, row: RowId, col: ColId): CellState | null {
+    const s = this.project.wb.sheets.get(sheet);
+    const r = s?.rows.posOf(row);
+    const c = s?.cols.posOf(col);
+    if (!s || r == null || c == null) return null;
+    const a1 = `${numberToCol(c)}${r}`;
+    const v = this.project.engine.cellById(sheet, row, col).value;
+    const shown = v === null ? "" : display(v);
+    return { sheet: s.name, cell: a1, input: this.project.engine.formula(sheet, a1) ?? shown, shown };
   }
 
   /** A cell by its sheet's name and A1 address, from stable IDs. */

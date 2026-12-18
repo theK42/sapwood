@@ -1285,48 +1285,65 @@ fn experiments(c: &Checker, out: &mut Vec<Issue>) {
 
 fn rules(eng: &Engine, v: &View, h: &Held, out: &mut Vec<Issue>) {
     let Some(rules) = v.sheets.doc.schema.json.get("rules").and_then(Json::arr).filter(|r| !r.is_empty()) else { return };
-    let mut active: Vec<(Place, &Rec)> = Vec::new();
+    let active = active(v, h);
+    for r in rules.iter() {
+        out.extend(rule_issues(eng, v, h, r, &active).0.into_iter().map(|x| x.0));
+    }
+}
+/// The entities rules check, in the document's order.
+fn active<'h>(v: &View, h: &'h Held) -> Vec<(Place, &'h Rec)> {
+    let mut active = Vec::new();
     for r in v.data() {
         active.extend(r.rows().iter().filter_map(|&row| h.rec((r.n, row)).filter(|e| e.active && e.cond.is_none()).map(|e| ((r.n, row), e))));
     }
-    for r in rules.iter() {
-        let text = |k: &str| r.text(k).map_or("", |t| t);
-        let rule = Engine::rule(text("expr"));
-        let warning = text("severity") == "warning";
-        let run = |e: Option<(Place, &Rec)>| -> Option<Issue> {
-            let at = e.map(|x| At { sheet: x.0.0, row: x.0.1, col: None });
-            let say = |warning, code, message| Some(Issue { warning, code, message, at: at.clone(), also: Vec::new() });
-            let rule = match &rule {
-                Err(m) => return say(false, "rule.invalid", format!("Rule {}: {m}", text("id"))),
-                Ok(r) => r,
-            };
-            let of = e.map(|x| RuleEntity { id: h.id(x.1).expect("an ID").into(), ty: h.ty(x.1).clone() });
-            let why = eng.eval_rule(rule, of, |x| match x.bool() {
-                Ok(b) => Ok(b),
-                Err(_) => Err(x.err().map_or_else(|| format!("got {}", display(&x)), super::values::error_text)),
-            });
-            match why {
-                Ok(true) => None,
-                Ok(false) => say(warning, "rule", text("message").to_string()),
-                Err(why) => say(false, "rule.error", format!("Rule {} couldn't be checked: {why}", text("id"))),
-            }
+    active
+}
+type About = Option<(Str, Str)>;
+/// What a rule finds in a project as it is, each with the entity it's about (none for a global
+/// rule's), and how many it checked. The rule needn't be in the schema.
+pub fn check_rule(eng: &Engine, h: &Held, rule: &Json) -> (Vec<(Issue, About)>, usize) {
+    let v = View::new(eng);
+    rule_issues(eng, &v, h, rule, &active(&v, h))
+}
+fn rule_issues(eng: &Engine, v: &View, h: &Held, r: &Json, active: &[(Place, &Rec)]) -> (Vec<(Issue, About)>, usize) {
+    let text = |k: &str| r.text(k).map_or("", |t| t);
+    let rule = Engine::rule(text("expr"));
+    let warning = text("severity") == "warning";
+    let run = |e: Option<(Place, &Rec)>| -> Option<(Issue, About)> {
+        let at = e.map(|x| At { sheet: x.0.0, row: x.0.1, col: None });
+        let of = e.map(|x| RuleEntity { id: h.id(x.1).expect("an ID").into(), ty: h.ty(x.1).clone() });
+        let about = || of.as_ref().map(|e| (e.ty.clone(), e.id.clone()));
+        let say = |warning, code, message| Some((Issue { warning, code, message, at: at.clone(), also: Vec::new() }, about()));
+        let rule = match &rule {
+            Err(m) => return say(false, "rule.invalid", format!("Rule {}: {m}", text("id"))),
+            Ok(r) => r,
         };
-        let Some(ty) = r.text("type") else {
-            out.extend(run(None));
-            continue;
-        };
-        let is: Vec<bool> = (0..h.types.len() as u32).map(|n| h.types.name(n)).map(|n| n == ty || v.schema.types.get(n).is_some_and(|t| t.traits.contains(ty))).collect();
-        // A rule checks only an entity whose ID is the only active one of its type.
-        let unique = |e: &Rec| {
-            e.id != NONE && {
-                let l = &h.ids.rows[h.ids.low[e.id as usize] as usize];
-                matches!(l, Few::One(_)) || l.list().iter().filter_map(|p| h.rec(*p)).filter(|x| x.active && x.cond.is_none() && x.ty == e.ty).count() == 1
-            }
-        };
-        let chunks: Vec<&[(Place, &Rec)]> = active.chunks(PIECE).collect();
-        let found = each(&chunks, |l| l.iter().filter(|x| is[x.1.ty as usize] && unique(x.1)).filter_map(|x| run(Some(*x))).collect::<Vec<_>>());
-        out.extend(found.into_iter().flatten());
-    }
+        let why = eng.eval_rule(rule, of.clone(), |x| match x.bool() {
+            Ok(b) => Ok(b),
+            Err(_) => Err(x.err().map_or_else(|| format!("got {}", display(&x)), super::values::error_text)),
+        });
+        match why {
+            Ok(true) => None,
+            Ok(false) => say(warning, "rule", text("message").to_string()),
+            Err(why) => say(false, "rule.error", format!("Rule {} couldn't be checked: {why}", text("id"))),
+        }
+    };
+    let Some(ty) = r.text("type") else { return (run(None).into_iter().collect(), 1) };
+    let is: Vec<bool> = (0..h.types.len() as u32).map(|n| h.types.name(n)).map(|n| n == ty || v.schema.types.get(n).is_some_and(|t| t.traits.contains(ty))).collect();
+    // A rule checks only an entity whose ID is the only active one of its type.
+    let unique = |e: &Rec| {
+        e.id != NONE && {
+            let l = &h.ids.rows[h.ids.low[e.id as usize] as usize];
+            matches!(l, Few::One(_)) || l.list().iter().filter_map(|p| h.rec(*p)).filter(|x| x.active && x.cond.is_none() && x.ty == e.ty).count() == 1
+        }
+    };
+    let chunks: Vec<&[(Place, &Rec)]> = active.chunks(PIECE).collect();
+    let found = each(&chunks, |l| {
+        let of: Vec<&(Place, &Rec)> = l.iter().filter(|x| is[x.1.ty as usize] && unique(x.1)).collect();
+        (of.iter().filter_map(|x| run(Some(**x))).collect::<Vec<_>>(), of.len())
+    });
+    let checked = found.iter().map(|x| x.1).sum();
+    (found.into_iter().flat_map(|x| x.0).collect(), checked)
 }
 /// A value as a message shows it.
 fn display(v: &Value) -> Str {

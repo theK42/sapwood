@@ -21,8 +21,8 @@
 //   QA and producers (10)  view and search only, at the head
 //
 // Every web user's view is read again when a task lands (as the web app does on the event).
-// --rust has the Rust core answer reads of branches (serve --rust), or check them: differences
-// and failures it logs are listed at the end.
+// --rust on has the Rust core hold the projects (serve --rust on); check has it check reads of
+// branches: differences and failures it logs are listed at the end.
 // --hot N puts a quarter of web edits on the first N rows of one sheet, so tasks conflict.
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -391,9 +391,11 @@ async function run(): Promise<void> {
     const sum = (k: "minor" | "major") => mem.reduce((a, m) => a + (m[k] ?? 0), 0);
     say(`garbage collection: minor ${s(sum("minor"))}, major ${s(sum("major"))}, longest pause ${s(Math.max(0, ...mem.map((m) => m.gcMax ?? 0)))}`);
   }
-  if (rust) {
+  if (rust === "check") {
     const did = (await (await fetch(`${base}/api/rust`, { headers: { authorization: `Bearer ${admin}` } })).json()) as RustStatus;
     say(`the Rust core answered ${did.answered} reads and checked ${did.checked}: ${did.differed} differed, ${did.failed} failed; copies of ${did.copies.map((c) => c.branch).join(", ")}`);
+  }
+  if (rust) {
     const said = readFileSync(serverLog, "utf8").split("\n").filter((l) => l.startsWith("The Rust core") && !l.includes("(--rust"));
     say(`the Rust core said ${said.length} things went wrong${said.length ? ":" : ""}`);
     for (const l of said.slice(0, 20)) say(`  ${l.slice(0, 600)}`);

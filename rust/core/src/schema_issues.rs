@@ -761,3 +761,27 @@ fn placeholders(s: &str) -> Vec<(&str, &str)> {
     }
     out
 }
+
+/**
+ * What reading the schema as text would say of it that the checks above don't: a schema an op
+ * set straight is read so whenever it's written out to plan a change (the TypeScript core's
+ * parseSchema, of formatSchema's text). Of what ops may set, only rules can say it.
+ */
+pub fn text_issues(schema: &Schema) -> Vec<SchemaIssue> {
+    let mut out = Vec::new();
+    let mut issue = |path: String, message: &str| out.push(SchemaIssue { path, message: message.into() });
+    for (i, v) in schema.section("rules").iter().enumerate() {
+        let path = format!("rules.{i}");
+        let severity = v.get("severity").and_then(Json::str).map(|s| &**s);
+        if v.get("severity").is_some_and(|s| !matches!(s, Json::Null)) && !matches!(severity, Some("error" | "warning")) {
+            issue(format!("{path}.severity"), "Severity is \"error\" or \"warning\"");
+        }
+        if !v.get("expr").and_then(Json::str).is_some_and(|e| e.starts_with('=')) {
+            issue(format!("{path}.expr"), "A rule needs an expression starting with \"=\"");
+        }
+        if v.get("message").and_then(Json::str).is_none() {
+            issue(format!("{path}.message"), "A rule needs a message");
+        }
+    }
+    out
+}

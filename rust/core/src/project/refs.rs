@@ -43,7 +43,7 @@ fn ref_paths(schema: &Resolved, v: &FieldValue, ty: Option<&FieldType>, label: &
 }
 
 /// Whether a formula, as JSON, has this text in quotes.
-fn says(e: &Json, s: &str) -> bool {
+pub fn says(e: &Json, s: &str) -> bool {
     let at = |k: &str| e.get(k).is_some_and(|x| says(x, s));
     match e.text("k").map_or("", |k| k) {
         "str" => e.text("v").is_some_and(|v| **v == *s),

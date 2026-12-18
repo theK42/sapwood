@@ -11,6 +11,7 @@ use sapwood_core::op::Op;
 use sapwood_core::project::read::Row;
 use sapwood_core::project::reads;
 use sapwood_core::project::version::Answer;
+use sapwood_core::project::write::{Writer, calls};
 use sapwood_core::project::{Project, View};
 use sapwood_core::{apply, lines, obj, rebase, reconcile};
 use std::fs::{File, create_dir_all};
@@ -43,6 +44,9 @@ holding a JSON list of ops, or - for standard input.
   export DOC DIR [ARGS]             write the exported files into a folder; ARGS as the read's
   formulas DOC                      how many formulas, how long they took, and how many give each error
   apply DOC OPS [OUT]               apply ops; prints their inverse, writes the document to OUT
+  call DOC NAME [ARGS] [OUT]        a change or a preview, as a server makes it, its arguments a JSON
+                                    object (or -); prints its answer, writes the document to OUT.
+                                    Calls: CALLS (applySchema takes the schema as JSON, not YAML)
   diff DOC DOC                      the ops that take the first to the second
   rebase DOC THEIRS MINE [--mine]   rebase MINE (ops) over THEIRS; conflicts go to theirs, or to mine
   convert DOC OUT                   write it as lines
@@ -149,7 +153,7 @@ fn said<T>(a: Answer<T>) -> Out<T> {
     a.map_err(|r| format!("{}: {}", r.code, r.message))
 }
 fn help() -> String {
-    HELP.to_string() + &reads::READS.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
+    HELP.replace("CALLS", &calls::CALLS.join(", ")) + &reads::READS.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
 }
 
 fn run(args: &[&str]) -> Out<()> {
@@ -303,6 +307,14 @@ fn run(args: &[&str]) -> Out<()> {
                 write(&d, out)?;
             }
             say(Op::list_json(&back));
+        }
+        ["call", doc, name, rest @ ..] if rest.len() <= 2 => {
+            let mut w = Writer::new(Project::new(read(doc)?));
+            let answer = said(w.call(name, &arguments(&rest[..rest.len().min(1)])?))?;
+            if let [_, out] = rest {
+                write(&w.p.eng.doc, out)?;
+            }
+            say(answer);
         }
         ["diff", a, b] => {
             let (a, b) = (read(a)?, read(b)?);

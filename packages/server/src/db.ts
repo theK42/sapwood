@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { docFromJson, SAPWOOD_VERSION } from "@thek42/sapwood-core";
 import { indexAllCommits } from "./historyIndex.ts";
 import { writeSnapshot } from "./snapshots.ts";
+import { typescriptCore } from "./core.ts";
 
 /**
  * The tables as of database version 1. Frozen: a change to the tables (or to the JSON stored in
@@ -137,7 +138,7 @@ export const MIGRATIONS: readonly Migration[] = [
         CREATE TABLE snapshot_pieces (commit_id TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (commit_id, seq));
       `);
       // Snapshots from before were whole documents; any that exist are small enough to have been one string.
-      for (const r of db.all<{ commit_id: string; doc: string }>("SELECT commit_id, doc FROM snapshots")) writeSnapshot(db, r.commit_id, docFromJson(JSON.parse(r.doc)));
+      for (const r of db.all<{ commit_id: string; doc: string }>("SELECT commit_id, doc FROM snapshots")) writeSnapshot(db, r.commit_id, typescriptCore.of(docFromJson(JSON.parse(r.doc))));
       db.sql.exec("DROP TABLE snapshots");
     },
   },

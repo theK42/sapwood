@@ -9,17 +9,18 @@ use sapwood_core::lines::{roomy, writing};
 use sapwood_core::op::Op;
 use sapwood_core::project::Project as Entities;
 use sapwood_core::project::export::{File as ExportFile, Options};
-use sapwood_core::project::reads;
+use sapwood_core::project::{diff, reads};
 use sapwood_core::project::version::{Answer, Version as Reading};
+use sapwood_core::project::write::Writer as Writing;
 use sapwood_core::rebase::{Side, rebase};
-use sapwood_core::{apply, lines, obj, reconcile};
+use sapwood_core::{apply, history, lines, obj, reconcile};
 use sapwood_core::formula::bind;
 use sapwood_core::formula::book::Book;
 use sapwood_core::formula::cx::RuleEntity;
 use sapwood_core::formula::engine::{Engine as Formulas, Entry, TimeKind};
 use sapwood_core::formula::functions;
 use sapwood_core::formula::value::{Value, scalar_json as scalar};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
 fn fail(f: Fail) -> Error<&'static str> {
@@ -136,6 +137,84 @@ impl Doc {
         self.0 = next;
         Ok(back)
     }
+    /// `apply`, with the history keys of what it touched: `{inverse, keys}` (core's applyIndexed).
+    #[napi(catch_unwind)]
+    pub fn apply_indexed(&mut self, ops_json: String) -> Result<String, &'static str> {
+        let mut next = self.0.clone();
+        let out = roomy(|| -> Result<String, &'static str> {
+            let (back, keys) = history::apply_indexed(&mut next, &ops(&ops_json)?).map_err(fail)?;
+            let keys: Vec<Json> = keys.iter().map(|k| k.as_str().into()).collect();
+            Ok(obj! {"inverse": Op::list_json(&back), "keys": keys}.to_string())
+        })?;
+        self.0 = next;
+        Ok(out)
+    }
+    /// Which of some steps from this document, each a list of ops, changed the entity whose ID is
+    /// `id` after them: `[{index, idBefore, idAfter}]` (core's entityTouches).
+    #[napi(catch_unwind)]
+    pub fn entity_touches(&self, steps: Vec<String>, id: String) -> Result<String, &'static str> {
+        roomy(|| {
+            let steps = steps.iter().map(|s| ops(s)).collect::<Result<Vec<_>, _>>()?;
+            let all = history::entity_touches(&self.0, &steps, &id).map_err(fail)?;
+            Ok(Json::from(all.iter().map(|t| obj! {"index": t.index, "idBefore": &t.before, "idAfter": &t.after}).collect::<Vec<_>>()).to_string())
+        })
+    }
+    /// Which steps changed a cell (core's cellTouches).
+    #[napi(catch_unwind)]
+    pub fn cell_touches(&self, steps: Vec<String>, sheet: String, row: String, col: String) -> Result<Vec<u32>, &'static str> {
+        roomy(|| {
+            let steps = steps.iter().map(|s| ops(s)).collect::<Result<Vec<_>, _>>()?;
+            Ok(history::cell_touches(&self.0, &steps, &sheet, &row, &col).map_err(fail)?.into_iter().map(|i| i as u32).collect())
+        })
+    }
+    /// What changed from this document to another (core's diffProjects): on the sheets `ops` touch,
+    /// or on any without them; at most `limit` entities and cells of each.
+    #[napi(catch_unwind)]
+    pub fn diff(&self, to: &Doc, ops_json: Option<String>, limit: Option<u32>) -> Result<String, &'static str> {
+        roomy(|| {
+            let only = ops_json.map(|o| ops(&o)).transpose()?.and_then(|o| diff::sheets_touched(&o));
+            Ok(diff::diff(&self.0, &to.0, only.as_ref(), limit.map(|l| l as usize)).to_string())
+        })
+    }
+    /// The first of its lines: everything but its sheets.
+    #[napi(catch_unwind)]
+    pub fn header(&self) -> String {
+        roomy(|| Json::from(self.0.header_json(true)).to_string())
+    }
+    /// Its sheets' IDs, in order.
+    #[napi]
+    pub fn sheets(&self) -> Vec<String> {
+        self.0.sheets.keys().map(|id| id.to_string()).collect()
+    }
+    /// A sheet's lines.
+    #[napi(catch_unwind)]
+    pub fn sheet_lines(&self, sheet: String) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(s) = self.0.sheets.get(&*sheet) {
+            let Ok(()) = roomy(|| {
+                lines::write_sheet::<std::convert::Infallible>(s, &mut |l| {
+                    out.push(l);
+                    Ok(())
+                })
+            });
+        }
+        out
+    }
+    /// Whether a sheet is the very one another version has: nothing on it has been written since.
+    #[napi]
+    pub fn shares(&self, other: &Doc, sheet: String) -> bool {
+        self.0.sheets.get(&*sheet).zip(other.0.sheets.get(&*sheet)).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    }
+    /// Its schema, as JSON.
+    #[napi(catch_unwind)]
+    pub fn schema(&self) -> String {
+        roomy(|| self.0.schema.json.to_string())
+    }
+    /// Each experiment's name and state.
+    #[napi]
+    pub fn experiments(&self) -> Vec<Vec<String>> {
+        self.0.experiments.values().map(|x| vec![x.name.to_string(), x.state.to_string()]).collect()
+    }
     #[napi]
     pub fn same(&self, other: &Doc) -> bool {
         self.0.same(&other.0)
@@ -145,12 +224,14 @@ impl Doc {
     pub fn reconcile(&self, to: &Doc) -> Result<Option<String>, &'static str> {
         roomy(|| Ok(reconcile::reconcile(&self.0, &to.0).map_err(fail)?.map(|o| Op::list_json(&o).to_string())))
     }
-    /// Rebase `mine` over `theirs`, both written on this document. `mine_wins` names the
-    /// conflicts (core's conflictId) to settle for mine; the rest keep theirs.
+    /// Rebase `mine` over `theirs`, both written on this document. `named` are the conflicts
+    /// (core's conflictId) to settle for mine; the rest keep theirs. `mirrored`: the two sides stand
+    /// the other way round to how they were named, so those are theirs, and the rest mine.
     #[napi(catch_unwind)]
-    pub fn rebase(&self, theirs: String, mine: String, mine_wins: Vec<String>, mine_first: bool) -> Result<Rebased, &'static str> {
+    pub fn rebase(&self, theirs: String, mine: String, named: Vec<String>, mine_first: bool, mirrored: Option<bool>) -> Result<Rebased, &'static str> {
         roomy(|| {
-            let mut choose = |c: &sapwood_core::rebase::Conflict| if mine_wins.contains(&c.id(false)) { Side::Mine } else { Side::Theirs };
+            let mirrored = mirrored.unwrap_or(false);
+            let mut choose = |c: &sapwood_core::rebase::Conflict| if named.contains(&c.id(mirrored)) != mirrored { Side::Mine } else { Side::Theirs };
             let r = rebase(&self.0, &ops(&theirs)?, &ops(&mine)?, &mut choose, mine_first).map_err(fail)?;
             let origins: Vec<Json> = r.origins.iter().map(|o| Json::from(*o)).collect();
             let conflicts: Vec<Json> = r.conflicts.iter().map(|c| c.to_json()).collect();
@@ -325,11 +406,7 @@ impl Project {
     /// What's wrong, as JSON, in the order it's shown: what's changed since the last call is checked again.
     #[napi(catch_unwind)]
     pub fn issues(&mut self) -> String {
-        roomy(|| {
-            let issues = self.0.validate();
-            let v = self.0.view();
-            Json::from(issues.iter().map(|i| v.issue_json(i)).collect::<Vec<_>>()).to_string()
-        })
+        roomy(|| issues(&mut self.0))
     }
     /// How many errors and warnings there are, without listing them.
     #[napi(catch_unwind)]
@@ -353,6 +430,109 @@ impl Project {
     pub fn version(&mut self) -> Version {
         Version::of(roomy(|| self.0.version()))
     }
+}
+
+/// A project changed by patches (docs/rust-core.md, step 5; core's Sapwood).
+#[napi]
+pub struct Writer(Arc<Mutex<Writing>>);
+
+pub struct Calling(Arc<Mutex<Writing>>, String, String);
+impl Task for Calling {
+    type Output = Answer<String>;
+    type JsValue = Either<Buffer, Refusal>;
+    fn compute(&mut self) -> Result<Answer<String>> {
+        let args = Json::parse(&self.2).map_err(Error::from_reason)?;
+        let w = &mut *self.0.lock().map_err(lost)?;
+        Ok(roomy(|| w.call(&self.1, &args).map(|j| j.to_string())))
+    }
+    fn resolve(&mut self, _: Env, a: Answer<String>) -> Result<Either<Buffer, Refusal>> {
+        Ok(answer(a, |s| s.into_bytes().into()))
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let w = self.0.clone();
+        std::thread::spawn(move || drop(w));
+    }
+}
+#[napi]
+impl Writer {
+    /// `salt` goes into the IDs it makes, so those two make at once differ.
+    #[napi(constructor, catch_unwind)]
+    pub fn new(doc: &Doc, salt: Option<String>) -> Writer {
+        let doc = doc.0.clone();
+        roomy(|| {
+            let mut p = Entities::new(doc);
+            p.eng.book.salt = salt.unwrap_or_default();
+            Writer(Arc::new(Mutex::new(Writing::new(p))))
+        })
+    }
+    fn held(&self) -> Result<MutexGuard<'_, Writing>, &'static str> {
+        self.0.lock().map_err(|_| other("This project failed before, and can't go on".into()))
+    }
+    #[napi(catch_unwind)]
+    pub fn doc(&self) -> Result<Doc, &'static str> {
+        Ok(Doc(self.held()?.p.eng.doc.clone()))
+    }
+    #[napi(catch_unwind)]
+    pub fn set_salt(&self, salt: String) -> Result<(), &'static str> {
+        self.held()?.p.eng.book.salt = salt;
+        Ok(())
+    }
+    /// Ops as they are, all or none, not a change to undo. Gives their inverse as JSON.
+    #[napi(catch_unwind)]
+    pub fn apply(&self, ops_json: String) -> Result<String, &'static str> {
+        let w = &mut *self.held()?;
+        roomy(|| Ok(Op::list_json(&w.p.apply(&ops(&ops_json)?).map_err(fail)?).to_string()))
+    }
+    /// A change by name (write/calls.rs says which there are), its arguments a JSON object: what it
+    /// gives as JSON, or why it was refused, with nothing changed.
+    #[napi(catch_unwind)]
+    pub fn call(&self, name: String, args: String) -> Result<Either<String, Refusal>, &'static str> {
+        let w = &mut *self.held()?;
+        roomy(|| Ok(answer(w.call(&name, &Json::parse(&args).map_err(other)?), |j| j.to_string())))
+    }
+    /// `call`, off Node's thread, as UTF-8. Anything else asked of this meanwhile holds Node's thread up until it's done.
+    #[napi(ts_return_type = "Promise<Buffer | Refusal>")]
+    pub fn ask(&self, name: String, args: String) -> AsyncTask<Calling> {
+        AsyncTask::new(Calling(self.0.clone(), name, args))
+    }
+    /// Forget the changes made: they can't be undone here.
+    #[napi(catch_unwind)]
+    pub fn forget(&self) -> Result<(), &'static str> {
+        let mut w = self.held()?;
+        w.done.clear();
+        w.undone.clear();
+        Ok(())
+    }
+    /// The project as it is now, validated, to read from while this one changes.
+    #[napi(catch_unwind)]
+    pub fn version(&self) -> Result<Version, &'static str> {
+        let w = &mut *self.held()?;
+        Ok(Version::of(roomy(|| w.p.version())))
+    }
+    /// As Project's.
+    #[napi(catch_unwind)]
+    pub fn issues(&self) -> Result<String, &'static str> {
+        let w = &mut *self.held()?;
+        Ok(roomy(|| issues(&mut w.p)))
+    }
+    #[napi(catch_unwind)]
+    pub fn projection(&self) -> Result<String, &'static str> {
+        let w = &mut *self.held()?;
+        Ok(roomy(|| w.p.view().projection().to_string()))
+    }
+    #[napi(catch_unwind)]
+    pub fn references(&self, id: String, ty: Option<String>) -> Result<String, &'static str> {
+        let w = &mut *self.held()?;
+        Ok(roomy(|| w.p.references(&id, ty.as_deref()).to_string()))
+    }
+}
+
+fn issues(p: &mut Entities) -> String {
+    let issues = p.validate();
+    let v = p.view();
+    Json::from(issues.iter().map(|i| v.issue_json(i)).collect::<Vec<_>>()).to_string()
 }
 
 /// Why a read gave nothing (core's ApiError).

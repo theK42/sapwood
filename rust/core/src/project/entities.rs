@@ -30,7 +30,7 @@ impl<'v> Reads<'v> {
     /// The sheets with entities of a type, in the pack tree's order, with their rows.
     fn type_sheets(&self, name: &str) -> Vec<(SheetN, &'v OfType)> {
         let Some(ty) = self.h.types.find(name) else { return Vec::new() };
-        let all = self.of.entities();
+        let all = self.of().entities();
         tree_order(self.v.sheets).into_iter().filter_map(|n| Some((n, all.get(&n)?.get(&ty)?))).collect()
     }
 
@@ -63,9 +63,9 @@ impl<'v> Reads<'v> {
         // Issue counts, from the issues (few) rather than the rows (many).
         let mut counts: HashMap<Place, [usize; 2]> = HashMap::new();
         for (n, _) in &sheets {
-            for (&row, l) in self.of.by_row(*n).into_iter().flatten() {
+            for (&row, l) in self.of().by_row(*n).into_iter().flatten() {
                 let c = counts.entry(layers.get(&(*n, row)).copied().unwrap_or((*n, row))).or_default();
-                l.iter().for_each(|&i| c[self.of.issues[i as usize].warning as usize] += 1);
+                l.iter().for_each(|&i| c[self.of().issues[i as usize].warning as usize] += 1);
             }
         }
         let matching: HashSet<u32> = if search.is_empty() { HashSet::new() } else { self.h.ids.lows.holding(&search, |low, _| Some(low)).into_iter().collect() };
@@ -101,9 +101,9 @@ impl<'v> Reads<'v> {
         let (mut total, mut counts) = (0, [0, 0]);
         let mut sheets = Vec::new();
         for (n, of) in self.type_sheets(name) {
-            if let Some(m) = self.of.by_row(n) {
+            if let Some(m) = self.of().by_row(n) {
                 for i in of.rows.iter().filter_map(|r| m.get(&r.0)).flatten() {
-                    counts[self.of.issues[*i as usize].warning as usize] += 1;
+                    counts[self.of().issues[*i as usize].warning as usize] += 1;
                 }
             }
             let mut cols = Map::new();
@@ -165,7 +165,7 @@ impl<'v> Reads<'v> {
             return refuse("not-found", format!("No pack {pack}"));
         }
         let ty = self.h.types.find(name);
-        let all = self.of.entities();
+        let all = self.of().entities();
         let has = |n: SheetN| ty.is_some_and(|t| all.get(&n).is_some_and(|m| m.contains_key(&t)));
         let here = || doc.sheets.values().filter(|s| *s.pack == *pack);
         let sheets: Vec<&Str> = here().filter(|s| s.kind == Kind::Data && has(self.v.sheets.book.find(&s.id).expect("a sheet"))).map(|s| &s.id).collect();

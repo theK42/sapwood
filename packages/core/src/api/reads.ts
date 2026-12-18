@@ -7,8 +7,9 @@ import { whereFilter } from "./where.ts";
 
 export type ReadArgs = { [k: string]: JsonValue | undefined };
 export type ReadName =
-  | "outline" | "rows" | "issueRows" | "validate" | "refs" | "idsAt" | "search" | "searchCells" | "rowPos" | "formAt" | "form" | "formsAt"
-  | "idSuggestions" | "entityList" | "typeView" | "typeRows" | "placing" | "get" | "query" | "singleton" | "translationLines";
+  | "outline" | "rows" | "issueRows" | "validate" | "refs" | "idsAt" | "search" | "searchCells" | "rowPos" | "cell" | "formAt" | "form" | "formsAt"
+  | "idSuggestions" | "entityList" | "typeView" | "typeRows" | "placing" | "get" | "query" | "singleton" | "translationLines"
+  | "experiments" | "getInArm" | "armMarks" | "variants" | "suggestMoves";
 
 /**
  * A read by its name, its arguments a JSON object: what both cores can answer (the Rust core's
@@ -28,6 +29,7 @@ export function readByName(s: Sapwood, name: ReadName, a: ReadArgs): unknown {
     case "search": return s.search(text("query"), opt("types", "sheets", "entities"));
     case "searchCells": return s.searchCells(text("query"), a.limit as number | undefined);
     case "rowPos": return s.rowPos(text("sheet"), text("row"));
+    case "cell": return s.cell(text("sheet"), text("row"), text("col"));
     case "formAt": return s.formAt(text("sheet"), text("row"));
     case "form": return s.form(text("id"), a.type as string | undefined);
     case "formsAt": return s.formsAt(a.rows as { sheet: string; row: string }[]);
@@ -47,6 +49,11 @@ export function readByName(s: Sapwood, name: ReadName, a: ReadArgs): unknown {
     }
     case "singleton": return s.singleton(text("type"));
     case "translationLines": return s.translationLines(text("locale"), opt("todo"));
+    case "experiments": return s.experiments();
+    case "getInArm": return s.getInArm(text("arm"), text("id"), opt("type"));
+    case "armMarks": return s.armMarks(text("sheet"));
+    case "variants": return s.variants({ today: text("today") });
+    case "suggestMoves": return s.suggestMoves(opt("pack"));
   }
 }
 

@@ -93,7 +93,7 @@ impl<'e> Shape<'e> {
 }
 
 /// The definitions along a struct path of field IDs.
-fn sub_fields<'e>(schema: &'e Resolved, top: &'e Field, path: &[Str]) -> Option<Vec<&'e Field>> {
+pub fn sub_fields<'e>(schema: &'e Resolved, top: &'e Field, path: &[Str]) -> Option<Vec<&'e Field>> {
     let mut def = top;
     path.iter()
         .map(|id| {

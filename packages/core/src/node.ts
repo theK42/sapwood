@@ -206,3 +206,4 @@ export function loadRustCore(path = built): RustCore | null {
   process.dlopen(m, path);
   return m.exports;
 }
+export * from "./api/served.ts";

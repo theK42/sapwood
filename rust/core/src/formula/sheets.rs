@@ -380,12 +380,14 @@ impl Sheets {
     }
     /// A field read by name (`ENTITY(x).start`): a date or a duration if it is one in the types
     /// that have it, on some sheet; a date if they differ.
+    /// Whether a field read by name is a date or a duration: as any type laid out on a data
+    /// sheet has it. Every type but a singleton is laid out on every data sheet, rows of it there
+    /// or not (as the TypeScript core's syncLayouts does).
     pub fn field_time(&self, field: &str) -> Option<TimeKind> {
-        let f = self.fields.find(field)?;
-        let has = |(&(_, ty), c): (&(SheetN, u32), &Columns)| {
-            c.of.contains_key(&f).then(|| self.schema().types.get(self.types.name(ty))?.named(field).map(|f| field_kind(&f.ty)))?
-        };
-        let kinds: Vec<FieldKind> = self.columns.iter().filter_map(has).collect();
+        if !self.doc.sheets.values().any(|s| s.kind == Kind::Data) {
+            return None;
+        }
+        let kinds: Vec<FieldKind> = self.schema().types.values().filter(|t| !t.singleton).filter_map(|t| t.named(field)).map(|f| field_kind(&f.ty)).collect();
         let one = |k, t| kinds.contains(&k).then_some(t);
         one(FieldKind::Date, TimeKind::Date).or(one(FieldKind::Duration, TimeKind::Duration))
     }
