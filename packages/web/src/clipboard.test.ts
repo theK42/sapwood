@@ -2,19 +2,18 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { loadProject } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste, parseTsv, r1c1ToA1 } from "./clipboard.ts";
-import { SheetGrid } from "./grid.ts";
+import { held } from "./testing.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
 
 describe("the clipboard", () => {
   it("copies and pastes within Sapwood: as typed, formulas moved, formats kept", () => {
-    const { project: p } = loadProject(fixture("schema.yaml"), fixture("project.yaml"));
-    const s = p.sheetId("Weapons");
-    new SheetGrid(p, s).edit([
+    const h = held(loadProject(fixture("schema.yaml"), fixture("project.yaml")).project);
+    h.edit("Weapons", { kind: "cells", cells: [
       { row: 1, col: 6, input: "=F2/E2", format: { bold: true, fill: "#fff3b0" } },
       { row: 1, col: 7, input: "'42" },
-    ]);
-    const g = new SheetGrid(p, s);
+    ] });
+    const g = h.grid("Weapons");
     const { text, html } = copyPayload(g, { row: 1, col: 4, rows: 1, cols: 4 });
     expect(text).toBe("0.5\t1\t2\t42");
     expect(html).toContain('data-sheets-formula="=R[0]C[-1]/R[0]C[-2]"');

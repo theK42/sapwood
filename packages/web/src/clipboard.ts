@@ -10,7 +10,8 @@
 // Paste reads the HTML table if there is one (Sapwood, Sheets and Excel all write one),
 // else the TSV. A cell from elsewhere that starts with = but isn't a formula stays text.
 
-import { formulaR1C1, moveFormula, numberToCol, type Format } from "@thek42/sapwood-core";
+import { numberToCol, type Format } from "@thek42/sapwood-core";
+import { core } from "./core.ts";
 import type { Rect, SheetGrid } from "./grid.ts";
 
 export interface Pasted {
@@ -33,7 +34,7 @@ export function copyPayload(g: SheetGrid, rect: Rect): { text: string; html: str
       const text = v.panel && !v.formula ? v.input : v.text;
       line.push(/[\t\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text);
       let attrs = ` data-sapwood-input="${esc(v.input)}"`;
-      const f = v.formula ? formulaR1C1(v.input, r + 1, c + 1) : null;
+      const f = v.formula ? core().formulaR1C1(v.input, r + 1, c + 1) : null;
       if (f) attrs += ` data-sheets-formula="${esc(f)}"`;
       if (v.format) attrs += ` data-sapwood-format="${esc(JSON.stringify(v.format))}"`;
       const style = v.format ? styleOf(v.format) : "";
@@ -95,7 +96,7 @@ function fromTable(html: string, at: { row: number; col: number }): Pasted[][] {
       const sheets = td.attrs.get("data-sheets-formula");
       if (origin && mine !== undefined) {
         // From Sapwood: as typed, moved from where it was copied.
-        cell = { input: moveFormula(mine, r - (Number(origin[1]) + ri), c - (Number(origin[2]) + ci)) };
+        cell = { input: core().moveFormula(mine, r - (Number(origin[1]) + ri), c - (Number(origin[2]) + ci)) };
         const f = td.attrs.get("data-sapwood-format");
         try {
           cell.format = f ? (JSON.parse(f) as Format) : null;

@@ -1149,9 +1149,14 @@ const TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
   ".map": "application/json; charset=utf-8",
+  // The core, as WebAssembly: compiled as it streams in only when served as this.
+  ".wasm": "application/wasm",
 };
-/** The page may only load from here, and only connect back here (its WebSocket too). Glide sets inline styles. */
-const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/**
+ * The page may only load from here, and only connect back here (its WebSocket too). Glide sets
+ * inline styles. Its scripts may compile WebAssembly (the core), and nothing else from text.
+ */
+const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /**
  * The web app: its files, and index.html for any other path outside /api and /auth, so the

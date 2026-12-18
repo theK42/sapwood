@@ -1,15 +1,21 @@
 // The grid and the home page read through one interface from either source (DESIGN §12.4
-// step 5): the whole project held here, or the server's outline and rows a window at a time.
-// The same project read both ways shows the same.
+// step 5): the whole project held here (the Rust core's, as WebAssembly), or the server's
+// outline and rows a window at a time. The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { cloneDoc, docToJson, loadProject, Sapwood, type IdTarget, type Patch, type RuleDef, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { cloneDoc, docToJson, loadProject, Sapwood, type CellEdit, type IdTarget, type Patch, type RuleDef, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
 import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
 import { Api, ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
 import { ServerSource, STALE, VALIDATING_RECHECK_MS } from "./serverSource.ts";
-import { LocalReads, LocalView, ROWS_CHUNK } from "./view.ts";
+import { held, type Held } from "./testing.ts";
+import { ROWS_CHUNK } from "./view.ts";
+
+/** Cells typed on a sheet of this core's project, as a `sheet` patch. */
+const typeIn = (p: Project, sheet: SheetId, cells: CellEdit[]) => new Sapwood(p).apply([{ op: "sheet", sheet: p.wb.sheet(sheet).name, edit: { kind: "cells", cells } }]);
+/** A sheet of a project held here, as the grid shows it. */
+const gridHere = (h: Held, id: SheetId) => new SheetGrid(h.outline.project, id, { rows: h.sheetRows(id), counts: h.outline.counts?.sheets[id] ?? [0, 0], whole: h.held });
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
@@ -79,7 +85,8 @@ async function realServer(p: Project): Promise<Api> {
 
 /** A server source on `p` at main's head: through the stand-in above, or the real server. The read features are tested through both. */
 const opens: [string, (p: Project) => Promise<ServerSource>][] = [
-  ["through a stand-in for the server", async (p) => ServerSource.open(server(p).api, { branch: "main" })],
+  // Its validation done, as the server's background does.
+  ["through a stand-in for the server", async (p) => (new Sapwood(p).validate(), ServerSource.open(server(p).api, { branch: "main" }))],
   ["through the real server", async (p) => ServerSource.open(await realServer(p), { branch: "main" })],
 ];
 
@@ -106,17 +113,17 @@ describe("the grid, from either source", () => {
     const p = krbsg();
     // Formulas, a spill, an error, a kept row, a scratch sheet.
     const w = p.sheetId("Weapons");
-    new SheetGrid(p, w).edit([
+    typeIn(p, w, [
       { row: 1, col: 6, input: "=F2/E2" },
       { row: 2, col: 4, input: "lots" },
       { row: 1, col: 2, input: '["NoSuchBolt"]' },
     ]);
-    new SheetGrid(p, w).keepHere(["Blaster"], true);
+    new Sapwood(p).set("Blaster", { $keepHere: true });
     new Sapwood(p).createSheet("Notes", { kind: "scratch" });
     const notes = p.sheetId("Notes");
-    new SheetGrid(p, notes).edit([{ row: 0, col: 0, input: "=SEQUENCE(3)" }, { row: 2, col: 1, input: "x" }]);
+    typeIn(p, notes, [{ row: 0, col: 0, input: "=SEQUENCE(3)" }, { row: 2, col: 1, input: "x" }]);
 
-    const local = new LocalView(() => p);
+    const local = held(p);
     const { api } = server(p);
     const early = await ServerSource.open(api, { branch: "main" });
     expect(early.outline.counts).toBeNull(); // a new sheet: a full validation is due, and not waited for
@@ -125,14 +132,13 @@ describe("the grid, from either source", () => {
     const src = await ServerSource.open(api, { branch: "main" });
     for (const id of p.wb.sheets.keys()) {
       await readAll(src, id);
-      const here = new SheetGrid(p, id, { rows: local.sheetRows(id), counts: local.outline.counts?.sheets[id] ?? [0, 0], whole: p });
+      const here = gridHere(local, id);
       const there = new SheetGrid(src.outline.project, id, { rows: src.sheetRows(id), counts: src.outline.counts?.sheets[id] ?? [0, 0], whole: null });
       for (let r = 0; r < here.liveRows; r++) here.cell(r, 0); // read every row, as the grid does as it scrolls
       expect(shown(there)).toEqual(shown(here));
-      expect(shown(here)).toEqual(shown(new SheetGrid(p, id))); // and as the grid read the project before
     }
-    expect(shown(new SheetGrid(p, w)).out).toContainEqual(expect.objectContaining({ r: 1, c: 6, cell: expect.objectContaining({ text: "2", formula: true }) }));
-    expect(shown(new SheetGrid(p, w)).issues.length).toBeGreaterThan(0);
+    expect(shown(gridHere(local, w)).out).toContainEqual(expect.objectContaining({ r: 1, c: 6, cell: expect.objectContaining({ text: "2", formula: true }) }));
+    expect(shown(gridHere(local, w)).issues.length).toBeGreaterThan(0);
   });
 
   it("while validation is under way, shows its progress, and its end though no event says so", async () => {
@@ -168,7 +174,7 @@ describe("the grid, from either source", () => {
     const p = krbsg();
     const w = p.sheetId("Weapons");
     const rows = Array.from({ length: 2 * ROWS_CHUNK + 10 }, (_, i) => ({ row: i + 20, col: 0, input: "# filler" }));
-    new SheetGrid(p, w).edit(rows);
+    typeIn(p, w, rows);
     const { api, asked } = server(p);
     const src = await ServerSource.open(api, { branch: "main" });
     const g = () => new SheetGrid(src.outline.project, w, { rows: src.sheetRows(w), counts: null, whole: null });
@@ -193,7 +199,7 @@ describe("the grid, from either source", () => {
     await readAll(src, w);
     const g = () => new SheetGrid(src.outline.project, w, { rows: src.sheetRows(w), counts: null, whole: null });
     expect(g().cell(1, 1).input).toBe("Blaster");
-    new SheetGrid(p, w).edit([{ row: 1, col: 1, input: "Blaster2" }]);
+    typeIn(p, w, [{ row: 1, col: 1, input: "Blaster2" }]);
     let let_go!: () => void;
     holdRows(new Promise<void>((r) => (let_go = r)));
     await src.reload();
@@ -204,29 +210,20 @@ describe("the grid, from either source", () => {
     expect(g().cell(1, 1).input).toBe("Blaster2");
   });
 
-  it("can't be edited through the server, yet", async () => {
-    const p = krbsg();
-    const w = p.sheetId("Weapons");
-    const src = await ServerSource.open(server(p).api, { branch: "main" });
-    const g = new SheetGrid(src.outline.project, w, { rows: src.sheetRows(w), counts: null, whole: null });
-    expect(() => g.edit([{ row: 1, col: 1, input: "x" }])).toThrow(/read through the server/);
-    expect(() => g.insert("row", 0, 1)).toThrow(/read through the server/);
-    expect(src.outline.project.wb.sheet(w).rows.length).toBe(0); // nothing went into the outline
-  });
 });
 
 describe("the grid, through the real server", () => {
   it("shows the same, cell by cell, as the project held here", async () => {
     const p = krbsg();
-    new SheetGrid(p, p.sheetId("Weapons")).edit([{ row: 1, col: 6, input: "=F2/E2" }, { row: 2, col: 4, input: "lots" }, { row: 3, col: 2, input: "[1," }]);
+    typeIn(p, p.sheetId("Weapons"), [{ row: 1, col: 6, input: "=F2/E2" }, { row: 2, col: 4, input: "lots" }, { row: 3, col: 2, input: "[1," }]);
     new Sapwood(p).validate();
-    const local = new LocalView(() => p);
+    const local = held(p);
     const src = await ServerSource.open(await realServer(p), { branch: "main" });
     for (const id of p.wb.sheets.keys()) {
       const rows = src.sheetRows(id);
       for (let i = 0; i < rows.total; i += ROWS_CHUNK) rows.row(i);
       for (let n = 0; n < 50 && [...Array(rows.total).keys()].some((r) => rows.row(r) === null); n++) await new Promise((r) => setTimeout(r, 5));
-      const here = new SheetGrid(p, id, { rows: local.sheetRows(id), counts: local.outline.counts?.sheets[id] ?? [0, 0], whole: p });
+      const here = gridHere(local, id);
       const there = new SheetGrid(src.outline.project, id, { rows, counts: src.outline.counts?.sheets[id] ?? [0, 0], whole: null });
       for (let r = 0; r < here.liveRows; r++) here.cell(r, 0);
       expect(shown(there)).toEqual(shown(here));
@@ -238,10 +235,10 @@ for (const [via, open] of opens)
   describe(`the home page's tree, from either source, ${via}`, () => {
     it("is the same", async () => {
       const p = krbsg();
-      new SheetGrid(p, p.sheetId("Weapons")).edit([{ row: 1, col: 2, input: '["NoSuchBolt"]' }]);
+      typeIn(p, p.sheetId("Weapons"), [{ row: 1, col: 2, input: '["NoSuchBolt"]' }]);
       new Sapwood(p).validate();
       const src = await open(p);
-      const local = new LocalView(() => p).outline;
+      const local = held(p).outline;
       expect(outlineTree(src.outline)).toEqual(outlineTree(local));
       expect(src.outline.types).toEqual(local.types);
       expect(outlineTree(local).root.errors).toBeGreaterThan(0);
@@ -259,11 +256,11 @@ describe("edits, from either source", () => {
   ];
 
   it("leave the same project: run here, or sent to the server", async () => {
-    const here = krbsg();
+    const here = held(krbsg());
     const there = krbsg();
     const name = "Weapons";
-    // Here, as the app does with a task's project it holds: core runs the patch, its ops are sent.
-    for (const ps of [typing(name), ...more.map((edit): Patch[] => [{ op: "sheet", sheet: name, edit }])]) new Sapwood(here).apply(ps);
+    // Here, as the app does with a task's project it holds: the core runs the patch, its ops are sent.
+    for (const ps of [typing(name), ...more.map((edit): Patch[] => [{ op: "sheet", sheet: name, edit }])]) here.apply(ps);
     // There: sent, the server runs them.
     const src = await ServerSource.open(server(there).api, { task: 1 });
     for (const ps of [typing(name), ...more.map((edit): Patch[] => [{ op: "sheet", sheet: name, edit }])]) await src.write(ps);
@@ -274,7 +271,7 @@ describe("edits, from either source", () => {
     const w = there.sheetId(name);
     await readAll(src, w);
     const g = new SheetGrid(src.outline.project, w, { rows: src.sheetRows(w), counts: null, whole: null });
-    expect(shown(g).out).toEqual(shown(new SheetGrid(here, here.sheetId(name))).out);
+    expect(shown(g).out).toEqual(shown(gridHere(here, here.sheetId(name))).out);
   });
 
   it("through the server, are refused when the task moved on since what's shown, and go once it's read again", async () => {
@@ -321,8 +318,8 @@ for (const [via, open] of opens)
     it("are the same, filtered and paged alike", async () => {
       const p = krbsg();
       const w = p.sheetId("Weapons");
-      new SheetGrid(p, w).edit([1, 2, 3].flatMap((row) => [{ row, col: 0, input: "Weapon" }, { row, col: 1, input: `W${row}` }, { row, col: 2, input: `["Nope${row}"]` }]));
-      const here = new LocalReads(() => p);
+      typeIn(p, w, [1, 2, 3].flatMap((row) => [{ row, col: 0, input: "Weapon" }, { row, col: 1, input: `W${row}` }, { row, col: 2, input: `["Nope${row}"]` }]));
+      const here = held(p).reads;
       const src = await open(p);
       for (const q of [{}, { level: "error" as const }, { level: "warning" as const }, { sheet: w }, { offset: 1, limit: 2 }]) {
         const a = await here.issues(q);
@@ -343,8 +340,8 @@ for (const [via, open] of opens)
     it("are the same: what each cell names, and where each ID is defined and used", async () => {
       const p = krbsg();
       const w = p.sheetId("Weapons");
-      new SheetGrid(p, w).edit([{ row: 1, col: 0, input: "Weapon" }, { row: 1, col: 1, input: "W1" }, { row: 1, col: 2, input: '=ENTITY("W1").damage' }]);
-      const here = new LocalReads(() => p);
+      typeIn(p, w, [{ row: 1, col: 0, input: "Weapon" }, { row: 1, col: 1, input: "W1" }, { row: 1, col: 2, input: '=ENTITY("W1").damage' }]);
+      const here = held(p).reads;
       const src = await open(p);
       const ids = new Set<string>();
       let named = 0;
@@ -374,7 +371,7 @@ for (const [via, open] of opens)
   describe(`search, from either source, ${via}`, () => {
     it("finds the same names and cells", async () => {
       const p = krbsg();
-      const here = new LocalReads(() => p);
+      const here = held(p).reads;
       const src = await open(p);
       let names = 0;
       let cells = 0;
@@ -395,7 +392,7 @@ for (const [via, open] of opens)
   describe(`forms, from either source, ${via}`, () => {
     it("are the same: each row's form, each ID's, and the IDs each ref may be", async () => {
       const p = krbsg();
-      const here = new LocalReads(() => p);
+      const here = held(p).reads;
       const src = await open(p);
       let forms = 0;
       const ids = new Set<string>();
@@ -423,7 +420,7 @@ for (const [via, open] of opens)
   describe(`the entity page and type view, from either source, ${via}`, () => {
     it("are the same: each type's list, columns and rows, several forms at once, and where a new one goes", async () => {
       const p = krbsg();
-      const here = new LocalReads(() => p);
+      const here = held(p).reads;
       const src = await open(p);
       let listed = 0;
       for (const [type, t] of p.schema.types) {
@@ -450,7 +447,7 @@ for (const [via, open] of opens)
   describe(`wizard and move previews, from either source, ${via}`, () => {
     it("are the same: what a wizard makes, a move reviewed, and what could move", async () => {
       const p = krbsg();
-      const here = new LocalReads(() => p);
+      const here = held(p).reads;
       const src = await open(p);
       /** What it gave, or the message it was refused with. */
       const outcome = (x: Promise<unknown>) => x.then((r) => ({ r }), (e: Error) => ({ refused: e.message }));
@@ -473,7 +470,7 @@ for (const [via, open] of opens)
   describe(`the schema page's preview and rule check, and a row's position, from either source, ${via}`, () => {
     it("are the same", async () => {
       const p = krbsg();
-      const here = new LocalReads(() => p);
+      const here = held(p).reads;
       const src = await open(p);
       const yaml = new Sapwood(p).schemaYaml();
       const edited = [

@@ -372,6 +372,20 @@ SAPWOOD_CORE=typescript npx vitest run packages/cli packages/mcp   # the CLI and
 
 **Speed:** building the 200k-row project from the rows form takes 2.3 s in Rust and 1.9 s in TypeScript. It's done once, when a project is imported.
 
+**3. The web, on WebAssembly.** The same crate, built for the browser (`rust/wasm`, `npm run rust:web`, 3.7 MB and 1.2 MB as sent, compressed), behind the Node binding's classes (core's `wasm.ts`), so the browser holds a `RustSapwood` as the server does. A project held here (a head, or your task, under 25k rows) is read by the same named reads and previews the server's routes ask (`packages/web/src/local.ts`), and edited by the same patches, run here at once and then sent. The grid's own edits and the TypeScript reads went: every edit is a `sheet` patch, from either source. The page loads the core as it starts; copying and pasting formulas uses it too. A browser it doesn't load in reads every project through the server, as it does a large one. The server serves it as `application/wasm`, and the page's policy lets it be compiled (`'wasm-unsafe-eval'`). CI builds it for the web's tests and build, and the Docker image builds it in a stage of its own. What a browser has no use for isn't in it: files, threads, history and rebasing, a head moving on, the rows form.
+
+```
+npm run rust:web                                                  # rust/sapwood.wasm
+SAPWOOD_WASM=1 npx vitest run packages/core/src/testing/rust.writes.test.ts   # the comparisons, on the WebAssembly
+npx vitest run packages/web                                       # the web app's tests, on it
+```
+
+**Compared with TypeScript:** the write comparison (every change, read, export, on random projects) runs on the WebAssembly as on the Node binding, and so do the plugin and new-project comparisons. The web's tests compare a project held here, in WebAssembly, with the same project read through the server (a stand-in run by this core, and the real one), cell by cell and read by read. In a browser (Chromium, through the server with its policy), the core loads, compiles and answers.
+
+**What's left of TypeScript in the web:** the outline's shape (the schema, packs, sheets and layouts, without rows) is still built as a TypeScript `Project`, from the document the outline read gives, for features that read the schema and layouts; that goes with sub-step 4.
+
+**If the core fails** partway through a call (a fault in it, or out of memory), WebAssembly stops it where it is: the page says so and must be loaded again (`WasmCoreFailed`). A Node binding catches a fault and goes on; WebAssembly can't yet.
+
 ## Shipping it
 
 - **Server, CLI and MCP:** a native module, built for Windows, macOS and Linux (x64 and ARM) in CI, each an optional npm package, so `npx sapwood` still compiles nothing. The Docker image builds its own.

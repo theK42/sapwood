@@ -1,13 +1,23 @@
 # The Sapwood server, with the web app, in one image (docs/HOSTING.md).
 #
 # Node runs the TypeScript source as it is (type stripping), so there's no compile step: only
-# the web app is built. The project lives in one SQLite file, at $SAPWOOD_DB, on a volume.
+# the web app is built, with the core as WebAssembly, built from the Rust first. The project lives in one SQLite file, at $SAPWOOD_DB, on a volume.
 # Litestream comes along, for continuous backups when $SAPWOOD_LITESTREAM_URL is set
 # (docker/entrypoint.sh); without it, the server runs on its own.
+
+# The core as WebAssembly, which the web app runs on (docs/rust-core.md, step 6).
+FROM rust:slim AS wasm
+WORKDIR /src
+COPY rust ./rust
+RUN rustup target add wasm32-unknown-unknown \
+ && cd rust \
+ && cargo build --profile web -p sapwood-wasm --target wasm32-unknown-unknown \
+ && cp target/wasm32-unknown-unknown/web/sapwood_wasm.wasm sapwood.wasm
 
 FROM node:26-slim AS build
 WORKDIR /app
 COPY . .
+COPY --from=wasm /src/rust/sapwood.wasm rust/sapwood.wasm
 RUN npm ci --no-audit --no-fund \
  && npm run build:web \
  && npm prune --omit=dev --no-audit --no-fund

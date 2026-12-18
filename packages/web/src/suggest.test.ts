@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { idSuggestions, loadProject, validate, type IdTarget, type Project } from "@thek42/sapwood-core";
-import { SheetGrid } from "./grid.ts";
+import { held } from "./testing.ts";
 import { complete, tokenAt } from "./suggest.ts";
 
 /** Every ID a ref may be, as a picker lists them to browse. */
@@ -13,11 +13,11 @@ const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml"))
 describe("what a cell accepts", () => {
   it("a ref, a list of refs, or nothing", () => {
     const p = krbsg();
-    const w = new SheetGrid(p, p.sheetId("Weapons"));
+    const w = held(p).grid("Weapons");
     expect(w.refAt(1, 2)).toMatchObject({ targets: ["Projectile"], list: true }); // projectiles
     expect(w.refAt(1, 4)).toBeNull(); // cooldown
     expect(w.refAt(1, 1)).toBeNull(); // the ID itself
-    const e = new SheetGrid(p, p.sheetId("Enemies"));
+    const e = held(p).grid("Enemies");
     expect(e.refAt(1, 2)).toMatchObject({ targets: ["Sprite"], list: false });
   });
 
@@ -31,7 +31,7 @@ types:
     const p = loadProject(schema, {
       sheets: [{ name: "Items", layouts: { Item: ["tags[0]", "tags[1]", "price.currency", "price.amount"] }, rows: [["Coin", "gold"], ["Item", "sword", "gold", "", "gold", 3]] }],
     }).project;
-    const g = new SheetGrid(p, p.sheetId("Items"));
+    const g = held(p).grid("Items");
     expect([2, 3, 4, 5].map((c) => g.refAt(1, c)?.list ?? null)).toEqual([false, false, false, null]);
   });
 });
@@ -57,7 +57,7 @@ describe("the IDs a ref may point at", () => {
 
   it("from KRBSG: a weapon's projectiles", () => {
     const p = krbsg();
-    const t = new SheetGrid(p, p.sheetId("Weapons")).refAt(1, 2)!;
+    const t = held(p).grid("Weapons").refAt(1, 2)!;
     expect(candidates(p, t).map((c) => c.id)).toContain("BlasterBolt");
     expect(candidates(p, t).every((c) => c.type === "Projectile")).toBe(true);
   });

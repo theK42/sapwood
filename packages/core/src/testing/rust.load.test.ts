@@ -11,7 +11,7 @@ import { docLines } from "../ops/doclines.ts";
 import { docFromRowLines, loadProject, type ProjectDef } from "../project/load.ts";
 import { parseSchema } from "../schema/yaml.ts";
 import { int, pick, type Gen } from "./edits.ts";
-import { canonLines, loadRust } from "./rust.ts";
+import { canonLines, isWasm, loadRust } from "./rust.ts";
 import { SCHEMA } from "./rust.world.ts";
 
 const rust = loadRust();
@@ -108,7 +108,8 @@ describe.skipIf(!rust)("new projects, by the Rust core", () => {
       { numRuns: RUNS },
     ), 600_000);
 
-  it("from the rows form at random", () =>
+  // The rows form is an import, which only a server does: not in the browser's core.
+  it.skipIf(isWasm)("from the rows form at random", () =>
     fc.assert(
       fc.property(fc.gen(), (g) => {
         const world = int(g, 1) === 1;
@@ -119,7 +120,7 @@ describe.skipIf(!rust)("new projects, by the Rust core", () => {
       { numRuns: RUNS },
     ), 600_000);
 
-  it("refusals of the rows form", () => {
+  it.skipIf(isWasm)("refusals of the rows form", () => {
     for (const lines of [[], [""], ["[1]"], ['{"format":"x"}'], ['{"format":"sapwood-rows"}', "[1]"], ['{"format":"sapwood-rows"}', "{"]])
       expect(rowsThere(lines), JSON.stringify(lines)).toEqual(rowsHere(lines));
   });

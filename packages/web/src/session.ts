@@ -9,12 +9,14 @@
 // applies there is dropped, and said so. Undo and redo are the server's (they survive a
 // reload, and take back edits made elsewhere too), so they wait for what's being sent.
 
-import { docFromJson, OpError, Project, type Op, type Patch, type SheetId } from "@thek42/sapwood-core";
+import { OpError, type DocJson, type Op, type Patch, type SheetId } from "@thek42/sapwood-core";
+import type { RustSapwood } from "@thek42/sapwood-core/wasm";
 import { ApiError, type Api, type TaskInfo } from "./api.ts";
-import type { LocalSource } from "./head.ts";
-import { LocalView, type Outline, type Reads, type SheetRows } from "./view.ts";
+import { holdDoc, type LocalSource } from "./head.ts";
+import { HeldView } from "./local.ts";
+import type { Outline, Reads, SheetRows } from "./view.ts";
 
-/** What an edit gives back: the ops it applied (every Project edit returns these). */
+/** What an edit gives back: the ops it applied (every change returns these). */
 export interface Edited {
   ops: Op[];
 }
@@ -30,8 +32,11 @@ export interface SessionState {
 type ApiFor = Pick<Api, "taskDoc" | "writeOps" | "undo" | "redo" | "applySchema" | "patches">;
 
 export class TaskSession implements LocalSource {
-  project: Project;
-  private readonly view = new LocalView(() => this.project);
+  /** The task's project, held here (the Rust core's, as WebAssembly). */
+  held: RustSapwood;
+  /** Goes up with each change to it. */
+  private at = 0;
+  private readonly view = new HeldView(() => ({ s: this.held, at: this.at }));
   task: TaskInfo;
   notice: string | null = null;
   private readonly api: ApiFor;
@@ -40,15 +45,15 @@ export class TaskSession implements LocalSource {
   private readonly listeners = new Set<() => void>();
   private closed = false;
 
-  private constructor(api: ApiFor, project: Project, task: TaskInfo) {
+  private constructor(api: ApiFor, held: RustSapwood, task: TaskInfo) {
     this.api = api;
-    this.project = project;
+    this.held = held;
     this.task = task;
   }
 
   static async open(api: ApiFor, id: number): Promise<TaskSession> {
     const { doc, task } = await api.taskDoc(id);
-    return new TaskSession(api, build(doc, task.id), task);
+    return new TaskSession(api, await build(doc, task.id), task);
   }
 
   get state(): SessionState {
@@ -83,14 +88,16 @@ export class TaskSession implements LocalSource {
   }
 
   /** An edit to the project, applied here at once and then sent. False if it didn't apply. */
-  edit(fn: (p: Project) => Edited): boolean {
+  edit(fn: (s: RustSapwood) => Edited): boolean {
     if (!this.editable) return this.tell(`Task ${this.task.id} is ${this.task.state}: it can't be edited`), false;
     let ops: Op[];
     try {
-      ops = fn(this.project).ops;
+      ops = fn(this.held).ops;
     } catch (e) {
       if (e instanceof OpError) return this.tell(e.message), false;
       throw e;
+    } finally {
+      this.at++; // even refused: a refused change may have made a version to read
     }
     if (ops.length === 0) return true;
     this.unsent.push(ops);
@@ -206,7 +213,7 @@ export class TaskSession implements LocalSource {
     for (let tries = 0; tries < 2; tries++) {
       try {
         const r = await this.api[which](this.task.id, this.task.rev);
-        if (r.ops.length > 0) this.project.apply(r.ops);
+        if (r.ops.length > 0) (this.held.advance(r.ops), this.at++);
         this.task = r.task;
         this.changed();
         return;
@@ -220,19 +227,20 @@ export class TaskSession implements LocalSource {
   /** The task as the server has it, with what we hadn't sent replayed on top. */
   private async resync(): Promise<void> {
     const { doc, task } = await this.api.taskDoc(this.task.id);
-    const project = build(doc, task.id);
+    const held = await build(doc, task.id);
     const kept: Op[][] = [];
     let lost = 0;
     for (const ops of this.unsent) {
       try {
-        project.apply(ops);
+        held.advance(ops);
         kept.push(ops);
       } catch (e) {
         if (!(e instanceof OpError)) throw e;
         lost++;
       }
     }
-    this.project = project;
+    this.held = held;
+    this.at++;
     this.task = task;
     this.unsent = task.state === "open" ? kept : [];
     if (lost > 0) this.tell(`${lost === 1 ? "An edit" : `${lost} edits`} no longer applied after the task changed elsewhere, and ${lost === 1 ? "was" : "were"} dropped`);
@@ -250,10 +258,8 @@ export class TaskSession implements LocalSource {
 }
 
 /** A task's project, making new IDs with the task's salt as the server does (`s1r7_1`). */
-function build(doc: Parameters<typeof docFromJson>[0], task: number): Project {
-  const p = Project.fromDoc(docFromJson(doc));
-  p.wb.idSalt = `${task}_`;
-  return p;
+function build(doc: DocJson, task: number): Promise<RustSapwood> {
+  return holdDoc(doc, `${task}_`);
 }
 
 function message(e: unknown): string {

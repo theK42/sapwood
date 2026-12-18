@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "node", "cli"]
+members = ["core", "node", "cli", "wasm"]
 resolver = "2"
 
 [workspace.package]
@@ -11,3 +11,10 @@ publish = false
 lto = "thin"
 codegen-units = 4
 debug = "line-tables-only"
+
+# The web's: no debug information, smaller.
+[profile.web]
+inherits = "release"
+debug = false
+strip = true
+opt-level = "s"

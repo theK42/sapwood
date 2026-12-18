@@ -18,7 +18,7 @@ import type { Op } from "../ops/ops.ts";
 import { Project } from "../project/project.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
 import { int, pick, type Gen } from "./edits.ts";
-import { canonLines, loadRust, toRust } from "./rust.ts";
+import { canonLines, isWasm, loadRust, toRust } from "./rust.ts";
 import { genOp, same, sameHistory, start } from "./rust.world.ts";
 import { bothChanges, genPatch, genPreview, genSchemaCall, type Call } from "./rust.writes.ts";
 
@@ -84,7 +84,7 @@ describe.skipIf(!rust)("the Rust core's changes", () => {
       if (int(g, 5) === 0) await same(p, w, g, why);
     }
     await same(p, w, g, why);
-    sameHistory(rust, g, first, was, steps, why);
+    if (!isWasm) sameHistory(rust, g, first, was, steps, why); // history is the server's
   };
   it("are the same for random patches", async () => {
     await fc.assert(fc.asyncProperty(fc.gen(), (g) => run(g, 10)), process.env.SEED ? { seed: Number(process.env.SEED), path: process.env.FCPATH ?? "", endOnFailure: true } : process.env.RUNS ? { numRuns: RUNS, interruptAfterTimeLimit: 540_000, endOnFailure: process.env.QUICK === "1" } : { numRuns: RUNS, seed: 1 });

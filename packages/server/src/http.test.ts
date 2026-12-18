@@ -416,6 +416,7 @@ describe("the HTTP API", () => {
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(page.headers.get("content-security-policy")).toContain("script-src 'self' 'wasm-unsafe-eval'"); // the core, as WebAssembly
     expect(await (await app.request("/branches/main/sheets/Weapons")).text()).toContain("<title>Sapwood");
     const js = await app.request("/assets/app-abc123.js");
     expect(js.headers.get("content-type")).toContain("text/javascript");

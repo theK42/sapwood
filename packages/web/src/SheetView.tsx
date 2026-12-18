@@ -88,7 +88,7 @@ export function SheetView(p: SheetProps) {
   const exists = outline.project.wb.sheets.has(p.sheet);
   // The rows come through the source: worked out here from the whole project, or read from the server.
   const g = useMemo(
-    () => (exists ? new SheetGrid(outline.project, p.sheet, { rows: p.source.sheetRows(p.sheet), counts: outline.counts ? (outline.counts.sheets[p.sheet] ?? [0, 0]) : null, whole: p.source.project }) : null),
+    () => (exists ? new SheetGrid(outline.project, p.sheet, { rows: p.source.sheetRows(p.sheet), counts: outline.counts ? (outline.counts.sheets[p.sheet] ?? [0, 0]) : null, whole: p.source.held }) : null),
     [p.source, outline, p.sheet, tick, exists],
   );
   const ref = useRef<DataEditorRef>(null);

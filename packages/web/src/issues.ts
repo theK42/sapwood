@@ -2,7 +2,7 @@
 // where it is (sheet, cell or row, as the grid counts) and the entity its row makes, in the
 // order of the pack tree, then down each sheet. Issues on no sheet come first.
 
-import { issueRows, numberToCol, validate, type Issue, type IssueRowJson, type Project } from "@thek42/sapwood-core";
+import { numberToCol, type Issue, type IssueRowJson, type Project } from "@thek42/sapwood-core";
 
 export interface IssueItem {
   issue: Pick<Issue, "level" | "code" | "message">;
@@ -46,9 +46,3 @@ export function issueItem(r: IssueRowJson, project: Project): IssueItem {
   return { issue: { level: r.level, code: r.code, message: r.message }, sheet, row: sheet ? r.row : null, col: sheet ? r.col : null, where, entity: r.entity };
 }
 
-/** Every issue of a project held here, as the panel lists them (core's issueRows). */
-export function issueList(project: Project): IssueItem[] {
-  validate(project);
-  const r = issueRows(project, { limit: Number.MAX_SAFE_INTEGER })!;
-  return r.items.map((x) => issueItem(x, project));
-}

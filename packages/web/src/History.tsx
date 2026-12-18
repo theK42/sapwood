@@ -1,12 +1,14 @@
 // History (DESIGN §8.7, §9.2): the branch's commit log, what a commit changed, and what a
-// task changes. A diff compares two states (core's diffProjects): a commit against its
+// task changes. A diff compares two states (the core's diff): a commit against its
 // parent, a task against the commit it's based on. The server works it out (DESIGN §12.4
 // step 5), reading only the sheets the commit's or task's ops touch and giving at most so
 // many changes per sheet; your own task held here is diffed here, live, as you edit. From a
 // commit: revert it, or restore the branch to it, each as a new task of yours.
 
 import { useEffect, useMemo, useState } from "react";
-import { diffProjects, docFromJson, Project, type DocDiff, type EntityDiff, type SheetDiff } from "@thek42/sapwood-core";
+import type { DocDiff, EntityDiff, SheetDiff } from "@thek42/sapwood-core";
+import type { RustDoc } from "@thek42/sapwood-core/wasm";
+import { loadCore } from "./core.ts";
 import type { Api, CommitInfo, TaskInfo, TaskStatus } from "./api.ts";
 import type { LocalSource, Source } from "./head.ts";
 import { ago, plural, useSource } from "./hooks.ts";
@@ -167,15 +169,15 @@ export function ChangesPage(p: {
   }, [p.api, p.task, !!live, live ? 0 : tick]);
 
   // Live: the commit it's based on, read once, diffed here against the project as it is.
-  const [base, setBase] = useState<{ id: string; project: Project } | null>(null);
+  const [base, setBase] = useState<{ id: string; doc: RustDoc } | null>(null);
   const baseId = live?.task.base ?? null;
   useEffect(() => {
     if (baseId === null || base?.id === baseId) return;
     let gone = false;
-    p.api.commitDoc(baseId).then((x) => !gone && setBase({ id: baseId, project: Project.fromDoc(docFromJson(x.doc)) }), () => {});
+    Promise.all([p.api.commitDoc(baseId), loadCore()]).then(([x, c]) => !gone && setBase({ id: baseId, doc: c.Doc.fromJson(JSON.stringify(x.doc)) }), () => {});
     return () => void (gone = true);
   }, [p.api, baseId]);
-  const liveDiff = useMemo(() => (live && base && base.id === live.task.base ? diffProjects(base.project, live.project) : null), [live, base, tick]);
+  const liveDiff = useMemo(() => (live && base && base.id === live.task.base ? (JSON.parse(base.doc.diff(live.held.state)) as DocDiff) : null), [live, base, tick]);
 
   const info = live ? live.task : read && "info" in read ? read.info : null;
   const diff = live ? liveDiff : read && "diff" in read ? read.diff : null;
