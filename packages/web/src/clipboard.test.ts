@@ -1,14 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste, parseTsv, r1c1ToA1 } from "./clipboard.ts";
-import { held } from "./testing.ts";
+import { held, load } from "./testing.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
 
 describe("the clipboard", () => {
   it("copies and pastes within Sapwood: as typed, formulas moved, formats kept", () => {
-    const h = held(loadProject(fixture("schema.yaml"), fixture("project.yaml")).project);
+    const h = held(load(fixture("schema.yaml"), fixture("project.yaml")));
     h.edit("Weapons", { kind: "cells", cells: [
       { row: 1, col: 6, input: "=F2/E2", format: { bold: true, fill: "#fff3b0" } },
       { row: 1, col: 7, input: "'42" },

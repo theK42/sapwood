@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { loadProject, type IssueRowsJson, type Project } from "@thek42/sapwood-core";
+import type { IssueRowsJson } from "@thek42/sapwood-core";
+import type { RustSapwood } from "@thek42/sapwood-core/wasm";
 import { issueGroups, issueItem } from "./issues.ts";
-import { held, type Held } from "./testing.ts";
+import { held, load, type Held } from "./testing.ts";
 
 /** Every issue of a project held here, as the panel lists them. */
 const issueList = async (h: Held) => ((await h.reads.issues({ limit: 1_000_000 })) as IssueRowsJson).items.map((x) => issueItem(x, h.outline.project));
-const hold = (p: Project) => held(p);
+const hold = (p: RustSapwood) => held(p);
 
 const SCHEMA = `
 types:
@@ -15,7 +16,7 @@ types:
 
 describe("the issues panel's list", () => {
   it("says where each issue is, in sheet order then down the sheet, with its entity", async () => {
-    const { project: p } = loadProject(SCHEMA, {
+    const p = load(SCHEMA, {
       sheets: [
         { name: "B", rows: [["Weapon", "w2", "lots"], ["Weapon", "w3", 1, "nowhere"]] },
         { name: "A", rows: [["Weapon", "w1", 1], ["Nonsense", "x"]] },
@@ -33,7 +34,7 @@ describe("the issues panel's list", () => {
   });
 
   it("are grouped by sheet, as many as shown", async () => {
-    const { project: p } = loadProject(SCHEMA, {
+    const p = load(SCHEMA, {
       sheets: [
         { name: "B", rows: [["Weapon", "w2", "lots"], ["Weapon", "w3", 1, "nowhere"]] },
         { name: "A", rows: [["Weapon", "w1", 1], ["Nonsense", "x"]] },
@@ -47,7 +48,7 @@ describe("the issues panel's list", () => {
   });
 
   it("follows rows as they move, and a row's own issue is the row", async () => {
-    const { project: p } = loadProject(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 1], ["Weapon", "w1", 2]] }] });
+    const p = load(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 1], ["Weapon", "w1", 2]] }] });
     const h = hold(p);
     const dup = (await issueList(h)).filter((x) => x.sheet);
     expect(dup.length).toBeGreaterThan(0);

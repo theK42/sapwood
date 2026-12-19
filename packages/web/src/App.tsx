@@ -2,7 +2,7 @@
 // The branch is in the address (/branches/<name>), so a link or a reload keeps it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError as RefusedError, colToNumber, OpError, type Op, type EntityName, type OutlineSentJson, type PackId, type Patch, type Project, type RowId, type SheetId, type WizardCursor } from "@thek42/sapwood-core";
+import { ApiError as RefusedError, colToNumber, OpError, type Op, type EntityName, type OutlineSentJson, type PackId, type Patch, type Shape, type RowId, type SheetId, type WizardCursor } from "@thek42/sapwood-core";
 import type { RustSapwood } from "@thek42/sapwood-core/wasm";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";

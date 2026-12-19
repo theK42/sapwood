@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject, parseType, type Issue, type IssueRowsJson } from "@thek42/sapwood-core";
+import { parseType, type Issue, type IssueRowsJson } from "@thek42/sapwood-core";
 import { copyPayload } from "./clipboard.ts";
-import { held } from "./testing.ts";
+import { held, load } from "./testing.ts";
 import { blank, cellText, inPanel, issuesByPath, ordered, summary, switchVariant } from "./panel.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
-const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
+const krbsg = () => load(fixture("schema.yaml"), fixture("project.yaml"));
 const shapes = parseType("list<union<Shape>>");
 
 describe("the panel's cells", () => {
@@ -36,7 +36,7 @@ describe("the panel's cells", () => {
 types:
   Shop: { singleton: true, fields: { revive: { type: "struct<Cost>" }, name: { type: string } } }
 `;
-    const g = held(loadProject(schema, { sheets: [{ name: "Shop", rows: [["Shop"], [".revive", '{"gems": 5}'], [".name", "Bazaar"]] }] }).project).grid("Shop");
+    const g = held(load(schema, { sheets: [{ name: "Shop", rows: [["Shop"], [".revive", '{"gems": 5}'], [".name", "Bazaar"]] }] })).grid("Shop");
     expect(g.fieldAt(1, 1)).toMatchObject({ label: "revive" });
     expect(g.cell(1, 1)).toMatchObject({ text: "gems 5", panel: true });
     expect(g.cell(2, 1).panel).toBeUndefined();
@@ -46,13 +46,13 @@ types:
 describe("summaries", () => {
   it("read briefly, and end in … when long", () => {
     const p = krbsg();
-    expect(summary(p.schema, shapes, [{ kind: "Circle", radius: 3 }])).toBe("Circle radius 3");
-    expect(summary(p.schema, shapes, [])).toBe("none");
-    expect(summary(p.schema, parseType("union<Shape>"), { kind: "Box" })).toBe("Box");
-    expect(summary(p.schema, parseType("json"), { a: [1, 2] })).toBe('{"a":[1,2]}');
-    expect(summary(p.schema, shapes, Array(20).fill({ kind: "Circle", radius: 1 })).endsWith("…")).toBe(true);
+    expect(summary(p.resolved, shapes, [{ kind: "Circle", radius: 3 }])).toBe("Circle radius 3");
+    expect(summary(p.resolved, shapes, [])).toBe("none");
+    expect(summary(p.resolved, parseType("union<Shape>"), { kind: "Box" })).toBe("Box");
+    expect(summary(p.resolved, parseType("json"), { a: [1, 2] })).toBe('{"a":[1,2]}');
+    expect(summary(p.resolved, shapes, Array(20).fill({ kind: "Circle", radius: 1 })).endsWith("…")).toBe(true);
     // Not the shape it should be: its JSON.
-    expect(summary(p.schema, shapes, { kind: "Box" })).toBe('{"kind":"Box"}');
+    expect(summary(p.resolved, shapes, { kind: "Box" })).toBe('{"kind":"Box"}');
   });
 });
 
@@ -83,20 +83,20 @@ describe("issues by place", () => {
 describe("editing values", () => {
   it("a new item starts blank, a variant first", () => {
     const p = krbsg();
-    expect(blank(p.schema, parseType("union<Shape>"))).toEqual({ kind: "Box" });
-    expect(blank(p.schema, parseType("struct<Vec2>"))).toEqual({});
-    expect(blank(p.schema, parseType("float"))).toBe(0);
+    expect(blank(p.resolved, parseType("union<Shape>"))).toEqual({ kind: "Box" });
+    expect(blank(p.resolved, parseType("struct<Vec2>"))).toEqual({});
+    expect(blank(p.resolved, parseType("float"))).toBe(0);
   });
 
   it("switching a variant keeps the fields of the same name", () => {
     const p = krbsg();
-    expect(switchVariant(p.schema, "Shape", { kind: "Box", size: { x: 1 }, offset: { x: 2 } }, "Circle")).toEqual({ kind: "Circle", offset: { x: 2 } });
+    expect(switchVariant(p.resolved, "Shape", { kind: "Box", size: { x: 1 }, offset: { x: 2 } }, "Circle")).toEqual({ kind: "Circle", offset: { x: 2 } });
   });
 
   it("the cell gets JSON in schema order, the discriminator first; nothing at all clears it", () => {
     const p = krbsg();
-    expect(cellText(p.schema, shapes, [{ offset: { y: 1, x: 2 }, size: { x: 3 }, kind: "Box", extra: 1 }])).toBe('[{"kind":"Box","size":{"x":3},"offset":{"x":2,"y":1},"extra":1}]');
-    expect(cellText(p.schema, shapes, undefined)).toBe("");
-    expect(ordered(p.schema, parseType("json"), { b: 1, a: 2 })).toEqual({ b: 1, a: 2 });
+    expect(cellText(p.resolved, shapes, [{ offset: { y: 1, x: 2 }, size: { x: 3 }, kind: "Box", extra: 1 }])).toBe('[{"kind":"Box","size":{"x":3},"offset":{"x":2,"y":1},"extra":1}]');
+    expect(cellText(p.resolved, shapes, undefined)).toBe("");
+    expect(ordered(p.resolved, parseType("json"), { b: 1, a: 2 })).toEqual({ b: 1, a: 2 });
   });
 });

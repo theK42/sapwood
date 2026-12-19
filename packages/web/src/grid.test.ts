@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject, type CellEdit, type Format, type Rect } from "@thek42/sapwood-core";
+import { type CellEdit, type Format, type Rect } from "@thek42/sapwood-core";
 import { seriesIn, SPARE_ROWS, type Axis } from "./grid.ts";
-import { held, type Held } from "./testing.ts";
+import { held, load, type Held } from "./testing.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
-const krbsg = () => held(loadProject(fixture("schema.yaml"), fixture("project.yaml")).project);
+const krbsg = () => held(load(fixture("schema.yaml"), fixture("project.yaml")));
 
 /** The grid's edits, as the app sends them: `sheet` patches. */
 const on = (h: Held, s: string) => ({
@@ -55,7 +55,7 @@ sheets:
     rows:
       - [Item, sword, Sword, 10, Épée]
 `;
-    const h = held(loadProject(schema, project).project);
+    const h = held(load(schema, project));
     const g = h.grid("Items");
     expect([2, 3, 4].map((c) => g.columnName("Item", c))).toEqual(["label", "price", "label@fr"]);
     expect(g.fieldColumnsAt("Item", 2)).not.toBeNull();
@@ -251,7 +251,7 @@ sheets:
   });
 
   it("fill down, up and across continues each line's series, or repeats it", () => {
-    const h = held(loadProject("types:\n  T: { fields: { n: float } }\n", { sheets: [{ name: "S", kind: "scratch", rows: [] }] }).project);
+    const h = held(load("types:\n  T: { fields: { n: float } }\n", { sheets: [{ name: "S", kind: "scratch", rows: [] }] }));
     const s = "S";
     on(h, s).edit([
       { row: 2, col: 0, input: "1" }, { row: 3, col: 0, input: "2" },
@@ -277,7 +277,7 @@ describe("a field's columns, from the grid", () => {
 types:
   Item: { fields: { price: "struct<Cost>", tags: "list<string>", n: int } }
 `;
-    const h = held(loadProject(schema, { sheets: [{ name: "Items", rows: [["Item", "sword", '{"amount":3}', '["a","b"]', 1]] }] }).project);
+    const h = held(load(schema, { sheets: [{ name: "Items", rows: [["Item", "sword", '{"amount":3}', '["a","b"]', 1]] }] }));
     const g = h.grid("Items");
     expect(g.fieldColumnsAt("Item", 2)).toMatchObject({ field: "price", form: { kind: "whole" }, split: true, spread: false });
     expect(g.fieldColumnsAt("Item", 3)).toMatchObject({ field: "tags", split: false, spread: true, longest: 2 });
@@ -292,7 +292,7 @@ types:
 describe("grid edits, as the sheet patch they are", () => {
   it("commenting out an entity's main row takes its override rows along (§15.3), and marks overrides it writes (§15.4)", () => {
     const schema = "dimensions:\n  platform: { values: [ios, android] }\ntypes:\n  Weapon: { fields: { damage: int } }\n";
-    const h = held(loadProject(schema, { sheets: [{ name: "W", layouts: { Weapon: ["damage"] }, rows: [["Weapon", "w1", 10], ["Weapon", "w1@ios", 12]] as never }] }).project);
+    const h = held(load(schema, { sheets: [{ name: "W", layouts: { Weapon: ["damage"] }, rows: [["Weapon", "w1", 10], ["Weapon", "w1@ios", 12]] as never }] }));
     const g = h.grid("W");
     const { ops } = on(h, "W").edit([{ row: 0, col: 0, input: "#Weapon" }]);
     expect(ops.filter((o) => o.kind === "setCell").map((o) => (o as { content: { v: unknown } }).content.v)).toEqual(["#Weapon", "#Weapon"]);

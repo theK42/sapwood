@@ -4,7 +4,7 @@
 // the same core, the Rust core's.
 
 import type { ArchiveReport, ArmMarkJson, EntityName, ExperimentsJson, RetireReport, TranslationImport, TranslatorFormat, VariantsJson } from "@thek42/sapwood-core";
-import type { CellSearchJson, EntityListJson, EntityListQuery, FormJson, PackId, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, PlacingJson, TypeRowsJson, WizardCursor, WizardReport, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, RowId, IssueRowsJson, SearchJson, IssueRowsQuery, RefItemJson, OutlineCounts, Project, RowJson, SheetId, ValidationProgress } from "@thek42/sapwood-core";
+import type { CellSearchJson, EntityListJson, EntityListQuery, FormJson, PackId, MoveReview, MoveSuggestion, RuleCheckJson, RuleDef, SchemaPreview, PlacingJson, TypeRowsJson, WizardCursor, WizardReport, TypeViewJson, IdSuggestionsJson, IdTarget, IdsAtJson, RowId, IssueRowsJson, SearchJson, IssueRowsQuery, RefItemJson, OutlineCounts, Shape, RowJson, SheetId, ValidationProgress } from "@thek42/sapwood-core";
 
 /** Projects with more rows than this are read through the server. Measured (DESIGN §12.4 step 5): the local source pays for itself only to about 25k rows. */
 export const LOCAL_MAX_ROWS = 25_000;
@@ -14,7 +14,7 @@ export const ROWS_CHUNK = 200;
 
 export interface Outline {
   /** The whole project (a local source), or the project without its rows (a server source): schema, packs, sheets, layouts. */
-  readonly project: Project;
+  readonly project: Shape;
   /** Rows a sheet has. */
   rows(sheet: SheetId): number;
   /** Entities of each type (commented-out ones too). */

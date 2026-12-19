@@ -2,8 +2,8 @@
 // as a local source holds it; with grids of its sheets, and edits made as the app makes them,
 // by patches.
 
-import { docFromLines, docLines, type Doc, type Op, type Patch, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
-import { RustSapwood } from "@thek42/sapwood-core/wasm";
+import { docFromLines, docLines, type Doc, type Op, type Patch, type ProjectDef, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { RustSapwood, rustProjectDoc, type RustDoc } from "@thek42/sapwood-core/wasm";
 import "./testCore.ts";
 import { core } from "./core.ts";
 import { SheetGrid } from "./grid.ts";
@@ -17,10 +17,10 @@ export class Held implements LocalSource {
   private readonly view = new HeldView(() => ({ s: this.held, at: this.at }));
   private readonly listeners = new Set<() => void>();
 
-  /** A project held here, from this core's project or document; `salt` as the project's. */
-  constructor(p: Project | Doc, salt?: string) {
-    const doc = "wb" in p ? p.doc : p;
-    this.held = new RustSapwood(core(), core().Doc.fromLines([...docLines(doc)]), salt ?? ("wb" in p ? p.wb.idSalt : ""));
+  /** A project held here, from another's state (one loaded, say) or a document; `salt` as the project's. */
+  constructor(p: RustSapwood | RustDoc | Doc, salt?: string) {
+    const doc = p instanceof RustSapwood ? p.state : "lines" in p ? p : core().Doc.fromLines([...docLines(p)]);
+    this.held = new RustSapwood(core(), doc, salt ?? (p instanceof RustSapwood ? p.idSalt : ""));
   }
 
   get outline(): Outline {
@@ -68,4 +68,7 @@ export class Held implements LocalSource {
 }
 
 /** A project held here. */
-export const held = (p: Project | Doc, salt?: string): Held => new Held(p, salt);
+export const held = (p: RustSapwood | RustDoc | Doc, salt?: string): Held => new Held(p, salt);
+
+/** A new project, as `init` makes one, in the Rust core as WebAssembly: what a server holds, for a test's stand-in. */
+export const load = (schemaYaml: string, def: ProjectDef | string, salt = ""): RustSapwood => new RustSapwood(core(), rustProjectDoc(core(), schemaYaml, def), salt);

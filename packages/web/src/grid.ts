@@ -7,7 +7,7 @@
 
 import {
   canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, fullLayout, listText, numberToCol, sheetLayout,
-  type ColId, type FieldColumns, type FieldDef, type Format, type Issue, type Project, type RowClass, type RowId, type RowIssue, type SheetId,
+  type ColId, type FieldColumns, type FieldDef, type Format, type Issue, type Shape, type RowClass, type RowId, type RowIssue, type SheetId,
 } from "@thek42/sapwood-core";
 import type { Served } from "@thek42/sapwood-core/wasm";
 import { inPanel, summary, type CellField } from "./panel.ts";
@@ -59,7 +59,7 @@ const issueOf = (i: RowIssue): Issue => ({ level: i.level, code: i.code, message
 
 export class SheetGrid {
   /** The project without its rows: schema, packs, sheets, layouts. */
-  readonly project: Project;
+  readonly project: Shape;
   readonly sheet: SheetId;
   /** The whole project, when it's held here; null when rows are read through the server. */
   readonly whole: Served | null;
@@ -69,7 +69,7 @@ export class SheetGrid {
   private specs = new Map<string, Map<ColId, string>>();
   private classes = new Map<number, RowClass>();
 
-  constructor(project: Project, sheet: SheetId, from: GridFrom) {
+  constructor(project: Shape, sheet: SheetId, from: GridFrom) {
     this.project = project;
     this.sheet = sheet;
     this.whole = from.whole;

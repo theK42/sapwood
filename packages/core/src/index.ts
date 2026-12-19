@@ -29,6 +29,7 @@ export * from "./project/validate.ts";
 export * from "./project/jsonSchema.ts";
 export * from "./project/refs.ts";
 export * from "./project/diff.ts";
+export * from "./project/shape.ts";
 export * from "./project/translations.ts";
 export * from "./export/json.ts";
 export * from "./export/plugins.ts";

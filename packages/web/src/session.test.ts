@@ -2,13 +2,14 @@
 // end up exactly what the server has, whatever else writes to the task meanwhile.
 
 import { describe, expect, it } from "vitest";
-import { docFromJson, docFromLines, docsEqual, Sapwood, type CellEdit, type Patch, type SheetEdit } from "@thek42/sapwood-core";
+import { docFromJson, docFromLines, docsEqual, type CellEdit, type Patch, type SheetEdit } from "@thek42/sapwood-core";
 import type { RustSapwood } from "@thek42/sapwood-core/wasm";
 import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
 import { PROJECT, SCHEMA } from "../../server/src/fixtures.ts";
 import { Api, type Fetch } from "./api.ts";
 import { TaskSession } from "./session.ts";
 import "./testCore.ts";
+import { load } from "./testing.ts";
 
 function setup() {
   const db = new Db(":memory:");
@@ -16,7 +17,7 @@ function setup() {
   const auth = new Auth(db);
   auth.addUser("ada", "admin", "test");
   auth.addUser("bob", "editor", "test");
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).doc, "ada");
   const app = createApp(repo, auth);
   /** A browser signed in as `login`: the bearer token stands in for the cookie. */
   const client = (login: string) => {

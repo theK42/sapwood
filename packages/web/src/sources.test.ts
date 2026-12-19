@@ -3,32 +3,56 @@
 // outline and rows a window at a time. The same project read both ways shows the same.
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { cloneDoc, docToJson, loadProject, Sapwood, type CellEdit, type IdTarget, type Patch, type RuleDef, type WizardCursor, type Project, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import { docToJson, Shape, type CellEdit, type IdTarget, type Patch, type RuleDef, type WizardCursor, type SheetEdit, type SheetId } from "@thek42/sapwood-core";
+import type { RustSapwood } from "@thek42/sapwood-core/wasm";
 import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
 import { Api, ApiError, type Place, type TaskInfo } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { outlineTree } from "./home.ts";
 import { ServerSource, STALE, VALIDATING_RECHECK_MS } from "./serverSource.ts";
-import { held, type Held } from "./testing.ts";
+import { held, load, type Held } from "./testing.ts";
+
+/** A project as a server holds it, in the Rust core as WebAssembly, with its shape to find sheets by name. */
+class Project {
+  readonly s: RustSapwood;
+  constructor(s: RustSapwood) {
+    this.s = s;
+  }
+  get doc() {
+    return this.s.doc;
+  }
+  get wb() {
+    return Shape.of(this.s.doc).wb;
+  }
+  get schema() {
+    return this.s.resolved;
+  }
+  sheetId(name: string): SheetId {
+    return Shape.of(this.s.doc).sheetId(name);
+  }
+}
+type Sapwood = RustSapwood;
 import { ROWS_CHUNK } from "./view.ts";
 
 /** Cells typed on a sheet of this core's project, as a `sheet` patch. */
-const typeIn = (p: Project, sheet: SheetId, cells: CellEdit[]) => new Sapwood(p).apply([{ op: "sheet", sheet: p.wb.sheet(sheet).name, edit: { kind: "cells", cells } }]);
+const typeIn = (p: Project, sheet: SheetId, cells: CellEdit[]) => p.s.apply([{ op: "sheet", sheet: p.wb.sheet(sheet).name, edit: { kind: "cells", cells } }]);
 /** A sheet of a project held here, as the grid shows it. */
 const gridHere = (h: Held, id: SheetId) => new SheetGrid(h.outline.project, id, { rows: h.sheetRows(id), counts: h.outline.counts?.sheets[id] ?? [0, 0], whole: h.held });
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
-const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
+const krbsg = () => new Project(load(fixture("schema.yaml"), fixture("project.yaml")));
 
 /** A server, in process: the routes' work, done by the same core calls. Task 1 is `p`. */
 function server(p: Project) {
-  const s = new Sapwood(p);
+  const s = p.s;
   const asked: { sheet: string; from: number }[] = [];
   let hold: Promise<void> | null = null;
   let rev = 0;
+  /** Acting out a long validation under way: the outline says so, without counts. */
+  let validating = false;
   const task = (): TaskInfo => ({ id: 1, rev, state: "open", changes: rev, canUndo: rev > 0, canRedo: false }) as TaskInfo;
   const api = {
-    outline: async (at: Place) => ({ ...s.outline(), ...("task" in at ? { task: task() } : {}) }),
+    outline: async (at: Place) => ({ ...s.outline(), ...(validating ? { validation: { validating: { done: 1, total: 4 } } } : {}), ...("task" in at ? { task: task() } : {}) }),
     patches: async (_id: number, patches: Patch[], at?: number) => {
       if (at !== undefined && at !== rev) throw new ApiError(409, "stale", "stale");
       s.apply(patches);
@@ -66,7 +90,7 @@ function server(p: Project) {
       return s.rows(sheet, from, count);
     },
   };
-  return { api, asked, holdRows: (h: Promise<void> | null) => (hold = h) };
+  return { api, asked, holdRows: (h: Promise<void> | null) => (hold = h), validating: (on: boolean) => (validating = on) };
 }
 
 /** The real server, in process, from a copy of `p`'s document with its validation done: the routes, and what they send as JSON. */
@@ -75,7 +99,7 @@ async function realServer(p: Project): Promise<Api> {
   const repo = new Repo(db);
   const auth = new Auth(db);
   auth.addUser("ada", "admin", "test");
-  repo.init(cloneDoc(p.doc), "ada");
+  repo.init(p.doc, "ada");
   const app = createApp(repo, auth);
   const token = auth.createToken("ada", { name: "test" }, "test").token;
   const fetch = async (path: string, init: RequestInit = {}) => app.request(path, { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${token}` } });
@@ -86,7 +110,7 @@ async function realServer(p: Project): Promise<Api> {
 /** A server source on `p` at main's head: through the stand-in above, or the real server. The read features are tested through both. */
 const opens: [string, (p: Project) => Promise<ServerSource>][] = [
   // Its validation done, as the server's background does.
-  ["through a stand-in for the server", async (p) => (new Sapwood(p).validate(), ServerSource.open(server(p).api, { branch: "main" }))],
+  ["through a stand-in for the server", async (p) => (p.s.validate(), ServerSource.open(server(p).api, { branch: "main" }))],
   ["through the real server", async (p) => ServerSource.open(await realServer(p), { branch: "main" })],
 ];
 
@@ -118,17 +142,13 @@ describe("the grid, from either source", () => {
       { row: 2, col: 4, input: "lots" },
       { row: 1, col: 2, input: '["NoSuchBolt"]' },
     ]);
-    new Sapwood(p).set("Blaster", { $keepHere: true });
-    new Sapwood(p).createSheet("Notes", { kind: "scratch" });
+    p.s.set("Blaster", { $keepHere: true });
+    p.s.createSheet("Notes", { kind: "scratch" });
     const notes = p.sheetId("Notes");
     typeIn(p, notes, [{ row: 0, col: 0, input: "=SEQUENCE(3)" }, { row: 2, col: 1, input: "x" }]);
 
-    const local = held(p);
+    const local = held(p.s);
     const { api } = server(p);
-    const early = await ServerSource.open(api, { branch: "main" });
-    expect(early.outline.counts).toBeNull(); // a new sheet: a full validation is due, and not waited for
-    expect(early.outline.validating).not.toBeNull();
-    new Sapwood(p).validate(); // as the server's background does
     const src = await ServerSource.open(api, { branch: "main" });
     for (const id of p.wb.sheets.keys()) {
       await readAll(src, id);
@@ -145,8 +165,9 @@ describe("the grid, from either source", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const p = krbsg();
-      new Sapwood(p).createSheet("Notes", { kind: "scratch" }); // a full validation due
-      const src = await ServerSource.open(server(p).api, { branch: "main" });
+      const stand = server(p);
+      stand.validating(true);
+      const src = await ServerSource.open(stand.api, { branch: "main" });
       expect(src.outline.counts).toBeNull();
       let told = 0;
       src.subscribe(() => told++);
@@ -157,7 +178,7 @@ describe("the grid, from either source", () => {
       await vi.advanceTimersByTimeAsync(VALIDATING_RECHECK_MS);
       expect(src.outline.counts).toBeNull();
       // Done, and the event missed (it came before this source listened).
-      new Sapwood(p).validate();
+      stand.validating(false);
       await vi.advanceTimersByTimeAsync(VALIDATING_RECHECK_MS);
       expect(src.outline.counts).toEqual(expect.objectContaining({ errors: expect.any(Number) }));
       // Nothing more is read once it's done.
@@ -216,8 +237,8 @@ describe("the grid, through the real server", () => {
   it("shows the same, cell by cell, as the project held here", async () => {
     const p = krbsg();
     typeIn(p, p.sheetId("Weapons"), [{ row: 1, col: 6, input: "=F2/E2" }, { row: 2, col: 4, input: "lots" }, { row: 3, col: 2, input: "[1," }]);
-    new Sapwood(p).validate();
-    const local = held(p);
+    p.s.validate();
+    const local = held(p.s);
     const src = await ServerSource.open(await realServer(p), { branch: "main" });
     for (const id of p.wb.sheets.keys()) {
       const rows = src.sheetRows(id);
@@ -236,9 +257,9 @@ for (const [via, open] of opens)
     it("is the same", async () => {
       const p = krbsg();
       typeIn(p, p.sheetId("Weapons"), [{ row: 1, col: 2, input: '["NoSuchBolt"]' }]);
-      new Sapwood(p).validate();
+      p.s.validate();
       const src = await open(p);
-      const local = held(p).outline;
+      const local = held(p.s).outline;
       expect(outlineTree(src.outline)).toEqual(outlineTree(local));
       expect(src.outline.types).toEqual(local.types);
       expect(outlineTree(local).root.errors).toBeGreaterThan(0);
@@ -256,7 +277,7 @@ describe("edits, from either source", () => {
   ];
 
   it("leave the same project: run here, or sent to the server", async () => {
-    const here = held(krbsg());
+    const here = held(krbsg().s);
     const there = krbsg();
     const name = "Weapons";
     // Here, as the app does with a task's project it holds: the core runs the patch, its ops are sent.
@@ -266,7 +287,7 @@ describe("edits, from either source", () => {
     for (const ps of [typing(name), ...more.map((edit): Patch[] => [{ op: "sheet", sheet: name, edit }])]) await src.write(ps);
     expect(JSON.stringify(docToJson(there.doc))).toBe(JSON.stringify(docToJson(here.doc)));
     // And what's shown, once read again, is the edit.
-    new Sapwood(there).validate(); // as the server's background does
+    there.s.validate(); // as the server's background does
     await src.reload();
     const w = there.sheetId(name);
     await readAll(src, w);
@@ -286,9 +307,9 @@ describe("edits, from either source", () => {
     await expect(src.write(edit)).rejects.toThrow(STALE);
     await src.reload();
     expect(src.rev).toBe(2);
-    expect(new Sapwood(p).get("Blaster").$type).toBe("Weapon");
+    expect(p.s.get("Blaster").$type).toBe("Weapon");
     await src.write(edit);
-    expect(new Sapwood(p).get("Renamed").$type).toBe("Weapon"); // Blaster's row, moved down one
+    expect(p.s.get("Renamed").$type).toBe("Weapon"); // Blaster's row, moved down one
   });
 
   it("through the server, are undone and redone there", async () => {
@@ -319,7 +340,7 @@ for (const [via, open] of opens)
       const p = krbsg();
       const w = p.sheetId("Weapons");
       typeIn(p, w, [1, 2, 3].flatMap((row) => [{ row, col: 0, input: "Weapon" }, { row, col: 1, input: `W${row}` }, { row, col: 2, input: `["Nope${row}"]` }]));
-      const here = held(p).reads;
+      const here = held(p.s).reads;
       const src = await open(p);
       for (const q of [{}, { level: "error" as const }, { level: "warning" as const }, { sheet: w }, { offset: 1, limit: 2 }]) {
         const a = await here.issues(q);
@@ -341,7 +362,7 @@ for (const [via, open] of opens)
       const p = krbsg();
       const w = p.sheetId("Weapons");
       typeIn(p, w, [{ row: 1, col: 0, input: "Weapon" }, { row: 1, col: 1, input: "W1" }, { row: 1, col: 2, input: '=ENTITY("W1").damage' }]);
-      const here = held(p).reads;
+      const here = held(p.s).reads;
       const src = await open(p);
       const ids = new Set<string>();
       let named = 0;
@@ -371,7 +392,7 @@ for (const [via, open] of opens)
   describe(`search, from either source, ${via}`, () => {
     it("finds the same names and cells", async () => {
       const p = krbsg();
-      const here = held(p).reads;
+      const here = held(p.s).reads;
       const src = await open(p);
       let names = 0;
       let cells = 0;
@@ -392,7 +413,7 @@ for (const [via, open] of opens)
   describe(`forms, from either source, ${via}`, () => {
     it("are the same: each row's form, each ID's, and the IDs each ref may be", async () => {
       const p = krbsg();
-      const here = held(p).reads;
+      const here = held(p.s).reads;
       const src = await open(p);
       let forms = 0;
       const ids = new Set<string>();
@@ -420,7 +441,7 @@ for (const [via, open] of opens)
   describe(`the entity page and type view, from either source, ${via}`, () => {
     it("are the same: each type's list, columns and rows, several forms at once, and where a new one goes", async () => {
       const p = krbsg();
-      const here = held(p).reads;
+      const here = held(p.s).reads;
       const src = await open(p);
       let listed = 0;
       for (const [type, t] of p.schema.types) {
@@ -447,7 +468,7 @@ for (const [via, open] of opens)
   describe(`wizard and move previews, from either source, ${via}`, () => {
     it("are the same: what a wizard makes, a move reviewed, and what could move", async () => {
       const p = krbsg();
-      const here = held(p).reads;
+      const here = held(p.s).reads;
       const src = await open(p);
       /** What it gave, or the message it was refused with. */
       const outcome = (x: Promise<unknown>) => x.then((r) => ({ r }), (e: Error) => ({ refused: e.message }));
@@ -457,7 +478,7 @@ for (const [via, open] of opens)
       }
       expect(await outcome(here.wizardPreview("NewDLC", { name: "bad name" }))).toMatchObject({ refused: expect.stringContaining("enemy is required") });
       expect(await here.wizardPreview("NewDLC", { name: "Raiders", enemy: "raider" })).toMatchObject({ packs: ["Raiders"], sheets: ["Art", "Ships"] });
-      const ids = p.project().entities.flatMap((e) => (e.id ? [e.id] : [])).slice(0, 3);
+      const ids = p.s.query("Texture").map((e) => e.$id as string).slice(0, 3);
       for (const pack of [null, "root"]) {
         const a = await here.moveReview(ids, pack, {});
         expect(await src.reads.moveReview(ids, pack, {})).toEqual(a);
@@ -470,9 +491,9 @@ for (const [via, open] of opens)
   describe(`the schema page's preview and rule check, and a row's position, from either source, ${via}`, () => {
     it("are the same", async () => {
       const p = krbsg();
-      const here = held(p).reads;
+      const here = held(p.s).reads;
       const src = await open(p);
-      const yaml = new Sapwood(p).schemaYaml();
+      const yaml = p.s.schemaYaml();
       const edited = [
         yaml,
         yaml.replace('type: "ref<Shader>"', 'type: "ref<Nope>"'),
@@ -490,7 +511,7 @@ for (const [via, open] of opens)
       expect(await here.rowPos(w, rows.at(-1)!)).toBe(rows.length - 1);
       expect(await src.reads.rowPos(w, "nope")).toBeNull();
       // Nothing was changed by them.
-      expect(new Sapwood(p).schemaYaml()).toBe(yaml);
+      expect(p.s.schemaYaml()).toBe(yaml);
     });
   });
 

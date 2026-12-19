@@ -7,7 +7,7 @@
 
 import type { Exported, Refusal, RustCore, RustDoc, RustVersion, RustWriter } from "./rust.ts";
 
-export { RustSapwood, type Served } from "./api/served.ts";
+export { RustSapwood, rustProjectDoc, type Served } from "./api/served.ts";
 export type { RustCore, RustDoc } from "./rust.ts";
 
 // What of WebAssembly's API this uses: core is compiled without the browser's types.
