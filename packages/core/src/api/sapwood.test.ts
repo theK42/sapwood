@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc, docFromJson, docToJson } from "../ops/doc.ts";
-import { docFromRowLines } from "../project/load.ts";
-import { ApiError, Sapwood, type ApiErrorCode, type JsonValue, type Patch } from "../testing/sapwood.ts";
+import { rustRowsDoc } from "./served.ts";
+import { ApiError, rust, Sapwood, type ApiErrorCode, type JsonValue, type Patch } from "../testing/sapwood.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => Sapwood.load(fixture("schema.yaml"), fixture("project.yaml"));
@@ -208,8 +208,8 @@ describe("writes", () => {
   });
 
   it("the rows form makes the cells a formula names past a sheet's end", () => {
-    const { doc } = docFromRowLines("types: { Ammo: { fields: { speed: float } } }", ['{"format":"sapwood-rows"}', '{"sheet":"Ammo"}', '["Ammo","a1","=Z90"]']);
-    expect(Sapwood.fromDoc(docFromJson(docToJson(doc))).get("a1").speed).toEqual({ $value: null, $formula: "=Z90" });
+    const doc = rustRowsDoc(rust(), "types: { Ammo: { fields: { speed: float } } }", ['{"format":"sapwood-rows"}', '{"sheet":"Ammo"}', '["Ammo","a1","=Z90"]']);
+    expect(Sapwood.fromDoc(doc).get("a1").speed).toEqual({ $value: null, $formula: "=Z90" });
   });
 
   it("create goes after the last of its type, on that sheet", () => {

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { formulaR1C1, moveFormula } from "../formula/bind.ts";
 import { contentKey } from "../formula/content.ts";
-import { Sapwood } from "../api/sapwood.ts";
 import { cellKey } from "../ops/doc.ts";
+import { Project } from "../testing/project.ts";
+import { rust, Sapwood } from "../testing/sapwood.ts";
 import { columnSpecs, sheetLayout } from "./layout.ts";
-import { loadProject } from "./load.ts";
+import { resolveSchema } from "../schema/resolve.ts";
+
+const moveFormula = (input: string, rows: number, cols: number) => rust().moveFormula(input, rows, cols);
+const formulaR1C1 = (input: string, row: number, col: number) => rust().formulaR1C1(input, row, col);
 
 const SCHEMA = `
 structs:
@@ -15,7 +18,7 @@ types:
 
 describe("a cell's input", () => {
   it("typed back in, gives the same content", () => {
-    const { project: p } = loadProject(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 1]] }, { name: "T", rows: [[1]] }] });
+    const p = Project.load(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 1]] }, { name: "T", rows: [[1]] }] });
     const s = p.sheetId("S");
     const sh = p.wb.sheet(s);
     for (const input of ["", "12.5", "-3", "TRUE", "false", "text", "'42", "'=not a formula", "'TRUE", "''quoted", "=C1*2", "=SUM(C:C)", "=T!A1+1", '=ENTITY("w1").damage', "=1+", "=Nowhere!A1"]) {
@@ -33,9 +36,10 @@ describe("a cell's input", () => {
   });
 
   it("columns are named as layouts write them", () => {
-    const { project: p } = loadProject(SCHEMA, { sheets: [{ name: "S", layouts: { Weapon: ["damage", "price.currency", "shots[1]"] }, rows: [["Weapon", "w1", 1, "gold", "a", "b"]] }] });
+    const p = Project.load(SCHEMA, { sheets: [{ name: "S", layouts: { Weapon: ["damage", "price.currency", "shots[1]"] }, rows: [["Weapon", "w1", 1, "gold", "a", "b"]] }] });
     const s = p.sheetId("S");
-    const specs = columnSpecs(p.schema, p.schema.types.get("Weapon")!, sheetLayout(p.schema, p.doc.sheets.get(s)!, "Weapon"));
+    const schema = resolveSchema(p.schema);
+    const specs = columnSpecs(schema, schema.types.get("Weapon")!, sheetLayout(schema, p.doc.sheets.get(s)!, "Weapon"));
     expect([...specs.values()]).toEqual(["damage", "price.currency", "shots[1]"]);
   });
 });
@@ -62,16 +66,14 @@ describe("formula text, moved and as R1C1", () => {
 describe("pinning columns", () => {
   it("keeps each type's fields on their columns when a column goes in before them", () => {
     const s = Sapwood.load(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 7, "x"]] }] });
-    const p = s.project;
-    const sheet = p.sheetId("S");
-    const edit = p.pinColumns(sheet);
-    expect(edit.ops.map((o) => o.kind)).toEqual(["setLayout"]);
-    p.insert(sheet, "col", 3);
+    const c = s.editSheet("S", { kind: "insert", axis: "col", at: 2, count: 1 });
+    expect(c.ops.map((o) => o.kind)).toContain("setLayout");
     expect(s.get("w1")).toMatchObject({ damage: 7 });
     // Without the pin, damage would have moved to the empty new column.
-    const t = Sapwood.load(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 7, "x"]] }] });
-    t.project.insert(t.project.sheetId("S"), "col", 3);
-    expect(t.get("w1").damage).toBeUndefined();
-    expect(p.pinColumns(sheet).ops).toEqual([]); // already pinned
+    const p = Project.load(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 7, "x"]] }] });
+    p.insert(p.sheetId("S"), "col", 3);
+    expect(p.s.get("w1").damage).toBeUndefined();
+    // Once pinned, another column in needs no pin.
+    expect(s.editSheet("S", { kind: "insert", axis: "col", at: 2, count: 1 }).ops.map((o) => o.kind)).not.toContain("setLayout");
   });
 });

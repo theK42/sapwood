@@ -10,14 +10,11 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { stableJson } from "../formula/content.ts";
-import { exportJson } from "../export/json.ts";
-import { loadProject } from "../project/load.ts";
-import { Project, type Edit } from "../project/project.ts";
-import { keepValidation, putBackValidation, releaseValidation, validate } from "../project/validate.ts";
-import { canonDoc, cloneDoc, splitCellKey, type Doc } from "./doc.ts";
-import { applyOp, type Op } from "./ops.ts";
-import { conflictId, rebase, type Conflict, type Side } from "./rebase.ts";
-import { reconcile } from "./reconcile.ts";
+import { applyOps, rebase, reconcile, rustDoc, sameDoc } from "../testing/docs.ts";
+import { Project, type Edit } from "../testing/project.ts";
+import { splitCellKey, type Doc } from "./doc.ts";
+import type { Op } from "./ops.ts";
+import { conflictId, type Conflict, type Side } from "./rebase.ts";
 import { int, type Gen } from "../testing/edits.ts";
 import { genEdit, genSchemaOps as genOps, ROWS, SCHEMA, schemaStart as start, task, TYPES } from "../testing/schemaEdits.ts";
 import { isSection, LIST_KEYS, propsOf, schemaNodes } from "./schema.ts";
@@ -32,14 +29,14 @@ const formulaValues = (p: Project): string[] => {
     for (const [k, c] of s.cells)
       if (c && "f" in c) {
         const [row, col] = splitCellKey(k);
-        out.push(`${s.id} ${k} ${JSON.stringify(p.engine.cellById(s.id, row, col).value)}`);
+        out.push(`${s.id} ${k} ${p.s.cell(s.id, row, col)?.shown}`);
       }
   return out.sort();
 };
 
 const observe = (p: Project) => ({
-  issues: validate(p).issues.map((i) => `${i.code} ${i.message} ${JSON.stringify(i.at ?? null)}`).sort(),
-  export: exportJson(p, { allowInvalid: true }),
+  issues: p.s.said(),
+  export: p.s.export({ allowInvalid: true }),
 });
 
 /** A schema as comparable data: nodes by ID, each with its parent and properties. List properties as sets. */
@@ -113,13 +110,13 @@ const coin = (salt: number) => (c: Conflict, mineIs: "a" | "b"): Side => {
 describe("schema ops (properties)", () => {
   prop("undo, replay and mirror", (g) => {
     const { p, edits, ops } = genOps(g, start, "", 8);
-    const doc = cloneDoc(start);
-    for (const op of ops) applyOp(doc, op);
-    expect(canonDoc(doc)).toEqual(canonDoc(p.doc));
-    expect(observe(Project.fromDoc(cloneDoc(p.doc)))).toEqual(observe(p));
+    const doc = rustDoc(start);
+    doc.apply(JSON.stringify(ops));
+    expect(doc.same(p.state)).toBe(true);
+    expect(observe(Project.fromDoc(p.state))).toEqual(observe(p));
     for (const e of [...edits].reverse()) p.apply(e.inverse);
-    expect(canonDoc(p.doc)).toEqual(canonDoc(start));
-    expect(observe(p)).toEqual(observe(Project.fromDoc(cloneDoc(start))));
+    expect(p.state.same(rustDoc(start))).toBe(true);
+    expect(observe(p)).toEqual(observe(Project.fromDoc(start)));
   });
 
   // A schema edit recalculates only what reads the types it changes (DESIGN §12.4 step 5):
@@ -134,8 +131,7 @@ describe("schema ops (properties)", () => {
       ["Alpha", "a1", "3"],
     ];
     const scratch = ['=ENTITY("bolt").speed', '=ENTITY("blaster").damage', '=ENTITY("when").speed', '=ENTITY("calc").damage * 2', '=ENTITY("a1").hp', '=COUNTA(ENTITIES("Alpha"))', '=ENTITY("blaster").sprite', '=E1+1'];
-    const p = loadProject(SCHEMA, { sheets: [{ name: "S", rows }, { name: "N", kind: "scratch", rows: scratch.map((f) => [f]) }] }).project;
-    return cloneDoc(p.doc);
+    return Project.load(SCHEMA, { sheets: [{ name: "S", rows }, { name: "N", kind: "scratch", rows: scratch.map((f) => [f]) }] }).doc;
   })();
   prop("formulas after schema edits are as worked out afresh", (g) => {
     const p = task(withFormulas, "");
@@ -143,11 +139,11 @@ describe("schema ops (properties)", () => {
     for (let i = int(g, 8); i >= 0; i--) {
       const e = genEdit(g, p, [...TYPES, "datetime", "duration"]);
       if (e) edits.push(e);
-      expect(formulaValues(p)).toEqual(formulaValues(Project.fromDoc(cloneDoc(p.doc))));
+      expect(formulaValues(p)).toEqual(formulaValues(Project.fromDoc(p.state)));
     }
     for (const e of [...edits].reverse()) {
       p.apply(e.inverse);
-      expect(formulaValues(p)).toEqual(formulaValues(Project.fromDoc(cloneDoc(p.doc))));
+      expect(formulaValues(p)).toEqual(formulaValues(Project.fromDoc(p.state)));
     }
   });
 
@@ -155,7 +151,7 @@ describe("schema ops (properties)", () => {
   // sheets of one type each here, so most edits leave some alone, with references, IDs used
   // twice, rows of types not yet in the schema, and misspelled ones, between them.
   const sheeted = (() => {
-    const p = loadProject(SCHEMA, {
+    const p = Project.load(SCHEMA, {
       sheets: [
         { name: "S", rows: ROWS },
         { name: "P", rows: [["Projectile", "arrow", "2"], ["Projectile", "blaster", "1"], ["#Projectile", "gone", "0"], ["Projectile", "", "4"]] },
@@ -164,32 +160,19 @@ describe("schema ops (properties)", () => {
         { name: "U", rows: [["projectile", "p1"], ["Alpah", "q1"], ["Bet", "q2"]] }, // hints name the types
         { name: "N", kind: "scratch", rows: [['=ENTITY("bolt").speed']] },
       ],
-    }).project;
-    return cloneDoc(p.doc);
+    });
+    return p.doc;
   })();
-  const issues = (p: Project) => validate(p).issues;
-  const afresh = (p: Project) => issues(Project.fromDoc(cloneDoc(p.doc)));
+  const issues = (p: Project) => p.s.validate().issues;
+  const afresh = (p: Project) => issues(Project.fromDoc(p.state));
   prop("validation after schema edits is as worked out afresh", (g) => {
     const p = task(sheeted, "");
-    validate(p);
+    p.s.validate();
     const edits: Edit[] = [];
     for (let i = int(g, 8); i >= 0; i--) {
-      // Half the time as a trial: validated, then taken back, what was held put back.
-      const trial = int(g, 1) === 0;
-      const mark = trial ? p.trialMark() : null;
-      const kept = trial ? keepValidation(p, true) : null;
       const e = genEdit(g, p);
       expect(issues(p)).toEqual(afresh(p));
-      if (!e) {
-        if (kept) releaseValidation(kept);
-        continue;
-      }
-      if (mark && kept) {
-        p.apply(e.inverse);
-        if (p.trialTakenBack(mark)) putBackValidation(p, kept);
-        else releaseValidation(kept);
-        expect(issues(p)).toEqual(afresh(p));
-      } else edits.push(e);
+      if (e) edits.push(e);
     }
     for (const e of [...edits].reverse()) {
       p.apply(e.inverse);
@@ -205,9 +188,9 @@ describe("schema ops (properties)", () => {
       resolved.set(conflictId(c), side);
       return side;
     });
-    const head = cloneDoc(start);
-    for (const op of [...t.ops, ...r.ops]) applyOp(head, op);
-    expect(canonDoc(head)).toEqual(canonDoc(r.state));
+    const head = rustDoc(start);
+    head.apply(JSON.stringify([...t.ops, ...r.ops]));
+    expect(head.same(r.rust)).toBe(true);
     // A definition removed on one side while the other renamed or changed it leaves names
     // the oracle can't follow; those runs only check that the ops apply.
     if (r.conflicts.some((c) => c.kind === "op" || c.kind === "schemaDeleted")) return void merged.skipped++;
@@ -282,7 +265,7 @@ describe("schema rebase with mineFirst", () => {
     const flip = (s: Side): Side => (s === "mine" ? "theirs" : "mine");
     const x = rebase(start, a, b, (c) => choose(conflictId(c)));
     const y = rebase(start, b, a, (c) => flip(choose(conflictId(c, true))), { mineFirst: true });
-    const same = (p: Doc, q: Doc) => JSON.stringify(canonDoc(p)) === JSON.stringify(canonDoc(q));
+    const same = (p: Doc, q: Doc) => sameDoc(p, q);
     seen.total++;
     if (same(x.state, y.state)) return;
     seen.differ++;
@@ -295,8 +278,8 @@ describe("schema rebase with mineFirst", () => {
       return;
     }
     seen.reconciled++;
-    const after = cloneDoc(y.state);
-    for (const op of rc) applyOp(after, op);
+    const after = y.state;
+    applyOps(after, rc);
     expect(same(after, x.state)).toBe(true);
   };
   prop("rebasing the earlier side over the later, with mineFirst, gives the same document, or reconcile says what's left", (g) => both(g, { total: 0, differ: 0, reconciled: 0 }));

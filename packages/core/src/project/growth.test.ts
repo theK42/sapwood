@@ -1,14 +1,13 @@
 // Formulas hear of rows, columns and sheets that come or go, however they do.
 
 import { expect, it } from "vitest";
-import { cloneDoc } from "../ops/doc.ts";
 import { schemaNodes } from "../ops/schema.ts";
-import { isErr } from "../formula/values.ts";
-import { loadProject } from "./load.ts";
-import { Project } from "./project.ts";
+import { isErr } from "../testing/engine.ts";
+import { Project } from "../testing/project.ts";
+import type { ProjectDef } from "./load.ts";
 
 const make = (rows: (string | number)[][] = [[]]) =>
-  loadProject("types:\n  Weapon: { fields: { damage: float } }\n", { packs: [{ name: "dlc", parent: "root" }], sheets: [{ name: "S", rows: [["Weapon", "a", 1], ["Weapon", "b", 2]] }, { name: "T", kind: "scratch", rows }] } as Parameters<typeof loadProject>[1]).project;
+  Project.load("types:\n  Weapon: { fields: { damage: float } }\n", { packs: [{ name: "dlc", parent: "root" }], sheets: [{ name: "S", rows: [["Weapon", "a", 1], ["Weapon", "b", 2]] }, { name: "T", kind: "scratch", rows }] } as ProjectDef);
 const show = (p: Project, sheet: string, a1: string) => {
   const v = p.engine.get(sheet, a1);
   return isErr(v) ? v.code : v;
@@ -18,7 +17,7 @@ it("typing past a sheet's end tells what reads whole columns, or waits for room 
   const p = make([[1, '=COUNTIF(A:A,"")', "=SEQUENCE(3)"], [2]]);
   const t = p.sheetId("T");
   expect([show(p, t, "B1"), show(p, t, "C1")]).toEqual([0, "#SPILL!"]);
-  const other = Project.fromDoc(cloneDoc(p.doc)); // someone else, who gets the edit as ops
+  const other = Project.fromDoc(p.state); // someone else, who gets the edit as ops
   other.apply(p.set(t, "B6", "x").ops);
   for (const q of [p, other]) expect([show(q, t, "B1"), show(q, t, "C1"), show(q, t, "C3")]).toEqual([4, 1, 3]);
 });
@@ -30,7 +29,7 @@ it("a sheet can go while formulas elsewhere read ranges of it, its empty cells, 
   expect(show(p, t, "D1")).toBe("#REACH!");
   const undo = p.apply([{ kind: "removeSheet", sheet: s }]);
   expect(["A1", "B1", "C1", "D1"].map((c) => show(p, t, c))).toEqual(["#REF!", "#REF!", "#REF!", "#REF!"]);
-  const gone = Project.fromDoc(cloneDoc(p.doc)); // opened without it
+  const gone = Project.fromDoc(p.state); // opened without it
   for (const q of [p, gone]) {
     expect(show(q, t, "B1")).toBe("#REF!");
     q.apply(undo);
@@ -41,14 +40,14 @@ it("a sheet can go while formulas elsewhere read ranges of it, its empty cells, 
 });
 
 it("a list spilled over a type isn't on a cycle with a pack below that reads it", () => {
-  const { project: p } = loadProject("types:\n  Weapon: { fields: { damage: float } }\n", {
+  const p = Project.load("types:\n  Weapon: { fields: { damage: float } }\n", {
     packs: [{ name: "dlc", parent: "root" }],
     sheets: [
       { name: "S", rows: [["Weapon", "a", 1], ["Weapon", "b", 2]] },
       { name: "T", kind: "scratch", rows: [['=ENTITIES("Weapon","damage")'], [], []] },
       { name: "U", pack: "dlc", rows: [["Weapon", "c", "=T!A2+1"]] },
     ],
-  } as Parameters<typeof loadProject>[1]);
+  } as ProjectDef);
   const [s, t, u] = ["S", "T", "U"].map((n) => [...p.doc.sheets.values()].find((x) => x.name === n)!.id) as [string, string, string];
   const seen = () => [show(p, t, "A1"), show(p, t, "A2"), show(p, u, "C1")];
   expect(seen()).toEqual([1, 2, 3]);
@@ -59,7 +58,7 @@ it("a list spilled over a type isn't on a cycle with a pack below that reads it"
 });
 
 // What's shown live is what's shown once opened again.
-const opened = (p: Project) => Project.fromDoc(cloneDoc(p.doc));
+const opened = (p: Project) => Project.fromDoc(p.state);
 
 it("an ID on a cycle is no ID: its row isn't an entity", () => {
   const p = make([['=ENTITY("b").damage', '=ENTITIES("Weapon")'], [0], [0]]);
@@ -127,7 +126,7 @@ it("a formula that ends on a cycle takes back what it had spilled", () => {
 it("a range a formula is in itself isn't what others read: they'd miss that it's on a cycle", () => {
   const p = make([['=XLOOKUP("b",A1:A3,B1:B3,"none")', '=XLOOKUP("b",A1:A3,B1:B3,"none")'], ["b", 2], ["", "=SUM(B1:B2)"]]);
   const t = p.sheetId("T");
-  const restored = Project.fromDoc(cloneDoc(p.doc), (s) => p.engine.savedValues(s));
+  const restored = Project.fromDoc(p.state, p.engine.savedValues());
   for (const q of [p, opened(p), restored]) expect([show(q, t, "A1"), show(q, t, "B1"), show(q, t, "B3")]).toEqual(["#CYCLE!", "#CYCLE!", "#CYCLE!"]);
 });
 

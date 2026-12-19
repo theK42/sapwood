@@ -16,6 +16,10 @@ export class FErr {
     this.code = code;
     this.detail = detail;
   }
+  /** As a cell shows it. */
+  toString(): string {
+    return this.code;
+  }
 }
 export type Scalar = number | string | boolean | null | FErr;
 export type Value = Scalar | Scalar[][];

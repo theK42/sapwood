@@ -161,3 +161,57 @@ pub fn check(s: &Json, v: &Json, path: &str, out: &mut Vec<JsonIssue>) {
 fn same(a: &Json, b: &Json) -> bool {
     a.stable() == b.stable()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each problem as "path message", "(value)" for the whole.
+    fn said(schema: &str, value: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        check(&Json::parse(schema).unwrap(), &Json::parse(value).unwrap(), "", &mut out);
+        out.into_iter().map(|i| format!("{} {}", if i.path.is_empty() { "(value)" } else { &i.path }, i.message)).collect()
+    }
+
+    const DROP: &str = r#"{"type": "object", "required": ["item", "weight"], "additionalProperties": false, "properties": {
+        "item": {"type": "string", "minLength": 1}, "weight": {"type": "number", "minimum": 0, "maximum": 1},
+        "count": {"type": "integer"}, "tags": {"type": "array", "items": {"enum": ["rare", "boss"]}, "uniqueItems": true, "maxItems": 2}}}"#;
+
+    #[test]
+    fn passes_a_good_value() {
+        assert!(said(DROP, r#"{"item": "gem", "weight": 0.5, "count": 2, "tags": ["rare"]}"#).is_empty());
+    }
+
+    #[test]
+    fn names_each_problem_by_its_path() {
+        assert_eq!(
+            said(DROP, r#"{"item": "", "weight": 2, "count": 1.5, "tags": ["rare", "rare", "epic"], "extra": 1}"#),
+            [
+                ".item must be at least 1 character",
+                ".weight must be at most 1",
+                ".count must be a whole number, not 1.5",
+                ".tags allows at most 2 items",
+                r#".tags has "rare" twice, but must be unique"#,
+                r#".tags[2] must be one of "rare", "boss""#,
+                ".extra isn't a known key",
+            ]
+        );
+        assert_eq!(said(DROP, "{}"), [".item is required", ".weight is required"]);
+        assert_eq!(said(DROP, "[1]"), ["(value) must be an object, not [1]"]);
+    }
+
+    #[test]
+    fn any_of_passes_on_any_option_and_otherwise_says_the_closest_ones_problems() {
+        let s = r#"{"anyOf": [{"type": "string"}, {"type": "object", "required": ["id"]}]}"#;
+        assert!(said(s, r#""a""#).is_empty());
+        assert!(said(s, r#"{"id": 1}"#).is_empty());
+        assert_eq!(said(s, "{}"), [".id is required"]);
+    }
+
+    #[test]
+    fn ignores_what_it_doesnt_know_and_true_allows_anything() {
+        assert!(said(r##"{"$ref": "#/x", "format": "email"}"##, "5").is_empty());
+        assert!(said("true", "5").is_empty());
+        assert_eq!(said(r#"{"properties": {"a": false}}"#, r#"{"a": 1}"#), [".a isn't allowed here"]);
+    }
+}

@@ -64,12 +64,12 @@ export class Sapwood extends RustSapwood {
   override call<T>(name: string, args: Record<string, unknown> = {}): T {
     const r = super.call<T>(name, args);
     const ops = (r as { ops?: Op[] } | null)?.ops;
-    if (Array.isArray(ops) && ["patch", "ops", "applySchema", "importTranslations"].includes(name)) this.log.push(...ops);
+    if (Array.isArray(ops) && ["patch", "ops", "applySchema", "importTranslations"].includes(name)) for (const op of ops) this.log.push(op);
     return r;
   }
   override advance(ops: readonly Op[]): Op[] {
     const inverse = super.advance(ops);
-    this.log.push(...ops);
+    for (const op of ops) this.log.push(op);
     return inverse;
   }
   /** Its packs and sheets, as its document has them now. */

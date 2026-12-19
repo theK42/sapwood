@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "../api/sapwood.ts";
-import { cloneDoc } from "../ops/doc.ts";
-import { diffProjects, sheetsTouched } from "./diff.ts";
-import { Project } from "./project.ts";
+import type { Op } from "../ops/ops.ts";
+import type { RustDoc } from "../rust.ts";
+import { Project } from "../testing/project.ts";
+import type { DocDiff as ProjectDiff } from "./diff.ts";
+
+/** The diff from one state to another: on the sheets these ops touch, if given. */
+const diffProjects = (a: Project | RustDoc, b: Project | RustDoc, opts: { ops?: Op[]; limit?: number } = {}): ProjectDiff => {
+  const doc = (x: Project | RustDoc) => (x instanceof Project ? x.state : x);
+  return JSON.parse(doc(a).diff(doc(b), opts.ops ? JSON.stringify(opts.ops) : null, opts.limit)) as ProjectDiff;
+};
 
 const SCHEMA = `
 types:
@@ -10,7 +16,7 @@ types:
 `;
 
 const start = () =>
-  Sapwood.load(SCHEMA, {
+  Project.load(SCHEMA, {
     sheets: [
       { name: "W", rows: [["# weapons"], ["Weapon", "a", 1], ["Weapon", "b", 2, "x"], ["Weapon", "c", 3], ["Weapon", "d", 4]] },
       { name: "Notes", kind: "scratch", rows: [["hello", 1]] },
@@ -19,9 +25,8 @@ const start = () =>
 
 describe("a diff", () => {
   it("says what changed to entities, cells, rows, formats and sheets", () => {
-    const s = start();
-    const before = Project.fromDoc(cloneDoc(s.project.doc));
-    const p = s.project;
+    const p = start();
+    const before = p.state;
     const w = p.sheetId("W");
     p.set(w, "C2", "10"); // a's damage
     p.set(w, "D3", ""); // b's note cleared
@@ -56,10 +61,9 @@ describe("a diff", () => {
   });
 
   it("says an entity was given an ID where it had none, and the other way round", () => {
-    const s = start();
-    const p = s.project;
+    const p = start();
     p.set(p.sheetId("W"), "B2", "");
-    const blank = Project.fromDoc(cloneDoc(p.doc));
+    const blank = p.state;
     p.set(p.sheetId("W"), "B2", "a");
     const ids = (d: ReturnType<typeof diffProjects>) => d.sheets.flatMap((x) => x.entities.map((e) => [e.id, e.renamedFrom]));
     expect(ids(diffProjects(blank, p))).toEqual([["a", ""]]);
@@ -67,14 +71,13 @@ describe("a diff", () => {
   });
 
   it("says what changed in the schema, and an entity removed", () => {
-    const s = start();
-    const before = Project.fromDoc(cloneDoc(s.project.doc));
-    const p = s.project;
+    const p = start();
+    const before = p.state;
     p.renameField("Weapon", "damage", "dmg");
     p.setField("Weapon", "dmg", { type: "int" });
     p.addField("Weapon", { name: "range", type: "float" });
     p.addDef("types", { name: "Shield", fields: [{ name: "hp", type: "int" }] });
-    s.delete("a");
+    p.s.delete("a");
     const d = diffProjects(before, p);
     expect(d.schema).toEqual(expect.arrayContaining(["field Weapon.range added", "type Shield added", "field Shield.hp added", "field Weapon.damage renamed to dmg", "Weapon.dmg: type float → int"]));
     expect(d.sheets.find((x) => x.name === "W")!.entities.find((e) => e.id === "a")).toMatchObject({ change: "removed", row: null });
@@ -82,18 +85,13 @@ describe("a diff", () => {
 });
 
 describe("a diff for a large project", () => {
-  it("reads only the sheets the ops touch, from the states' shapes, and gives so many per sheet", () => {
-    const s = start();
-    const before = cloneDoc(s.project.doc);
-    const w = s.project.sheetId("W");
-    const ops = [
-      ...s.project.set(w, "C2", "10").ops,
-      ...s.project.set(w, "C3", "=C2*3").ops,
-      ...s.project.set(w, "C4", "30").ops,
-    ];
-    s.project.set(s.project.sheetId("Notes"), "B1", "2"); // not among the ops given
-    const after = Project.shapeOf(cloneDoc(s.project.doc));
-    const d = diffProjects(Project.shapeOf(before), after, { sheets: sheetsTouched(ops), limit: 2 });
+  it("reads only the sheets the ops touch, and gives so many per sheet", () => {
+    const p = start();
+    const before = p.state;
+    const w = p.sheetId("W");
+    const ops = [...p.set(w, "C2", "10").ops, ...p.set(w, "C3", "=C2*3").ops, ...p.set(w, "C4", "30").ops];
+    p.set(p.sheetId("Notes"), "B1", "2"); // not among the ops given
+    const d = diffProjects(before, p, { ops, limit: 2 });
     expect(d.sheets.map((x) => x.name)).toEqual(["W"]);
     const W = d.sheets[0]!;
     expect(W.entities.map((e) => [e.id, e.fields.map((f) => [f.before, f.after])])).toEqual([
@@ -101,8 +99,8 @@ describe("a diff for a large project", () => {
       ["b", [["2", "=C2*3"]]], // formulas as typed: nothing is computed
     ]);
     expect(W.more).toBe(1);
-    expect(diffProjects(Project.shapeOf(before), after).sheets.map((x) => x.name)).toEqual(["W", "Notes"]);
+    expect(diffProjects(before, p).sheets.map((x) => x.name)).toEqual(["W", "Notes"]);
     // A rename may rewrite cells on any sheet.
-    expect(sheetsTouched([...ops, { kind: "renameId", from: "a", to: "b" }])).toBeUndefined();
+    expect(diffProjects(before, p, { ops: [...ops, { kind: "renameId", from: "a", to: "b" } as Op] }).sheets.map((x) => x.name)).toEqual(["W", "Notes"]);
   });
 });

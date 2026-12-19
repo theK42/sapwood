@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseSchema } from "../schema/yaml.ts";
 import { resolveSchema } from "../schema/resolve.ts";
-import { loadProject } from "./load.ts";
-import type { Projection } from "./project.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 import { classify } from "./rows.ts";
 import { datetime, duration, Json, parseCell, Ref, serialToIso } from "./values.ts";
 
@@ -35,9 +34,13 @@ types:
 `;
 const small = schemaOf(SMALL);
 
-const codes = (p: Projection) => p.issues.map((i) => `${i.code}: ${i.message}`);
-const entity = (p: Projection, id: string) => p.entities.find((e) => e.id === id)!;
-const value = (p: Projection, id: string, field: string) => entity(p, id).fields.get(field)?.value;
+const codes = (s: Sapwood) => s.validate({ limit: 1e9 }).issues.map((i) => `${i.code}: ${i.message}`);
+const entity = (s: Sapwood, id: string) => s.get(id) as Record<string, unknown>;
+/** A field as read: a formula's value, refs by ID. */
+const value = (s: Sapwood, id: string, field: string) => {
+  const v = entity(s, id)[field];
+  return v !== null && typeof v === "object" && "$value" in v ? v.$value : v;
+};
 
 describe("row classification (§6.2)", () => {
   const c = (a: string) => classify(small, a);
@@ -114,55 +117,53 @@ describe("cell parsing (§5.3)", () => {
 });
 
 describe("KRBSG fixture", () => {
-  const { project, schemaIssues } = loadProject(KRBSG_SCHEMA, KRBSG);
-  const proj = project.project();
+  const proj = Sapwood.load(KRBSG_SCHEMA, KRBSG);
 
   it("loads with no schema or projection issues", () => {
-    expect(schemaIssues).toEqual([]);
     expect(codes(proj)).toEqual([]);
   });
 
   it("has every entity of the original sheet", () => {
-    const count = (type: string) => proj.entities.filter((e) => e.type === type).length;
+    const count = (type: string) => proj.query(type).length;
     expect([count("Texture"), count("Shader"), count("Sprite"), count("CollisionShape"), count("Enemy"), count("PlayerShip"),
       count("Weapon"), count("Projectile"), count("FlyoffStyle"), count("Font"), count("StarfieldLayer")]).toEqual([14, 1, 11, 2, 1, 1, 1, 1, 1, 2, 3]);
-    expect(proj.entities.every((e) => e.active && e.id)).toBe(true);
+    expect(["Texture", "Sprite", "Weapon", "Font"].flatMap((t) => proj.query(t)).every((e) => e.$active && e.$id)).toBe(true);
   });
 
   it("parses each field by its type", () => {
     expect(value(proj, "tex_galaxy", "isPixelArt")).toBe(false);
-    expect(value(proj, "spr_ship", "texture")).toEqual(new Ref("tex_ship"));
+    expect(value(proj, "spr_ship", "texture")).toEqual("tex_ship");
     expect(value(proj, "spr_ship", "width")).toBe(40);
-    expect(value(proj, "Blaster", "projectiles")).toEqual([new Ref("BlasterBolt")]);
+    expect(value(proj, "Blaster", "projectiles")).toEqual(["BlasterBolt"]);
     expect(value(proj, "Blaster", "cooldown")).toBe(0.5);
     expect(value(proj, "house", "shapes")).toEqual([
       { kind: "Box", size: { x: 40, y: 20 }, offset: { x: 0, y: 10 } },
       { kind: "Box", size: { x: 40, y: 20 }, offset: { x: 0, y: 10 }, rotation: 0.785 },
     ]);
     expect(value(proj, "cellphone", "glyphs")).toBe(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~");
-    expect(value(proj, "far", "stars")).toEqual([new Ref("spr_galaxy"), new Ref("spr_galaxy2"), new Ref("spr_nebula")]);
+    expect(value(proj, "far", "stars")).toEqual(["spr_galaxy", "spr_galaxy2", "spr_nebula"]);
     // Trait fields are the entity's own (§5.5).
-    expect(value(proj, "BlasterBolt", "sprite")).toEqual(new Ref("spr_blaster"));
-    expect(value(proj, "BlasterBolt", "collider")).toEqual(new Ref("bolt"));
+    expect(value(proj, "BlasterBolt", "sprite")).toEqual("spr_blaster");
+    expect(value(proj, "BlasterBolt", "collider")).toEqual("bolt");
   });
 
   it("a custom layout leaves unmapped fields out (PlayerShips has no script column)", () => {
     const ship = entity(proj, "basic_ship");
-    expect([...ship.fields.keys()]).toEqual(["sprite", "collider"]);
-    expect(value(proj, "basic_ship", "collider")).toEqual(new Ref("house"));
+    expect(Object.keys(ship).filter((k) => !k.startsWith("$"))).toEqual(["sprite", "collider"]);
+    expect(value(proj, "basic_ship", "collider")).toEqual("house");
   });
 
   it("formulas can read entity fields through the layout", () => {
-    const sheet = project.sheetId("Weapons");
-    project.set(sheet, "F2", '=ENTITY("Blaster").cooldown * 4');
-    expect(value(project.project(), "Blaster", "damage")).toBe(2);
-    expect(entity(project.project(), "Blaster").fields.get("damage")!.formula).toBe(true);
+    const s = Sapwood.load(KRBSG_SCHEMA, KRBSG);
+    s.set("Blaster", { damage: { $formula: '=ENTITY("Blaster").cooldown * 4' } });
+    expect(value(s, "Blaster", "damage")).toBe(2);
+    expect(entity(s, "Blaster").damage).toMatchObject({ $value: 2, $formula: expect.stringContaining('ENTITY("Blaster").cooldown') });
   });
 });
 
 describe("projection details", () => {
   const load = (rows: unknown[][], layouts?: Record<string, string[]>) =>
-    loadProject(SMALL, { sheets: [{ name: "S", rows, ...(layouts ? { layouts } : {}) }] }).project.project();
+    Sapwood.load(SMALL, { sheets: [{ name: "S", rows, ...(layouts ? { layouts } : {}) }] } as never);
 
   it("reports unknown types, number IDs and parse errors, at the cell", () => {
     const p = load([
@@ -175,7 +176,7 @@ describe("projection details", () => {
       expect.stringMatching(/^id\.not-text: .*weapon_42/),
       expect.stringMatching(/^cell\.parse: damage: Expected a number/),
     ]);
-    expect(entity(p, "off").active).toBe(false);
+    expect(entity(p, "off").$active).toBe(false);
   });
 
   it("split struct columns and repeated list columns (§5.6, §6.4)", () => {
@@ -186,10 +187,10 @@ describe("projection details", () => {
       ["Weapon", "c", 3, "", "", "", "a"],
     ], layout);
     expect(value(p, "a", "price")).toEqual({ currency: "gems", amount: 5 });
-    expect(value(p, "a", "projectiles")).toEqual([new Ref("b"), new Ref("c")]);
+    expect(value(p, "a", "projectiles")).toEqual(["b", "c"]);
     expect(value(p, "b", "price")).toEqual({ amount: 3 });
-    expect(value(p, "b", "projectiles")).toEqual([new Ref("a")]); // trailing blanks trimmed
-    expect(value(p, "c", "projectiles")).toBeUndefined();
+    expect(value(p, "b", "projectiles")).toEqual(["a"]); // trailing blanks trimmed
+    expect(value(p, "c", "projectiles")).toHaveProperty("$invalid"); // a gap: see below
     expect(codes(p)).toEqual([expect.stringMatching(/^cell\.list-gap: projectiles\[0\] is blank/)]);
   });
 
@@ -211,11 +212,10 @@ describe("projection details", () => {
       [".maxLives", 9],
       [".nope", 1],
     ]);
-    const s = (path: string) => p.singletons.filter((e) => e.path.join(".") === path);
-    expect(s("maxLives").map((e) => [e.value, e.active])).toEqual([[3, true], [9, false]]);
-    expect(s("reviveCost.amount")[0]!.value).toBe(6);
-    expect(s("reviveCost.amount")[0]!.formula).toBe(true);
-    expect(s("startingWeapon")[0]).toMatchObject({ value: new Ref("w1"), qualified: true, active: true });
+    const g = p.singleton("GameConfig") as Record<string, unknown>;
+    expect(g.maxLives).toBe(3); // the inactive block's 9 isn't read
+    expect(g.reviveCost).toEqual({ amount: { $value: 6, $formula: "=B2*2" } });
+    expect(g.startingWeapon).toBe("w1");
     expect(codes(p)).toEqual([]); // .nope is in an inactive block, so it isn't reported
     const q = load([[".maxLives", 3], ["GameConfig"], [".maxLifes", 1]]);
     expect(codes(q)).toEqual([expect.stringMatching(/^row\.field-outside-block/), expect.stringMatching(/^row\.unknown-field: GameConfig has no field "maxLifes"/)]);

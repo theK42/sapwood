@@ -1,15 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Content } from "../formula/content.ts";
-import { exportJson } from "../export/json.ts";
-import { loadProject } from "../project/load.ts";
-import { Project } from "../project/project.ts";
-import { validate } from "../project/validate.ts";
 import { parseSchema } from "../schema/yaml.ts";
-import { canonDoc, cellKey, cloneDoc, emptyDoc, liveIds, type Doc } from "./doc.ts";
+import { applyOp, applyOps, rebase, rustDoc } from "../testing/docs.ts";
+import { Project } from "../testing/project.ts";
+import { cellKey, cloneDoc, emptyDoc, liveIds, type Doc } from "./doc.ts";
 import { CellStore } from "./cellstore.ts";
-import { applyOp, applyOps, type Op } from "./ops.ts";
-import { conflictId, rebase } from "./rebase.ts";
+import type { Op } from "./ops.ts";
+import { conflictId } from "./rebase.ts";
 
 const SCHEMA = parseSchema(`
 types:
@@ -44,18 +42,16 @@ const cell = (d: Doc, row: string, col: string, sh = "S") => {
   return c && "v" in c ? String(c.v) : "";
 };
 const rows = (d: Doc, sh = "S") => liveIds(d.sheets.get(sh)!.rows);
-const final = (b: Doc, ops: readonly Op[]) => {
-  const d = cloneDoc(b);
-  applyOps(d, ops);
-  return d;
-};
 
 /** Land theirs, then rebase mine onto it. */
 function land(theirs: Op[], mine: Op[], resolve?: Parameters<typeof rebase>[3]) {
   const b = base();
   const r = rebase(b, theirs, mine, resolve);
   // The rebased ops really do apply to the head and give the reported document.
-  expect(canonDoc(final(final(b, theirs), r.ops))).toEqual(canonDoc(r.state));
+  const head = rustDoc(b);
+  head.apply(JSON.stringify(theirs));
+  head.apply(JSON.stringify(r.ops));
+  expect(head.same(r.rust)).toBe(true);
   return { ...r, ids: r.conflicts.map((c) => conflictId(c)) };
 }
 
@@ -219,10 +215,10 @@ describe("two tasks on KRBSG", () => {
   const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 
   it("each adds a weapon and edits through the project API; the second rebases onto the first and validates", () => {
-    const start = loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
-    const base = cloneDoc(start.doc);
+    const start = Project.load(fixture("schema.yaml"), fixture("project.yaml"));
+    const base = start.doc;
     const task = (salt: string) => {
-      const p = Project.fromDoc(cloneDoc(base));
+      const p = Project.fromDoc(base);
       p.wb.idSalt = salt; // concurrent writers never mint the same row ID
       return p;
     };
@@ -240,9 +236,9 @@ describe("two tasks on KRBSG", () => {
 
     const r = rebase(base, theirs, mine);
     expect(r.conflicts).toEqual([]);
-    const head = Project.fromDoc(r.state);
-    expect(validate(head).issues).toEqual([]);
-    const root = JSON.parse(exportJson(head).find((f) => f.path === "root.json")!.parts.join(""));
+    const head = Project.fromDoc(r.rust);
+    expect(head.s.validate().issues).toEqual([]);
+    const root = JSON.parse(head.s.export().find((f) => f.path === "root.json")!.parts.join(""));
     expect(Object.keys(root.types.Weapon)).toEqual(["Blaster", "Cannon", "Laser"]);
     // Mine's rename was re-run on the head, so it reached theirs' new weapon too.
     expect(root.types.Weapon.Laser.projectiles).toEqual([{ type: "Projectile", id: "Pellet" }]);
@@ -252,7 +248,7 @@ describe("two tasks on KRBSG", () => {
   });
 
   it("brings back an experiment theirs discarded with a sheet of its arm that mine changed", () => {
-    const base = loadProject("types:\n  T: { fields: { n: int } }\n", { sheets: [{ name: "S", rows: [["T", "a", 1]] }] }).project.doc;
+    const base = Project.load("types:\n  T: { fields: { n: int } }\n", { sheets: [{ name: "S", rows: [["T", "a", 1]] }] }).doc;
     for (const op of [
       { kind: "createExperiment", experiment: "x", name: "price", state: "draft", arms: [{ id: "xa", name: "cheap" }] },
       { kind: "createSheet", sheet: "arm", name: "A", pack: "xa", sheetKind: "arm" },

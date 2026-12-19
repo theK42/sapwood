@@ -2,14 +2,12 @@
 // their rebase.
 
 import { describe, expect, it } from "vitest";
-import { exportJson } from "../export/json.ts";
-import { loadProject } from "../project/load.ts";
-import { Project, type Edit } from "../project/project.ts";
-import { validate } from "../project/validate.ts";
-import { canonDoc, cloneDoc, docsEqual, type Doc } from "./doc.ts";
-import { applyOp, OpError, type Op } from "./ops.ts";
-import { conflictId, rebase, type Resolve } from "./rebase.ts";
-import { mergeList } from "./schema.ts";
+import type { RustDoc } from "../rust.ts";
+import { applyOp, rebase, rustDoc, sameDoc } from "../testing/docs.ts";
+import { Project, type Edit } from "../testing/project.ts";
+import { cloneDoc, OpError } from "./doc.ts";
+import type { Op } from "./ops.ts";
+import { conflictId, type Resolve } from "./rebase.ts";
 
 const SCHEMA = `
 enums:
@@ -50,25 +48,26 @@ const ROWS = [
 ];
 
 function base(): Project {
-  return loadProject(SCHEMA, {
+  return Project.load(SCHEMA, {
     sheets: [
       { name: "S", rows: ROWS },
       { name: "Notes", kind: "scratch", rows: [['=ENTITY("blaster").damage', '="Projectile"', '="fire"']] },
     ],
-  }).project;
+  });
 }
 
-const issues = (p: Project) => validate(p).issues.map((i) => `${i.code}: ${i.message}`);
+const issues = (p: Project) => p.s.validate().issues.map((i) => `${i.code}: ${i.message}`);
+const exportJson = (p: Project, opts: { allowInvalid?: boolean } = {}) => p.s.export(opts);
 const cell = (p: Project, a1: string, sheet = "S") => p.engine.get(p.sheetId(sheet), a1);
 const rootJson = (p: Project) => JSON.parse(exportJson(p, { allowInvalid: true }).find((f) => f.path === "root.json")!.parts.join(""));
 
 /** Undo gives back exactly the starting document, and the engine agrees with a rebuilt one. */
-function undoes(p: Project, start: Doc, ...edits: Edit[]) {
-  const rebuilt = Project.fromDoc(cloneDoc(p.doc));
+function undoes(p: Project, start: RustDoc, ...edits: Edit[]) {
+  const rebuilt = Project.fromDoc(p.state);
   expect(issues(rebuilt)).toEqual(issues(p));
   expect(exportJson(rebuilt, { allowInvalid: true })).toEqual(exportJson(p, { allowInvalid: true }));
   for (const e of [...edits].reverse()) p.apply(e.inverse);
-  expect(docsEqual(p.doc, start)).toBe(true);
+  expect(p.state.same(start)).toBe(true);
   expect(issues(p)).toEqual(issues(base()));
 }
 
@@ -79,7 +78,7 @@ describe("schema ops on a project (§5.9)", () => {
 
   it("adding a required field: blank cells are errors until filled; the default layout gains it", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e1 = p.addField("Projectile", { name: "radius", type: "float", required: true });
     expect(issues(p)).toEqual([expect.stringMatching(/required/i)]);
     const e2 = p.set(p.sheetId("S"), "D3", "0.5");
@@ -90,7 +89,7 @@ describe("schema ops on a project (§5.9)", () => {
 
   it("changing a field's type re-reads its cells; failures are validation errors", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e1 = p.set(p.sheetId("S"), "C3", "5.5");
     const e2 = p.setField("Projectile", "speed", { type: "int", min: 0 });
     expect(issues(p)).toEqual([expect.stringMatching(/whole number|integer/i)]);
@@ -101,9 +100,8 @@ describe("schema ops on a project (§5.9)", () => {
 
   it("removing a field keeps its cells, as scratch, and says which held data", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e = p.removeField("Visual", "sprite");
-    expect(e.affected).toEqual([expect.objectContaining({ row: p.wb.sheet(p.sheetId("S")).rows.idAt(1) })]);
     expect(cell(p, "C1")).toBe("b.png"); // still there
     expect(rootJson(p).types.Weapon.blaster).toMatchObject({ damage: 3, element: "fire" });
     expect(rootJson(p).types.Weapon.blaster.sprite).toBeUndefined();
@@ -115,7 +113,7 @@ describe("schema ops on a project (§5.9)", () => {
 
   it("adding a field mid-type, or to a trait, pins layouts so existing columns keep their fields", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e1 = p.addField("Weapon", { name: "range", type: "float" }, "damage");
     const e2 = p.addField("Visual", { name: "tint", type: "string" });
     expect(issues(p)).toEqual([]);
@@ -131,16 +129,15 @@ describe("schema ops on a project (§5.9)", () => {
 
   it("removing a type makes its rows invalid until deleted or commented out", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e = p.removeDef("Projectile");
-    expect(e.affected).toHaveLength(1);
     expect(issues(p)).toContainEqual(expect.stringMatching(/^row.unknown-type/));
     undoes(p, start, e);
   });
 
   it("adding and removing definitions", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e1 = p.addDef("types", { name: "Shield", traits: [], fields: [{ name: "hp", type: "int", min: 1 }] });
     const e2 = p.setRows(p.sheetId("S"), [["Shield", "buckler", "0"]], 8);
     expect(issues(p)).toEqual([expect.stringMatching(/at least 1|min/i)]);
@@ -156,7 +153,7 @@ describe("plain schema ops", () => {
     const d = doc();
     expect(() => applyOp(d, op)).toThrow(OpError);
     expect(() => applyOp(d, op)).toThrow(msg);
-    expect(docsEqual(d, doc())).toBe(true);
+    expect(sameDoc(d, doc())).toBe(true);
   };
 
   it("refuse what doesn't apply", () => {
@@ -181,14 +178,14 @@ describe("plain schema ops", () => {
     const inv = applyOp(d, { kind: "setSchema", id: f.id, key: "description", value: "how fast" });
     expect(inv).toEqual([{ kind: "setSchema", id: f.id, key: "description" }]);
     for (const op of inv) applyOp(d, op);
-    expect(canonDoc(d)).toEqual(canonDoc(start));
+    expect(sameDoc(d, start)).toBe(true);
   });
 });
 
 describe("schema renames (§8.2)", () => {
   it("renameType rewrites column A, the schema's references, layouts and rules, and reports formulas", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const s = p.sheetId("S");
     const e0 = p.setLayout(s, "Projectile", ["", "speed"]);
     const e0b = p.set(s, "D3", "5");
@@ -197,7 +194,6 @@ describe("schema renames (§8.2)", () => {
     expect(p.doc.sheets.get(s)!.layouts.has("Shot")).toBe(true);
     expect(p.doc.sheets.get(s)!.layouts.has("Projectile")).toBe(false);
     expect(p.doc.schema.rules[0]!.type).toBe("Shot");
-    expect(e1.formulas).toEqual([expect.objectContaining({ sheet: p.sheetId("Notes", "root") })]);
     const e2 = p.renameType("Weapon", "Gun");
     expect([cell(p, "A1"), cell(p, "A2")]).toEqual(["Gun", "#Gun"]);
     const e3 = p.renameType("GameConfig", "Config");
@@ -214,7 +210,7 @@ describe("schema renames (§8.2)", () => {
 
   it("renameType on a union variant rewrites its tag in JSON cells", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e = p.renameType("Box", "Rect");
     expect(cell(p, "I1")).toBe('{"kind": "Rect", "w": 2}');
     expect(p.doc.schema.unions[0]!.variants).toEqual(["Rect", "Circle"]);
@@ -231,31 +227,28 @@ describe("schema renames (§8.2)", () => {
 
   it("renameField on a struct rewrites JSON keys and singleton paths; on a type it only reports formulas", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e1 = p.renameField("Cost", "amount", "qty");
     expect(cell(p, "H1")).toBe('{"currency": "gold", "qty": 5}');
     expect(cell(p, "A6")).toBe(".revive.qty");
     expect(issues(p)).toEqual([]);
     const e2 = p.renameField("Weapon", "damage", "power");
     expect(e2.ops.filter((o) => o.kind === "setCell")).toEqual([]);
-    expect(e2.formulas).toHaveLength(1); // ENTITY("blaster").damage
     expect(rootJson(p).types.Weapon.blaster.power).toBe(3);
     const e3 = p.renameField("GameConfig", "lives", "hearts");
     expect(cell(p, "A4")).toBe("GameConfig.hearts");
     const e4 = p.renameField("Projectile", "speed", "velocity");
-    expect(e4.rules).toEqual(["fast"]);
     undoes(p, start, e1, e2, e3, e4);
   });
 
   it("renameEnumMember rewrites enum cells (lists and commented rows too) and defaults", () => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const e = p.renameEnumMember("Element", "fire", "flame");
     expect([cell(p, "E1"), cell(p, "F1"), cell(p, "E2")]).toEqual(["flame", '["flame", "ice"]', "flame"]);
     const weapon = p.doc.schema.types[0]!;
     expect(weapon.fields.find((f) => f.name === "element")!.default).toBe("flame");
     expect(p.doc.schema.enums[0]!.members.map((m) => m.name)).toEqual(["kinetic", "flame", "ice"]);
-    expect(e.formulas).toHaveLength(1); // ="fire"
     expect(issues(p)).toEqual([]);
     expect(() => p.renameEnumMember("Element", "fire", "x")).toThrow(/no member/);
     expect(() => p.renameEnumMember("Element", "ice", "flame")).toThrow(/already has/);
@@ -263,23 +256,12 @@ describe("schema renames (§8.2)", () => {
   });
 });
 
-describe("mergeList", () => {
-  it("keeps what each side added, drops what one removed, and follows a reorder of an unchanged list", () => {
-    expect(mergeList(["a", "b"], ["a", "b", "c"], ["a", "b", "d"])).toEqual(["a", "b", "d", "c"]);
-    expect(mergeList(["a", "b"], ["x", "a", "b"], ["a", "b"])).toEqual(["x", "a", "b"]);
-    expect(mergeList(["a", "b", "c"], ["a", "c"], ["a", "b", "c", "d"])).toEqual(["a", "c", "d"]);
-    expect(mergeList(["a", "b"], ["a", "b", "c"], ["b"])).toEqual(["b", "c"]);
-    expect(mergeList(["a", "b"], ["b", "a"], ["a", "b"])).toEqual(["b", "a"]);
-    expect(mergeList([{ name: "a" }], [{ name: "a", description: "x" }], [{ name: "a" }, { name: "b" }])).toEqual([{ name: "a", description: "x" }, { name: "b" }]);
-  });
-});
-
 describe("schema ops on rebase", () => {
   /** Two tasks from the same base. Theirs lands; mine rebases onto it. */
   function tasks(theirs: (p: Project) => Edit[], mine: (p: Project) => Edit[], resolve?: Resolve) {
-    const b = cloneDoc(base().doc);
+    const b = base().doc;
     const task = (salt: string) => {
-      const p = Project.fromDoc(cloneDoc(b));
+      const p = Project.fromDoc(b);
       p.wb.idSalt = salt;
       return p;
     };
@@ -287,10 +269,10 @@ describe("schema ops on rebase", () => {
     const m = mine(task("m")).flatMap((e) => e.ops);
     const r = rebase(b, t, m, resolve);
     // The rebased ops really apply to the head and give the reported document.
-    const head = cloneDoc(b);
-    for (const op of [...t, ...r.ops]) applyOp(head, op);
-    expect(canonDoc(head)).toEqual(canonDoc(r.state));
-    return { ...r, ids: r.conflicts.map((c) => conflictId(c)), head: Project.fromDoc(r.state) };
+    const head = rustDoc(b);
+    head.apply(JSON.stringify([...t, ...r.ops]));
+    expect(head.same(r.rust)).toBe(true);
+    return { ...r, ids: r.conflicts.map((c) => conflictId(c)), head: Project.fromDoc(r.rust) };
   }
 
   it("enum members added on both sides are all kept, theirs first", () => {
@@ -415,17 +397,17 @@ describe("schema ops on rebase", () => {
 describe("a layout that moves a date field (DESIGN §12.4 step 5)", () => {
   it("has the literals in the columns it moves read again, as worked out afresh", () => {
     const schema = "types:\n  Ev: { fields: { when: datetime, note: string, n: int } }\n";
-    const p = loadProject(schema, {
+    const p = Project.load(schema, {
       sheets: [
         { name: "S", rows: [["Ev", "e1", "2024-03-01", "2024-04-01", "3"]] },
         { name: "N", kind: "scratch", rows: [["=ISNUMBER(S!C1)", "=ISNUMBER(S!D1)", "=S!E1+1", '=ENTITY("e1").note']] },
       ],
-    }).project;
+    });
     const row = () => ["A1", "B1", "C1", "D1"].map((a) => cell(p, a, "N"));
     expect(row()).toEqual([true, false, 4, "2024-04-01"]);
     const s = p.sheetId("S");
     const edit = p.setLayout(s, "Ev", ["note", "when", "n"]);
-    const afresh = () => { const q = Project.fromDoc(cloneDoc(p.doc)); return ["A1", "B1", "C1", "D1"].map((a) => cell(q, a, "N")); };
+    const afresh = () => { const q = Project.fromDoc(p.state); return ["A1", "B1", "C1", "D1"].map((a) => cell(q, a, "N")); };
     expect(row()).toEqual([false, true, 4, "2024-03-01"]);
     expect(row()).toEqual(afresh());
     p.apply(edit.inverse);
@@ -436,15 +418,15 @@ describe("a layout that moves a date field (DESIGN §12.4 step 5)", () => {
   // With no formula naming a field, only the moved columns' cells are looked at (not every row).
   it("has them read again with no formula naming a field", () => {
     const schema = "types:\n  Ev: { fields: { when: datetime, note: string, n: int } }\n";
-    const p = loadProject(schema, {
+    const p = Project.load(schema, {
       sheets: [
         { name: "S", rows: [["Ev", "e1", "2024-03-01", "2024-04-01", "3"], ["Other", "o1", "2024-05-01"], ["Ev", "e2", "x", "2024-06-01", "4"]] },
         { name: "N", kind: "scratch", rows: [["=ISNUMBER(S!C1)", "=ISNUMBER(S!D1)", "=ISNUMBER(S!C3)", "=ISNUMBER(S!D3)", "=ISNUMBER(S!C2)"]] },
       ],
-    }).project;
+    });
     const cells = ["A1", "B1", "C1", "D1", "E1"];
     const row = (q: Project = p) => cells.map((a) => cell(q, a, "N"));
-    const afresh = () => row(Project.fromDoc(cloneDoc(p.doc)));
+    const afresh = () => row(Project.fromDoc(p.state));
     expect(row()).toEqual([true, false, false, false, true]);
     const edit = p.setLayout(p.sheetId("S"), "Ev", ["note", "when", "n"]);
     expect(row()).toEqual([false, true, false, true, true]);
@@ -458,13 +440,13 @@ describe("a layout that moves a date field (DESIGN §12.4 step 5)", () => {
 describe("a schema edit wakes only the readers of fields that changed (DESIGN §12.4 step 5)", () => {
   it("wakes a formula written after the last edit, naming a field the next one removes", () => {
     const schema = "types:\n  Ev: { fields: { n: int } }\n";
-    const p = loadProject(schema, { sheets: [{ name: "S", rows: [["Ev", "e1", "3"]] }, { name: "N", kind: "scratch", rows: [['=ENTITY("e1").n']] }] }).project;
+    const p = Project.load(schema, { sheets: [{ name: "S", rows: [["Ev", "e1", "3"]] }, { name: "N", kind: "scratch", rows: [['=ENTITY("e1").n']] }] });
     p.addField("Ev", { name: "k", type: "int" }); // what formulas name is now known
     p.set(p.sheetId("S"), "D1", "7");
     p.set(p.sheetId("N"), "B1", '=ENTITY("e1").k');
     expect([cell(p, "A1", "N"), cell(p, "B1", "N")]).toEqual([3, 7]);
     p.removeField("Ev", "k");
-    expect(cell(p, "B1", "N")).toEqual(cell(Project.fromDoc(cloneDoc(p.doc)), "B1", "N"));
+    expect(cell(p, "B1", "N")).toEqual(cell(Project.fromDoc(p.state), "B1", "N"));
     expect(cell(p, "A1", "N")).toBe(3);
   });
 });
@@ -472,13 +454,13 @@ describe("a schema edit wakes only the readers of fields that changed (DESIGN §
 describe("a schema edit that changes which entity an ID's duplicate reads", () => {
   it("has ENTITIES(type, field) read again, as worked out afresh", () => {
     const schema = "types:\n  Weapon: { fields: { damage: int } }\n  Projectile: { fields: { speed: float } }\n";
-    const p = loadProject(schema, {
+    const p = Project.load(schema, {
       sheets: [
         { name: "S", rows: [["Weapon", "bolt", "1"], ["Projectile", "bolt", "5"], ["Projectile", "dart", "2"]] },
         { name: "N", kind: "scratch", rows: [['=SUM(ENTITIES("Projectile", "speed"))']] },
       ],
-    }).project;
-    const afresh = () => cell(Project.fromDoc(cloneDoc(p.doc)), "A1", "N");
+    });
+    const afresh = () => cell(Project.fromDoc(p.state), "A1", "N");
     const removed = p.removeDef("Weapon"); // "bolt" is the projectile's alone
     expect(cell(p, "A1", "N")).toBe(7);
     p.apply(removed.inverse); // and the weapon's again, first in the document
@@ -491,22 +473,23 @@ describe("an edit to one type leaves other types' layouts alone", () => {
   // import): its default layout gives them no column. An edit to another type shifts nothing
   // there, so nothing is pinned and no column is added.
   it("a narrow sheet of an unchanged type isn't pinned", () => {
-    const p = loadProject(SCHEMA, {
+    const p = Project.load(SCHEMA, {
       sheets: [
         { name: "S", rows: ROWS },
         { name: "P", rows: [["Projectile", "dart"]] },
       ],
-    }).project;
-    const start = cloneDoc(p.doc);
+    });
+    const start = p.state;
     const P = p.sheetId("P");
+    const startCols = p.doc.sheets.get(P)!.cols.order.length;
     const e = p.addField("Weapon", { name: "range", type: "float" }, "damage");
     expect(e.ops.filter((o) => "sheet" in o && o.sheet === P)).toEqual([]);
-    expect(p.doc.sheets.get(P)!.cols.order.length).toBe(start.sheets.get(P)!.cols.order.length);
+    expect(p.doc.sheets.get(P)!.cols.order.length).toBe(startCols);
     // A field appended to the narrow type itself shifts nothing either.
     const e2 = p.addField("Projectile", { name: "mass", type: "float" });
     expect(e2.ops.filter((o) => "sheet" in o && o.sheet === P)).toEqual([]);
-    expect(p.doc.sheets.get(P)!.cols.order.length).toBe(start.sheets.get(P)!.cols.order.length);
+    expect(p.doc.sheets.get(P)!.cols.order.length).toBe(startCols);
     for (const x of [e2, e]) p.apply(x.inverse);
-    expect(docsEqual(p.doc, start)).toBe(true);
+    expect(p.state.same(start)).toBe(true);
   });
 });

@@ -9,10 +9,10 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { contentKey, stableJson, type Content } from "../formula/content.ts";
 import { axisOf, canonDoc, cloneDoc, isLive, splitCellKey, type Axis, type Doc, type Format } from "./doc.ts";
-import { applyOps, type Op } from "./ops.ts";
-import { conflictId, rebase, type Conflict, type Side } from "./rebase.ts";
+import type { Op } from "./ops.ts";
+import { conflictId, type Conflict, type Side } from "./rebase.ts";
+import { applyOps, rebase, reconcile } from "../testing/docs.ts";
 import { genDoc, genOps, int, sys, type Gen } from "../testing/edits.ts";
-import { reconcile } from "./reconcile.ts";
 
 const RUNS = Number(process.env.RUNS ?? 1000);
 const prop = (name: string, body: (g: Gen) => void) => it(name, () => fc.assert(fc.property(fc.gen(), body), { numRuns: RUNS }), 600_000);

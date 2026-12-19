@@ -1,12 +1,11 @@
 // Random schema edits through the project API, some cell edits among them, for property tests:
 // schema.props.test.ts, and comparing the Rust core with this one (rust.test.ts).
 
-import { loadProject } from "../project/load.ts";
-import { Project, type Edit } from "../project/project.ts";
-import { validate } from "../project/validate.ts";
-import { cloneDoc, type Doc } from "../ops/doc.ts";
-import { OpError, type Op } from "../ops/ops.ts";
+import { ApiError } from "../api/sapwood.ts";
+import { OpError, type Doc } from "../ops/doc.ts";
+import type { Op } from "../ops/ops.ts";
 import { int, pick, type Gen } from "./edits.ts";
+import { Project, type Edit } from "./project.ts";
 
 export const SCHEMA = `
 enums:
@@ -42,8 +41,8 @@ export const ROWS = [
 ];
 
 export const schemaStart = (() => {
-  const p = loadProject(SCHEMA, { sheets: [{ name: "S", rows: ROWS }, { name: "N", kind: "scratch", rows: [['=ENTITY("bolt").speed']] }] }).project;
-  return cloneDoc(p.doc);
+  const p = Project.load(SCHEMA, { sheets: [{ name: "S", rows: ROWS }, { name: "N", kind: "scratch", rows: [['=ENTITY("bolt").speed']] }] });
+  return p.doc;
 })();
 
 const NAMES = ["x", "y", "speed", "w"];
@@ -97,14 +96,14 @@ export function genEdit(g: Gen, p: Project, types: readonly string[] = TYPES): E
         return p.set(sheet, `${pick(g, ["A", "B", "C", "D", "E"])}${1 + int(g, 7)}`, pick(g, ["", "Weapon", "Projectile", "fire", "ice", "acid", "bolt", "7"]));
     }
   } catch (e) {
-    // Edits refused as they stand: an op that doesn't apply, or a name the API can't find.
-    if (e instanceof OpError || /^(No |.* has no field|.* already has a field|.* can't have fields|Use rename)/.test((e as Error).message)) return null;
+    // Edits refused as they stand: an op that doesn't apply, a schema with problems, or a name the API can't find.
+    if (e instanceof OpError || e instanceof ApiError || /^(Can't|.* already used|.* valid name)/.test((e as Error).message) || /^(No |.* has no field|.* already has a field|.* can't have fields|Use rename)/.test((e as Error).message)) return null;
     throw e;
   }
 }
 
 export function task(doc: Doc, salt: string): Project {
-  const p = Project.fromDoc(cloneDoc(doc));
+  const p = Project.fromDoc(doc);
   p.wb.idSalt = salt;
   return p;
 }
@@ -115,7 +114,7 @@ export function genSchemaOps(g: Gen, doc: Doc, salt: string, max = 5): { p: Proj
   for (let i = int(g, max); i > 0; i--) {
     const e = genEdit(g, p);
     if (e) edits.push(e);
-    if (int(g, 2) === 0) validate(p); // what validation keeps must survive schema edits
+    if (int(g, 2) === 0) p.s.validate(); // what validation keeps must survive schema edits
   }
   return { p, edits, ops: edits.flatMap((e) => e.ops) };
 }

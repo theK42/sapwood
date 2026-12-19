@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc, docFromJson, docToJson } from "../ops/doc.ts";
-import { applyOp } from "../ops/ops.ts";
-import { reconcile } from "../ops/reconcile.ts";
+import { applyOps, reconcile } from "../testing/docs.ts";
 import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
@@ -65,7 +64,7 @@ describe("suggested moves down the tree (DESIGN §7.4)", () => {
     const marked = cloneDoc(s.doc);
     for (const [from, to] of [[plain, marked], [marked, plain]] as const) {
       const d = cloneDoc(from);
-      for (const op of reconcile(from, to)!) applyOp(d, op);
+      applyOps(d, reconcile(from, to)!);
       expect(canonDoc(d)).toEqual(canonDoc(to));
     }
   });
