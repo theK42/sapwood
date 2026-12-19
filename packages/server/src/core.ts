@@ -1,12 +1,8 @@
-// The core a server runs on (docs/rust-core.md, step 5): this one, or the Rust core. The repo
-// holds documents (State) and projects (Served) through this, and doesn't mind which it has.
-// A Rust document shares what two versions of it haven't changed, as this core's do once
-// copied; a Rust project's reads are of a version of it, on any thread.
+// The core a server runs on: the Rust core, through its Node binding (docs/rust-core.md). The
+// repo holds documents (State) and projects (Served) through this. A document shares what two
+// versions of it haven't changed; a project's reads are of a version of it, on any thread.
 
-import {
-  OpError, applyIndexed, applyOps, cellTouches, cloneDoc, conflictId, diffProjects, docFromLines, docLines, docsEqual, docToJson, emptyDoc, entityTouches, Project, rebase, reconcile, Sapwood, sheetsTouched,
-  type Conflict, type Doc, type DocDiff, type HistoryStep, type Op, type Side, type Touch,
-} from "@thek42/sapwood-core";
+import { OpError, conflictId, docFromLines, docLines, type Conflict, type Doc, type DocDiff, type HistoryStep, type Op, type Side, type Touch } from "@thek42/sapwood-core";
 import { loadRustCore, RustSapwood, type RustCore, type RustDoc, type Served } from "@thek42/sapwood-core/node";
 
 /** Conflicts settled by their IDs (core's conflictId). */
@@ -57,22 +53,19 @@ export interface State {
   header(): string;
   sheetIds(): string[];
   sheetLines(sheet: string): string[];
-  /** Whether a sheet is the very one another state has: nothing on it written since (one of the same core's only). */
+  /** Whether a sheet is the very one another state has: nothing on it written since. */
   shares(other: State, sheet: string): boolean;
-  /** Read into this core's document (for this core's work, and tests). */
+  /** Read into a document of core's types (for a comparison, and tests). */
   doc(): Doc;
-  /** This core's document itself, if it is one of this core's. */
-  local(): Doc | null;
 }
 
 /** The core: what makes documents and projects. */
 export interface Core {
-  readonly name: "typescript" | "rust";
   /** A document from its lines (core's docLines). */
   open(lines: Iterable<string>): State;
-  /** A document from one of this core's. */
+  /** A document from one of core's types. */
   of(doc: Doc): State;
-  /** A document from one of the Rust core's. */
+  /** A document from one of the Rust core's own. */
   fromRust(doc: RustDoc): State;
   /** A project of a document (which goes on as it was), its new IDs salted. */
   project(state: State, salt?: string): Served;
@@ -80,90 +73,7 @@ export interface Core {
   stateOf(s: Served): State;
 }
 
-// ------------------------------------------------------------ this core
-
 const blocked = (resolutions: Resolutions) => (c: Conflict) => c.kind !== "op" && resolutions[conflictId(c)] === undefined;
-const flip = (s: Side | undefined): Side => (s === "theirs" ? "mine" : s === "mine" ? "theirs" : "mine");
-
-class TsState implements State {
-  readonly d: Doc;
-  constructor(d: Doc) {
-    this.d = d;
-  }
-  fork(): State {
-    return new TsState(cloneDoc(this.d));
-  }
-  apply(ops: readonly Op[]): Op[] {
-    return applyOps(this.d, ops);
-  }
-  applyIndexed(ops: readonly Op[]) {
-    return applyIndexed(this.d, ops);
-  }
-  rebase(theirs: readonly Op[], mine: readonly Op[], resolutions: Resolutions = {}, how: RebaseHow = {}): Rebased {
-    const resolve = how.mirrored ? (c: Conflict) => flip(resolutions[conflictId(c, true)]) : (c: Conflict) => resolutions[conflictId(c)] ?? "theirs";
-    const r = rebase(cloneDoc(this.d), theirs, mine, resolve, { mineFirst: how.mineFirst ?? false });
-    return { ops: r.ops, origins: r.origins, conflicts: r.conflicts, blocking: how.mirrored ? [] : r.conflicts.filter(blocked(resolutions)), state: new TsState(r.state) };
-  }
-  same(other: State): boolean {
-    return docsEqual(this.d, ts(other));
-  }
-  reconcile(to: State): Op[] | null {
-    return reconcile(this.d, ts(to));
-  }
-  entityTouches(steps: readonly HistoryStep[], id: string): Touch[] {
-    return entityTouches(this.d, steps, id);
-  }
-  cellTouches(steps: readonly HistoryStep[], sheet: string, row: string, col: string) {
-    return cellTouches(this.d, steps, sheet, row, col);
-  }
-  diff(to: State, opts: { ops?: readonly Op[]; limit?: number }): DocDiff {
-    return diffProjects(Project.shapeOf(this.d), Project.shapeOf(ts(to)), { sheets: opts.ops ? sheetsTouched(opts.ops) : undefined, ...(opts.limit === undefined ? {} : { limit: opts.limit }) });
-  }
-  diffFromEmpty(limit: number): DocDiff {
-    return diffProjects(Project.shapeOf(emptyDoc(this.d.schema)), Project.shapeOf(this.d), { limit });
-  }
-  experiments(): Map<string, string> {
-    return new Map([...this.d.experiments.values()].map((x) => [x.name.toLowerCase(), x.state]));
-  }
-  json(): unknown {
-    return docToJson(this.d);
-  }
-  header(): string {
-    return docLines(this.d).next().value as string;
-  }
-  sheetIds(): string[] {
-    return [...this.d.sheets.keys()];
-  }
-  sheetLines(sheet: string): string[] {
-    const s = this.d.sheets.get(sheet);
-    if (!s) return [];
-    const one = { ...this.d, sheets: new Map([[sheet, s]]) } as Doc;
-    return [...docLines(one)].slice(1);
-  }
-  shares(other: State, sheet: string): boolean {
-    return other instanceof TsState && this.d.sheets.get(sheet) === other.d.sheets.get(sheet);
-  }
-  doc(): Doc {
-    return this.d;
-  }
-  local(): Doc {
-    return this.d;
-  }
-}
-const ts = (s: State): Doc => s.doc();
-
-export const typescriptCore: Core = {
-  name: "typescript",
-  open: (lines) => new TsState(docFromLines(lines)),
-  of: (doc) => new TsState(doc),
-  fromRust: (doc) => new TsState(docFromLines(doc.lines())),
-  project(state, salt = "") {
-    const s = Sapwood.fromDoc(ts(state));
-    s.idSalt = salt;
-    return s;
-  },
-  stateOf: (s) => new TsState(cloneDoc((s as Sapwood).doc)),
-};
 
 // ------------------------------------------------------------ the Rust core
 
@@ -241,19 +151,15 @@ class RustState implements State {
   doc(): Doc {
     return docFromLines(this.r.lines());
   }
-  local(): null {
-    return null;
-  }
 }
 const rs = (s: State): RustDoc => {
-  if (!(s instanceof RustState)) throw new Error("A document of the other core");
+  if (!(s instanceof RustState)) throw new Error("Not a document of this core");
   return s.r;
 };
 
 /** The Rust core, as a server's. */
 export function rustCore(core: RustCore): Core {
   return {
-    name: "rust",
     open: (lines) => new RustState(core, core.Doc.fromLines(Array.isArray(lines) ? lines : [...lines])),
     of: (doc) => new RustState(core, core.Doc.fromLines([...docLines(doc)])),
     fromRust: (doc) => new RustState(core, doc),
@@ -262,15 +168,11 @@ export function rustCore(core: RustCore): Core {
   };
 }
 
-let fromEnv: Core | undefined;
-/**
- * The core a Repo is of when not told: this one, or the Rust core if $SAPWOOD_CORE is `rust`
- * (as CI's Rust job runs the server's tests).
- */
+let loaded: Core | undefined;
+/** The Rust core, as built in the Sapwood folder or installed with the server: what a Repo is of when not told. */
 export function defaultCore(): Core {
-  if (fromEnv) return fromEnv;
-  if (process.env.SAPWOOD_CORE !== "rust") return typescriptCore;
+  if (loaded) return loaded;
   const core = loadRustCore();
-  if (!core) throw new Error("The Rust core isn't built: npm run rust");
-  return (fromEnv = rustCore(core));
+  if (!core) throw new Error("The Rust core isn't built: npm run rust in the Sapwood folder");
+  return (loaded = rustCore(core));
 }

@@ -6,8 +6,7 @@
 
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { docFromAnyLines, docLines, Sapwood, type Doc } from "@thek42/sapwood-core";
-import { loadRustCore, readLinesSync, RustSapwood, writeLinesSync, writeRustDocSync, type RustCore, type Served } from "@thek42/sapwood-core/node";
+import { loadRustCore, RustSapwood, writeRustDocSync, type RustCore, type Served } from "@thek42/sapwood-core/node";
 import { UsageError } from "./values.ts";
 
 export const PROJECT_FILE = "sapwood.json";
@@ -27,17 +26,18 @@ export function findProject(cwd: string, explicit?: string): string {
   }
 }
 
-/**
- * The core projects are held by: the Rust core (docs/rust-core.md), unless it isn't built here,
- * or $SAPWOOD_CORE is typescript.
- */
-export const rustCore: RustCore | null = process.env.SAPWOOD_CORE === "typescript" ? null : loadRustCore();
+let loaded: RustCore | undefined;
+/** The core projects are held by: the Rust core (docs/rust-core.md), installed with Sapwood or built here. */
+export function rustCore(): RustCore {
+  loaded ??= loadRustCore() ?? undefined;
+  if (!loaded) throw new UsageError("The Rust core isn't built: npm run rust in the Sapwood folder");
+  return loaded;
+}
 
 export function loadProjectFile(file: string): Served {
+  const core = rustCore();
   try {
-    if (rustCore) return new RustSapwood(rustCore, rustCore.Doc.readSync(file));
-    const doc: Doc = docFromAnyLines(readLinesSync(file));
-    return Sapwood.fromDoc(doc);
+    return new RustSapwood(core, core.Doc.readSync(file));
   } catch (e) {
     throw new UsageError(`Can't read ${file}: ${(e as Error).message}`);
   }
@@ -45,6 +45,5 @@ export function loadProjectFile(file: string): Served {
 
 /** Save, replacing the file in one step so an interrupted save leaves the old one whole. */
 export function saveProjectFile(file: string, s: Served): void {
-  if (s instanceof RustSapwood) writeRustDocSync(file, s.state);
-  else writeLinesSync(file, docLines(s.doc));
+  writeRustDocSync(file, (s as RustSapwood).state);
 }

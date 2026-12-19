@@ -52,5 +52,10 @@ cpSync(web, join(dist, "web"), { recursive: true, filter: (f) => !f.endsWith(".m
 mkdirSync(join(dist, "sample"));
 for (const f of ["schema.yaml", "project.yaml"]) copyFileSync(join(root, "packages/core/fixtures/krbsg", f), join(dist, "sample", f));
 for (const f of ["README.md", "LICENSE"]) copyFileSync(join(root, f), join(pkg, f));
+// The Rust core's Node binding, as built here: for this platform alone, until a binding is
+// built for each in CI (docs/rust-core.md, step 6's shipping).
+const binding = join(root, "rust/sapwood.node");
+if (!existsSync(binding)) throw new Error("The Rust core isn't built: npm run rust");
+copyFileSync(binding, join(dist, "sapwood.node"));
 
 console.log(`Built ${dist}`);

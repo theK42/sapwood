@@ -1,16 +1,16 @@
 import fc from "fast-check";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { applyOps, docsEqual, Sapwood, type Op, type Patch } from "@thek42/sapwood-core";
+import { applyOps, type Op, type Patch } from "@thek42/sapwood-core";
 import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA, contents } from "./fixtures.ts";
+import { contents, load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo, RepoError } from "./repo.ts";
 
 function setup() {
   const db = new Db(":memory:");
   const repo = new Repo(db, { snapshotEvery: 3 });
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   repo.createBranch("dev", "main", "ada");
   /** Land patches on a branch, as one task. */
   const land = (branch: string, ...patches: Patch[]) => {
@@ -36,7 +36,7 @@ function netHolds(db: Db, repo: Repo, name: string): boolean {
   const r = db.one<{ base_commit: string; net: string }>("SELECT base_commit, net FROM branches WHERE name = ?", name)!;
   const doc = repo.stateAt(r.base_commit);
   applyOps(doc, JSON.parse(r.net) as Op[]);
-  return docsEqual(doc, repo.head(name).doc);
+  return sameDoc(doc, repo.head(name).doc);
 }
 
 const ids = (repo: Repo, branch: string) => repo.head(branch).query("Ammo").map((e) => `${e.$id}:${e.speed}`);
@@ -53,7 +53,7 @@ describe("merge and sync", () => {
     expect(m.sync).toBeNull();
     expect(m.merge).toMatchObject({ branch: "main", author: "bob", message: "Merge dev into main", parents: [repo.log("main")[1]!.id, devHead] });
     expect(ids(repo, "main")).toEqual(["a1:1", "a2:600", "a3:3"]);
-    expect(docsEqual(repo.head("main").doc, repo.head("dev").doc)).toBe(true);
+    expect(sameDoc(repo.head("main").doc, repo.head("dev").doc)).toBe(true);
     expect(repo.compare("dev")).toMatchObject({ behind: 0, ahead: 0 });
     expect(code(() => repo.merge("dev", "bob"))).toBe("state"); // nothing new
     // Merging again brings only what's new: rows aren't made twice.
@@ -77,7 +77,7 @@ describe("merge and sync", () => {
     expect(repo.sync("dev", "ada").commit).toBeNull(); // up to date
     // The sync commit holds just main's changes, so it replays like any other.
     expect(repo.commitOps(s.commit!.id).length).toBeLessThan(6);
-    expect(docsEqual(new Repo(db).head("dev").doc, repo.head("dev").doc)).toBe(true);
+    expect(sameDoc(new Repo(db).head("dev").doc, repo.head("dev").doc)).toBe(true);
   });
 
   it("a merge syncs first when the parent has moved on", () => {
@@ -88,7 +88,7 @@ describe("merge and sync", () => {
     expect(m.sync).not.toBeNull();
     expect(m.merge.message).toBe("Ship it");
     expect(ids(repo, "main")).toEqual(["a1:1", "a2:2"]);
-    expect(docsEqual(repo.head("main").doc, repo.head("dev").doc)).toBe(true);
+    expect(sameDoc(repo.head("main").doc, repo.head("dev").doc)).toBe(true);
   });
 
   it("conflicts block a sync or merge until settled; mine is the branch", () => {
@@ -200,7 +200,7 @@ describe("merge and sync, at random", () => {
                 const m = repo.merge(st.branch, "ada", { resolutions });
                 seen.merge = (seen.merge ?? 0) + 1;
                 const parent = repo.branch(st.branch).parent!;
-                expect(docsEqual(repo.head(parent).doc, repo.head(st.branch).doc)).toBe(true);
+                expect(sameDoc(repo.head(parent).doc, repo.head(st.branch).doc)).toBe(true);
                 expect(m.merge.parents[1]).toBe(repo.branch(st.branch).head);
               }
             }
@@ -214,11 +214,11 @@ describe("merge and sync, at random", () => {
           // (heads and task views are moved along by ops, not rebuilt).
           const values = contents;
           for (const b of ["main", "dev", "feat"]) {
-            expect(docsEqual(fresh.head(b).doc, repo.head(b).doc)).toBe(true);
+            expect(sameDoc(fresh.head(b).doc, repo.head(b).doc)).toBe(true);
             expect(values(repo.head(b))).toEqual(values(fresh.head(b)));
           }
           if (repo.task(task.id).state === "open") {
-            expect(docsEqual(fresh.view(task.id).doc, repo.view(task.id).doc)).toBe(true);
+            expect(sameDoc(fresh.view(task.id).doc, repo.view(task.id).doc)).toBe(true);
             expect(values(repo.view(task.id))).toEqual(values(fresh.view(task.id)));
           }
         }

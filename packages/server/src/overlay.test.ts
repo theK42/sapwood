@@ -1,15 +1,15 @@
 // Open tasks shown over their branch's project (DESIGN §12.4): one project per branch, moved
 // between its head and its tasks by their ops.
 import { describe, expect, it } from "vitest";
-import { docsEqual, Sapwood } from "@thek42/sapwood-core";
+import { Sapwood } from "@thek42/sapwood-core";
 import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo } from "./repo.ts";
 
 function setup(opts: { overlayOps?: number } = {}) {
   const repo = new Repo(new Db(":memory:"), opts);
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   return repo;
 }
 
@@ -164,7 +164,7 @@ describe("tasks over their branch's project", () => {
     const own = Sapwood.fromDoc(mine);
     own.project.wb.idSalt = `${b.id}_`;
     own.project.apply(ops);
-    expect(docsEqual(repo.view(b.id).doc, own.doc)).toBe(true);
+    expect(sameDoc(repo.view(b.id).doc, own.doc)).toBe(true);
     expect(damage(repo.head("main"))).toBe(11);
     expect(repo.head("main").get("a1").speed).not.toBe(9);
     // Settled, it lands on the head's project.
@@ -193,7 +193,7 @@ describe("tasks over their branch's project", () => {
       expect(damage(repo.head("main"))).toBe(11);
       expect(() => repo.head("main").get("t1")).toThrow();
     }
-    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    expect(sameDoc(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
     // A task on it, over it.
     const e2 = repo.createTask("eng", "ada");
     repo.write(e2.id, "ada", (s) => s.set("t1", { speed: 8 }));
@@ -201,17 +201,17 @@ describe("tasks over their branch's project", () => {
     expect([repo.view(e2.id).get("t1").speed, repo.head("eng").get("t1").speed, damage(repo.head("main"))]).toEqual([8, 7, 11]);
     repo.land(e2.id, "ada");
     expect(repo.head("eng").get("t1").speed).toBe(8);
-    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    expect(sameDoc(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
     // Synced, then merged.
     repo.sync("eng", "ada");
     expect([damage(repo.head("eng")), repo.head("eng").get("t1").speed]).toEqual([11, 8]);
-    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    expect(sameDoc(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
     expect(() => repo.head("main").get("t1")).toThrow();
     repo.merge("eng", "ada");
     expect(repo.head("main")).toBe(main);
     expect(repo.head("main").get("t1").speed).toBe(8);
     expect(repo.head("eng")).toBe(main);
-    expect(docsEqual(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
+    expect(sameDoc(repo.head("eng").doc, repo.stateAt(repo.branch("eng").head))).toBe(true);
     expect(repo.at(repo.branch("eng").head)).toBe(main);
   });
 

@@ -5,7 +5,7 @@ import { Db } from "./db.ts";
 import { FakeGitHub } from "./fakegithub.ts";
 import { FakeOidc, ISSUER, type OidcPerson } from "./fakeoidc.ts";
 import { createApp } from "./http.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, SCHEMA } from "./fixtures.ts";
 import { oidcLogin } from "./oidc.ts";
 import { Repo } from "./repo.ts";
 
@@ -18,7 +18,7 @@ function setup(opts: { github?: boolean; signupRole?: "editor"; publicUrl?: stri
   const auth = new Auth(db, { signupRole: opts.signupRole ?? null });
   auth.addUser("ada", "admin", "test");
   auth.addUser("bob", "editor", "test");
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   const sso = new FakeOidc(opts.loginClaim ? { loginClaim: opts.loginClaim } : {});
   const gh = new FakeGitHub({ clientSecret: "shh" });
   const app = createApp(repo, auth, { oidc: sso.oidc, ...(opts.github ? { github: gh.github } : {}), ...(opts.publicUrl ? { publicUrl: opts.publicUrl } : {}) });

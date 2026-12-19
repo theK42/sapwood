@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { liveIds, Sapwood } from "@thek42/sapwood-core";
+import { liveIds } from "@thek42/sapwood-core";
 import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, SCHEMA } from "./fixtures.ts";
 import { indexAllCommits } from "./historyIndex.ts";
+import { defaultCore } from "./core.ts";
 import { Repo } from "./repo.ts";
 
 /** A project with a few commits landed: w1's damage set twice, w1 renamed, a2 changed. */
 function project() {
   const repo = new Repo(new Db(":memory:"), { snapshotEvery: 2 });
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   const land = (message: string, fn: (s: Served) => { ops: unknown[] }) => {
     const t = repo.createTask("main", "ada");
     repo.write(t.id, "ada", fn as never);
@@ -75,7 +76,7 @@ describe("history read on the branch's project, by the index (§8.7)", () => {
 
   it("gives what reading every commit gives: entities and cells, through renames and deletions, on a branch too", () => {
     const repo = new Repo(new Db(":memory:"), { snapshotEvery: 3 });
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     busy(repo, "main", "m");
     repo.createBranch("feat", "main", "ada");
     busy(repo, "feat", "f", "a2m");
@@ -98,7 +99,7 @@ describe("history read on the branch's project, by the index (§8.7)", () => {
 
   it("past HISTORY_OPS back, says how many older commits may have changed it, and reads them on request", () => {
     const repo = new Repo(new Db(":memory:"), { historyOps: 3 });
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     busy(repo, "main", "m");
     const near = repo.entityHistory("main", "w1");
     expect(near.changes.map((c) => c.commit.message)).toEqual(["m 6"]);
@@ -116,7 +117,7 @@ describe("history read on the branch's project, by the index (§8.7)", () => {
   it("indexes the commits from before the index as it indexes new ones", () => {
     const db = new Db(":memory:");
     const repo = new Repo(db, { snapshotEvery: 3 });
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     busy(repo, "main", "m");
     repo.createBranch("feat", "main", "ada");
     busy(repo, "feat", "f", "a2m");
@@ -126,7 +127,7 @@ describe("history read on the branch's project, by the index (§8.7)", () => {
     expect(k.length).toBeGreaterThan(30);
     db.run("DELETE FROM commit_keys");
     db.run("DELETE FROM commit_inverses");
-    indexAllCommits(db);
+    indexAllCommits(db, defaultCore());
     expect(keys()).toEqual(k);
     expect(inverses()).toEqual(inv);
   });

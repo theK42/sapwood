@@ -221,10 +221,11 @@ export function transformLoader(dir: string, opts: { confined?: boolean } = {}):
   };
 }
 
-const built = join(import.meta.dirname, "../../../rust/sapwood.node");
+/** Where the Rust core is: beside a bundle (the npm package's, from it or its chunks), or where `npm run rust` builds it. */
+const built = [join(import.meta.dirname, "sapwood.node"), join(import.meta.dirname, "../sapwood.node"), join(import.meta.dirname, "../../../rust/sapwood.node")];
 
-/** The Rust core from a file (the one `npm run rust` builds), or null if there's none. */
-export function loadRustCore(path = built): RustCore | null {
+/** The Rust core from a file (by default, where it's installed or built), or null if there's none. */
+export function loadRustCore(path = built.find((f) => existsSync(f)) ?? built[2]!): RustCore | null {
   const had = loaded.get(path);
   if (had) return had;
   if (!existsSync(path)) return null;

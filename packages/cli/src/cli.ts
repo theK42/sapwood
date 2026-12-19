@@ -7,8 +7,8 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { ApiError, MAX_ISSUES_PAGE, Sapwood, SAPWOOD_VERSION, type CellAddress, type EntityName, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type RetireReport, type VariantsJson, type ExperimentsJson, type ValidationJson } from "@thek42/sapwood-core";
-import { loadDefinitionFile, rustDefinitionFileDoc, rustProjectDoc, RustSapwood, writeTextSync, type Served } from "@thek42/sapwood-core/node";
+import { ApiError, MAX_ISSUES_PAGE, SAPWOOD_VERSION, type CellAddress, type EntityName, type IssuesQuery, type JsonValue, type MoveReport, type Patch, type RetireReport, type VariantsJson, type ExperimentsJson, type ValidationJson } from "@thek42/sapwood-core";
+import { rustDefinitionFileDoc, rustProjectDoc, RustSapwood, writeTextSync, type Served } from "@thek42/sapwood-core/node";
 import { LocalBackend, type Backend, type Written } from "./backend.ts";
 import { Client, configPath, enc, readConfig, RemoteBackend, ServerError, serverUrl, writeConfig, type Config, type Fetch, type ReadAt, type TaskJson } from "./remote.ts";
 import { findProject, loadProjectFile, PROJECT_FILE, rustCore, saveProjectFile } from "./store.ts";
@@ -295,11 +295,8 @@ async function command(argv: string[], io: Io): Promise<number> {
       const sample = io.sample ?? SOURCE_SAMPLE();
       const schemaText = p.values.sample ? read(join(sample, "schema.yaml")) : p.values.schema === undefined ? "" : read(p.values.schema);
       const from = p.values.sample ? join(sample, "project.yaml") : p.values.from === undefined ? null : resolve(io.cwd, p.values.from as string);
-      const s: Served = rustCore
-        ? new RustSapwood(rustCore, from === null ? rustProjectDoc(rustCore, schemaText, { sheets: [] }, { checked: true }) : rustDefinitionFileDoc(rustCore, schemaText, from))
-        : from === null
-        ? Sapwood.loadChecked(schemaText, { sheets: [] })
-        : loadDefinitionFile(schemaText, from);
+      const core = rustCore();
+      const s: Served = new RustSapwood(core, from === null ? rustProjectDoc(core, schemaText, { sheets: [] }, { checked: true }) : rustDefinitionFileDoc(core, schemaText, from));
       mkdirSync(dirname(file), { recursive: true });
       saveProjectFile(file, s);
       const v = s.validate({ limit: 0 });

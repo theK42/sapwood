@@ -34,7 +34,7 @@ jobs:
       - run: node packages/sapwood/check.ts
 
   # The Rust core (docs/rust-core.md): its own tests, as WebAssembly, and against the TypeScript
-  # one. The web app runs it as WebAssembly; a server, only when told to (serve --rust).
+  # one. The web app runs it as WebAssembly; the server, the CLI and MCP through its Node binding.
   rust:
     runs-on: ubuntu-latest
     steps:
@@ -61,19 +61,6 @@ jobs:
       - run: node --expose-gc packages/core/bench/rust.engine.bench.ts 50000
       - run: node --expose-gc packages/core/bench/rust.project.bench.ts 50000
       - run: node --expose-gc packages/core/bench/rust.reads.bench.ts 50000
-      # The server with the Rust core answering reads of branches (docs/rust-core.md, step 4), and checking them.
-      - run: npx vitest run packages/server/src/rustreads.test.ts packages/server/src/http.test.ts
-        env:
-          SAPWOOD_RUST: "1"
-          SAPWOOD_RUST_READS: "on"
-      - run: npx vitest run packages/server/src/http.test.ts
-        env:
-          SAPWOOD_RUST_READS: check
-      # The server's tests with the Rust core holding every project (step 5: serve --rust on).
-      - run: npx vitest run packages/server
-        env:
-          SAPWOOD_RUST: "1"
-          SAPWOOD_CORE: rust
 
   image:
     needs: [check, rust]

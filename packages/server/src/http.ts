@@ -15,7 +15,7 @@ import { Hono, type Context } from "hono";
 import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  ApiError, checkOps, docToJson, ExportNeedsPlugins, ExportPluginError, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, readByName, ROWS_PAGE, Sapwood, type ReadArgs, type ReadName, type SearchLimits,
+  ApiError, checkOps, ExportNeedsPlugins, ExportPluginError, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, type ReadArgs, type ReadName, type SearchLimits,
   type ApiErrorCode, type EntityName, type ExportFile, type JsonValue, type Patch,
   type RuleDef,
   type ExperimentState,
@@ -27,18 +27,15 @@ import { oauthRoutes } from "./oauth.ts";
 import type { GitHub } from "./github.ts";
 import type { Oidc } from "./oidc.ts";
 import type { Background } from "./background.ts";
-import type { RustFile, RustReads } from "./rustreads.ts";
 import { DIFF_LIMIT, RepoError, type Repo, type Resolutions, type TaskInfo, type TaskState } from "./repo.ts";
 
 type Env = { Variables: { me: Principal; token: string; byCookie: boolean; free: () => Promise<void> } };
 type C = Context<Env>;
 
 interface Place {
-  /** Its project, of either core. At a branch's head, it's got ready as it's asked for: not at all if the Rust core answers. */
+  /** Its project. At a branch's head, it's got ready as it's asked for. */
   readonly s: Served;
   branch: string;
-  /** At a branch's head, which the Rust core may answer for (rustreads.ts). */
-  head?: true;
   files(allowInvalid: boolean, skipPlugins: boolean): Promise<SentFile[]>;
   /** At a task: the task, as it is once read (a read can rebase it). */
   task?: TaskInfo;
@@ -86,8 +83,6 @@ export interface AppOptions {
    * this one): one request, as the token's owner, with this server's API in-process.
    */
   mcp?: McpHost;
-  /** Reads of branches' heads by the Rust core, or checked with it (docs/rust-core.md). */
-  rust?: RustReads;
 }
 
 export type McpHost = (req: Request, token: string, ctx: { base: string; api: (url: string, init?: RequestInit) => Promise<Response> }) => Promise<Response>;
@@ -720,12 +715,6 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
 
   if (opts.web) serveWeb(app, opts.web);
 
-  /** What the Rust core is doing here, for those running the server (docs/rust-core.md): `{mode: "off"}`, or RustStatus. */
-  app.get("/api/rust", (c) => {
-    demand(c.get("me"), "admin");
-    return c.json(opts.rust ? opts.rust.status() : { mode: "off" });
-  });
-
   reads(app, "/api/branches/:b", repo.background, (c) => {
     const branch = c.req.param("b")!;
     may(c, "viewer", "read", branch);
@@ -734,10 +723,9 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
         return repo.head(branch);
       },
       branch,
-      head: true,
       files: (any, plain) => repo.headExport(branch, any, plain),
     };
-  }, opts.rust);
+  });
   reads(app, "/api/tasks/:t", repo.background, (c) => {
     const t = task(c);
     may(c, "viewer", "read", t.branch);
@@ -764,54 +752,20 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
 /** How long a cell search runs before letting other requests in. */
 const SEARCH_SLICE_MS = 20;
 
-function reads(app: Hono<Env>, prefix: string, background: Background, place: (c: C) => Place, rust?: RustReads): void {
+function reads(app: Hono<Env>, prefix: string, background: Background, place: (c: C) => Place): void {
   /** Run a long validation that's due in the background; the event stream says when it's done. */
   const want = (p: Place) => (background.want(p.s), p.watch?.());
-  const due = (r: unknown): boolean => (Array.isArray(r) ? r.some(due) : typeof r === "object" && r !== null && "validating" in r && !!r.validating);
-  /**
-   * A read that either core answers: Rust's copy of a branch's head if it's to and can, else
-   * this one (`here`: readByName unless it says otherwise), which Rust may be asked the same as
-   * to check. One that needs a long validation says how far it has got, and has it run.
-   */
-  const answer = async (c: C, name: ReadName, args: ReadArgs, here: (p: Place) => unknown = (p) => (p.s instanceof RustSapwood ? p.s.read(name, args as Record<string, unknown>) : readByName(p.s as Sapwood, name, args))): Promise<Response> => {
-    const r = await byRust(c, name, args);
-    if (r) return c.body(r as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
-    const p = place(c);
-    const v = checked(p, name, args, () => here(p));
-    if (due(v)) want(p);
-    return c.json(v as JsonValue, name === "validate" && due(v) ? 202 : 200);
-  };
-  /** Rust's answer, as JSON, if it's the one to give it: a refusal is thrown as here. */
-  const byRust = async (c: C, name: ReadName, args: ReadArgs): Promise<Uint8Array | null> => {
-    const p = place(c);
-    if (p.s instanceof RustSapwood) {
-      // The Rust core's project: read off Node's thread.
-      const r = await p.s.ask(name, args as Record<string, unknown>);
-      if (isRefusal(r)) throw new ApiError(r.code as ApiErrorCode, r.message);
-      return r;
-    }
-    if (rust?.mode !== "on" || !p.head) return null;
-    const r = await rust.ask(p.branch, name, args);
-    if (r && isRefusal(r)) throw new ApiError(r.code as ApiErrorCode, r.message);
-    if (!r) await background.free(); // what's read here waits its turn again
+  /** A read, as JSON, by the Rust core off Node's thread: a refusal is thrown as an ApiError. */
+  const ask = async (c: C, name: ReadName, args: ReadArgs): Promise<Uint8Array> => {
+    const r = await (place(c).s as RustSapwood).ask(name, args as Record<string, unknown>);
+    if (isRefusal(r)) throw new ApiError(r.code as ApiErrorCode, r.message);
     return r;
   };
-  /** An answer given here, which Rust is asked too if it's to be checked. */
-  const checked = <T>(p: Place, name: ReadName, args: ReadArgs, read: () => T): T => {
-    const check = rust?.mode === "check" && p.head ? rust : undefined;
-    try {
-      const v = read();
-      if (check && !due(v)) check.check(p.branch, name, args, JSON.stringify(v));
-      return v;
-    } catch (e) {
-      if (check && e instanceof ApiError) check.check(p.branch, name, args, { code: e.code, message: e.message });
-      throw e;
-    }
-  };
+  const answer = async (c: C, name: ReadName, args: ReadArgs): Promise<Response> => c.body((await ask(c, name, args)) as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
   /** The whole document (DocJson), for a client that keeps its own copy; at a task, with the task. */
   app.get(`${prefix}/doc`, (c) => {
     const p = place(c);
-    return c.json({ doc: (p.s instanceof RustSapwood ? JSON.parse(p.s.state.json()) : docToJson(p.s.doc)) as JsonValue, ...(p.task ? { task: p.task } : {}) });
+    return c.json({ doc: JSON.parse((p.s as RustSapwood).state.json()) as JsonValue, ...(p.task ? { task: p.task } : {}) });
   });
   /**
    * What the web app reads of a large project, rather than the whole document (DESIGN §12.4
@@ -822,20 +776,11 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    * the background.
    */
   app.get(`${prefix}/outline`, async (c) => {
-    const r = await byRust(c, "outline", { shape: c.req.query("shape") ?? "" });
+    const r = await ask(c, "outline", { shape: c.req.query("shape") ?? "" });
     const p = place(c);
-    // At a task, with the task (as below).
-    if (r && p.task) return c.json({ ...(JSON.parse(Buffer.from(r).toString()) as Record<string, JsonValue>), task: p.task as unknown as JsonValue });
-    if (r) return c.body(r as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
-    const o = p.s.outline();
-    if (!("validating" in o.validation)) checked(p, "outline", {}, () => o);
-    if ("validating" in o.validation) want(p);
-    // Its shape named by a hash; left out if the client has it (`?shape=`): a head and its tasks, and most edits, share one.
-    const { doc, ...counts } = o;
-    const shape = createHash("sha256").update(JSON.stringify(doc)).digest("base64url").slice(0, 22);
-    const sent = c.req.query("shape") === shape ? { ...counts, shape } : { ...counts, doc, shape };
-    // At a task, the task: its revision is what the client's edits by position were made on.
-    return c.json({ ...sent, ...(p.task ? { task: p.task } : {}) });
+    // At a task, with the task: its revision is what the client's edits by position were made on.
+    if (p.task) return c.json({ ...(JSON.parse(Buffer.from(r).toString()) as Record<string, JsonValue>), task: p.task as unknown as JsonValue });
+    return c.body(r as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
   });
   app.get(`${prefix}/sheets/:sheet/rows`, (c) =>
     answer(c, "rows", { sheet: c.req.param("sheet")!, from: Number(c.req.query("from") ?? 0), count: Number(c.req.query("count") ?? ROWS_PAGE) }),
@@ -906,20 +851,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const n = limit === undefined ? undefined : Number(limit);
     if (n !== undefined && (!Number.isInteger(n) || n < 0)) throw new ApiError("bad-value", "limit must be a whole number");
     const args = { query: c.req.query("q") ?? "", limit: n };
-    const found = await byRust(c, "searchCells", args);
-    if (found) return c.body(found as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
-    const scan = place(c).s.cellSearch(args.query, n);
-    let from = performance.now();
-    for (;;) {
-      const r = scan.next();
-      if (r.done) return c.json(checked(place(c), "searchCells", args, () => r.value));
-      if (performance.now() - from < SEARCH_SLICE_MS) continue;
-      await new Promise((go) => setImmediate(go));
-      await background.free();
-      if (c.req.raw.signal.aborted) return c.body(null, 204);
-      place(c);
-      from = performance.now();
-    }
+    return answer(c, "searchCells", args);
   });
   /** The form of the entity on a row, by the row's ID: null when the row isn't an entity's. */
   app.get(`${prefix}/sheets/:sheet/rows/:row/form`, (c) => answer(c, "formAt", { sheet: c.req.param("sheet")!, row: c.req.param("row")! }));
@@ -1003,7 +935,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    */
   app.get(`${prefix}/validate`, (c) => {
     const q = issuesQuery(c.req.query());
-    return answer(c, "validate", { ...q }, (p) => (c.req.query("wait") === "1" ? p.s.validate(q) : p.s.tryValidate(q)));
+    return answer(c, "validate", { ...q });
   });
   /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). While a long validation is due, how far it has got, unless `&wait=1` (then it waits for it); so too the move routes below. */
   app.get(`${prefix}/wizard-preview`, (c) => {
@@ -1101,20 +1033,13 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
   /** Where a row is now, 0-based, by its ID: `{ row }`, null once it's gone. */
   app.get(`${prefix}/sheets/:sheet/rows/:row/pos`, async (c) => {
     const args = { sheet: c.req.param("sheet")!, row: c.req.param("row")! };
-    const r = await byRust(c, "rowPos", args);
-    const p = place(c);
-    return c.json({ row: r ? (JSON.parse(Buffer.from(r).toString()) as number | null) : checked(p, "rowPos", args, () => p.s.rowPos(args.sheet, args.row)) });
+    const r = await ask(c, "rowPos", args);
+    return c.json({ row: JSON.parse(Buffer.from(r).toString()) as number | null });
   });
   /** The export's files (§10), each with the ETag its download will carry. */
   const exported = async (c: C): Promise<Sent[]> => {
     const opts = { allowInvalid: c.req.query("allowInvalid") === "1", skipPlugins: c.req.query("skipPlugins") === "1" };
-    const p = place(c);
-    const byIt = rust?.mode === "on" && p.head ? await rust.export(p.branch, opts) : null;
-    if (byIt) return byIt;
-    if (rust?.mode === "on" && p.head) await background.free();
-    const files = await p.files(opts.allowInvalid, opts.skipPlugins);
-    if (rust?.mode === "check" && p.head) rust.checkExport(p.branch, opts, files);
-    return files;
+    return place(c).files(opts.allowInvalid, opts.skipPlugins);
   };
   app.get(`${prefix}/export`, async (c) => {
     const files = await exported(c);
@@ -1203,8 +1128,8 @@ function revOf(b: Record<string, unknown>): { rev?: number } {
   return { rev: b.rev as number };
 }
 
-/** An exported file to send: its text in parts, as UTF-8, whichever core made it. */
-type Sent = RustFile;
+/** An exported file to send: its text in parts, as UTF-8. */
+type Sent = SentFile;
 const etag = (f: Sent): string => `"${f.sha256}"`;
 const matches = (header: string | undefined, tag: string): boolean => header !== undefined && (header.trim() === "*" || header.split(",").some((t) => t.trim().replace(/^W\//, "") === tag));
 

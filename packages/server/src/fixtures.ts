@@ -1,8 +1,8 @@
-// A small project for the server's tests, and the Rust core to read it with.
+// A small project for the server's tests, and helpers for them.
 
-import { loadRustCore, type Served } from "@thek42/sapwood-core/node";
-import type { Repo } from "./repo.ts";
-import { RustReads, type RustMode } from "./rustreads.ts";
+import { docLines, type Doc, type ProjectDef } from "@thek42/sapwood-core";
+import { loadRustCore, RustSapwood, rustProjectDoc, type RustCore, type RustDoc, type Served } from "@thek42/sapwood-core/node";
+import type { State } from "./core.ts";
 
 export const SCHEMA = `
 types:
@@ -30,24 +30,31 @@ sheets:
       - [.lives, 3]
 `;
 
-/**
- * The Rust core's reads for an app under test, if $SAPWOOD_RUST_READS asks for them, as CI's
- * Rust job does: `on`, it answers them all; `check`, a difference fails the test run.
- */
-export function rustReads(repo: Repo): { rust?: RustReads } {
-  const mode = process.env.SAPWOOD_RUST_READS as RustMode | undefined;
-  if (!mode) return {};
-  const core = loadRustCore();
-  if (!core) throw new Error("The Rust core isn't built: npm run rust");
-  const log = (line: string): void => {
-    throw new Error(line);
-  };
-  return { rust: new RustReads(repo, { mode, core, wait: true, log }) };
-}
-
-/** Everything a project holds, read as either core gives it: each type's entities, inactive ones too, and each singleton. */
+/** Everything a project holds, as the core gives it: each type's entities, inactive ones too, and each singleton. */
 export function contents(s: Served): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [name, t] of s.resolved.types) out[name] = t.def.singleton ? s.singleton(name) : s.query(name, { inactive: true });
   return out;
 }
+
+/** The Rust core, as the server's tests run it. */
+export function rust(): RustCore {
+  const core = loadRustCore();
+  if (!core) throw new Error("The Rust core isn't built: npm run rust");
+  return core;
+}
+
+/** A new project, as `init` makes one: `.state` is its document, for Repo.init. */
+export const load = (schemaYaml: string, def: ProjectDef | string, salt = ""): RustSapwood => new RustSapwood(rust(), rustProjectDoc(rust(), schemaYaml, def), salt);
+
+/** A document as the Rust core holds it, from any form a test has one in. */
+export function rustDocOf(x: Served | State | Doc | RustDoc): RustDoc {
+  if (x instanceof RustSapwood) return x.state;
+  if ("lines" in x && typeof x.lines === "function") return x as RustDoc;
+  const r = (x as { r?: RustDoc }).r;
+  if (r) return r;
+  return rust().Doc.fromLines([...docLines(x as Doc)]);
+}
+
+/** Whether two documents are the same, whatever forms they're in. */
+export const sameDoc = (a: Served | State | Doc | RustDoc, b: Served | State | Doc | RustDoc): boolean => rustDocOf(a).same(rustDocOf(b));

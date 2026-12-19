@@ -5,8 +5,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { docFromAnyLines, docsEqual, Sapwood, SAPWOOD_VERSION, type TransformLoader } from "@thek42/sapwood-core";
-import { definitionFileDoc, loadRustCore, readLinesSync, rustDefinitionFileDoc, rustProjectDoc, transformLoader } from "@thek42/sapwood-core/node";
+import { SAPWOOD_VERSION, type TransformLoader } from "@thek42/sapwood-core";
+import { loadRustCore, rustDefinitionFileDoc, rustProjectDoc, transformLoader, type RustCore } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -14,8 +14,7 @@ import { Oidc, type OidcConfig } from "./oidc.ts";
 import { Events } from "./events.ts";
 import { createApp, listen, type AppOptions, type McpHost } from "./http.ts";
 import { Repo, RepoError } from "./repo.ts";
-import { RustReads } from "./rustreads.ts";
-import { rustCore, typescriptCore } from "./core.ts";
+import { rustCore } from "./core.ts";
 
 export interface AdminIo {
   cwd: string;
@@ -44,19 +43,14 @@ const HELP = `Usage: sapwood-server <command> [options]
   token <login> --name <name> [--role <r>] [--read-only] [--no-land] [--branch <b>]… [--expires <date>]
                          Make a personal access token; it is shown once
   serve [--port <n>] [--host <h>] [--url <public url>] [--web <dir>] [--plugins <dir>]
-        [--rust <off|on|check>] [--rust-core <file>]
+        [--rust-core <file>]
                          Serve the HTTP API and the web app (default 127.0.0.1:8417, or
                          $PORT and $SAPWOOD_HOST); the web app is packages/web/dist unless
                          --web says otherwise. Export plugins the schema names are run from
                          --plugins (or $SAPWOOD_PLUGINS): a folder with them installed, as
                          packages in its node_modules or as files in it; nothing outside it.
-                         --rust (or $SAPWOOD_RUST_READS) tries the Rust core: on, it holds
-                         every project in place of this one, and reads them on other threads;
-                         check, it's asked the same reads of branches as this one answers,
-                         and differences are logged and listed at /api/rust (taking the
-                         memory of a second copy of each branch read).
-                         --rust-core (or $SAPWOOD_RUST_CORE) is its file, if not where
-                         npm run rust builds it. On a database with no project, and with
+                         --rust-core (or $SAPWOOD_RUST_CORE) is the Rust core's file, if not
+                         where it's installed or npm run rust builds it. On a database with no project, and with
                          $SAPWOOD_INIT_ADMIN set (a login), it starts one first:
                          empty, or the KRBSG sample with $SAPWOOD_INIT_PROJECT=krbsg
   backup <file> [--verify]
@@ -96,6 +90,13 @@ const BACKUPS_DOC = "https://github.com/theK42/sapwood/blob/main/docs/HOSTING.md
 
 class Usage extends Error {}
 
+/** The Rust core, from its file if given, else where it's installed or built. */
+function theCore(path?: string): RustCore {
+  const core = loadRustCore(path);
+  if (!core) throw new Usage(`The Rust core isn't ${path === undefined ? "built: npm run rust in the Sapwood folder" : `at ${path}`}`);
+  return core;
+}
+
 /**
  * Check a backup against the database it was copied from: SQLite's integrity check on the copy,
  * then every branch's head in the copy read in full and compared with the same commit read from
@@ -111,7 +112,7 @@ function verifyBackup(live: Db, path: string): string {
     const branches = mine.branches(true);
     for (const b of branches) {
       if (!live.one("SELECT 1 FROM commits WHERE id = ?", b.head)) throw new Error(`The copy's ${b.name} is at commit ${b.head}, which the database doesn't have`);
-      if (!docsEqual(mine.stateAt(b.head), theirs.stateAt(b.head))) throw new Error(`The copy's ${b.name} at commit ${b.head} reads differently from the database's`);
+      if (!mine.state(b.head).same(theirs.state(b.head))) throw new Error(`The copy's ${b.name} at commit ${b.head} reads differently from the database's`);
     }
     const n = (table: string) => copy.one<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)!.n;
     return `Checked the copy: it reads, and its ${branches.length === 1 ? "branch matches" : `${branches.length} branches match`} the database (${n("commits")} commits, ${n("tasks")} tasks, ${n("users")} users).`;
@@ -189,24 +190,15 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       if (sources > 1) throw new Usage("Pass one of --doc, --sample, or --schema and --from");
       // Only the document is stored: a rows file's project isn't built (at millions of rows it
       // would cost gigabytes for nothing).
-      // By the Rust core where it's built.
-      const rust = loadRustCore();
+      const rust = theCore();
       const schemaText = () => (p.values.schema === undefined ? "" : read(p.values.schema));
-      const doc = rust
-        ? p.values.sample
-          ? rustProjectDoc(rust, ...sample(io.files))
-          : p.values.doc !== undefined
-          ? rust.Doc.readSync(resolve(io.cwd, p.values.doc as string))
-          : p.values.from === undefined
-          ? rustProjectDoc(rust, schemaText(), { sheets: [] }, { checked: true })
-          : rustDefinitionFileDoc(rust, schemaText(), resolve(io.cwd, p.values.from as string))
-        : p.values.sample
-        ? Sapwood.load(...sample(io.files)).doc
+      const doc = p.values.sample
+        ? rustProjectDoc(rust, ...sample(io.files))
         : p.values.doc !== undefined
-        ? Sapwood.fromDoc(docFromAnyLines(readLinesSync(resolve(io.cwd, p.values.doc as string)))).doc
+        ? rust.Doc.readSync(resolve(io.cwd, p.values.doc as string))
         : p.values.from === undefined
-        ? Sapwood.loadChecked(schemaText(), { sheets: [] }).doc
-        : definitionFileDoc(schemaText(), resolve(io.cwd, p.values.from as string));
+        ? rustProjectDoc(rust, schemaText(), { sheets: [] }, { checked: true })
+        : rustDefinitionFileDoc(rust, schemaText(), resolve(io.cwd, p.values.from as string));
       const db = open(p.values);
       try {
         const repo = new Repo(db);
@@ -283,7 +275,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
     }
 
     case "serve": {
-      const p = parse(rest, { port: { type: "string" }, host: { type: "string" }, url: { type: "string" }, web: { type: "string" }, plugins: { type: "string" }, rust: { type: "string" }, "rust-core": { type: "string" } });
+      const p = parse(rest, { port: { type: "string" }, host: { type: "string" }, url: { type: "string" }, web: { type: "string" }, plugins: { type: "string" }, "rust-core": { type: "string" } });
       const port = Number(p.values.port ?? io.env.PORT ?? 8417);
       if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Usage(`Not a port: ${p.values.port}`);
       const hostname = (p.values.host as string | undefined) ?? io.env.SAPWOOD_HOST ?? "127.0.0.1";
@@ -333,14 +325,10 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
         if (!existsSync(dir)) throw new Usage(`No plugins folder ${dir}`);
         plugins = transformLoader(dir, { confined: true });
       }
-      const mode = (p.values.rust as string | undefined) ?? io.env.SAPWOOD_RUST_READS ?? "off";
-      if (mode !== "off" && mode !== "on" && mode !== "check") throw new Usage(`--rust is off, on or check (got ${mode})`);
       const corePath = (p.values["rust-core"] as string | undefined) ?? io.env.SAPWOOD_RUST_CORE;
-      const core = mode === "off" ? null : loadRustCore(corePath === undefined ? undefined : resolve(io.cwd, corePath));
-      if (mode !== "off" && !core) throw new Usage(`The Rust core isn't ${corePath === undefined ? "built: npm run rust in the Sapwood folder" : `at ${corePath}`}`);
+      const core = theCore(corePath === undefined ? undefined : resolve(io.cwd, corePath));
       const db = open(p.values);
-      // On, the Rust core holds every project (core.ts); check, this one does and Rust's reads are compared.
-      const repo = new Repo(db, { ...(plugins ? { plugins } : {}), core: mode === "on" ? rustCore(core!) : typescriptCore });
+      const repo = new Repo(db, { ...(plugins ? { plugins } : {}), core: rustCore(core) });
       if (!repo.initialized && io.env.SAPWOOD_INIT_ADMIN) {
         // First start on a host with no shell (a container): set up from the environment.
         const kind = io.env.SAPWOOD_INIT_PROJECT ?? "empty";
@@ -349,7 +337,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
           throw new Usage(`$SAPWOOD_INIT_PROJECT is empty or krbsg (got ${kind})`);
         }
         const [schemaYaml, def] = kind === "krbsg" ? sample(io.files) : ["", { sheets: [] }];
-        const doc = core ? rustProjectDoc(core, schemaYaml, def) : Sapwood.load(schemaYaml, def).doc;
+        const doc = rustProjectDoc(core, schemaYaml, def);
         const u = new Auth(db).addUser(io.env.SAPWOOD_INIT_ADMIN, "admin", "sapwood-server");
         const c = repo.init(doc, u.login);
         io.out(`Started the project on main (commit ${c.id}, ${kind === "krbsg" ? "the KRBSG sample" : "empty"}), with ${u.login} as Admin.`);
@@ -365,8 +353,7 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
       }
       const auth = new Auth(db, { signupRole: signup ? (signup as Role) : null });
       const events = new Events(repo, auth);
-      const rust = core && mode === "check" ? new RustReads(repo, { mode, core }) : null;
-      const server = listen(createApp(repo, auth, { ...options, events, ...(rust ? { rust } : {}) }), { port, hostname });
+      const server = listen(createApp(repo, auth, { ...options, events }), { port, hostname });
       io.out(`Serving the Sapwood API on http://${hostname}:${port}/api`);
       io.out(web !== null ? `The web app is on http://${hostname}:${port}/` : "The web app isn't built, so only the API is served: run npm run build:web in the Sapwood folder.");
       if (options.oidc) io.out(`Single sign-on is on, as ${options.oidc.name}, with ${options.oidc.issuer}: the web, and sapwood login if it allows the device grant.`);
@@ -376,7 +363,6 @@ function admin(argv: string[], io: AdminIo): number | { close(): void } {
           : `GitHub sign-in is on: sapwood login${options.github!.clientSecret ? ", and the web" : " (the web needs $SAPWOOD_GITHUB_CLIENT_SECRET too)"}.`,
       );
       if ((clientId || options.oidc) && auth.signupRole) io.out(`Sign-up is open: anyone who signs in becomes a ${auth.signupRole}.`);
-      if (mode !== "off") io.out(mode === "on" ? "The Rust core holds the projects (--rust on)." : "The Rust core checks reads of branches (--rust check): differences are logged, and listed at /api/rust.");
       if (io.env.SAPWOOD_BACKUP) io.out(`Backups: ${io.env.SAPWOOD_BACKUP}.`);
       else io.out(`No backups are set up: sapwood-server backup makes one, or the Docker image can replicate with Litestream (${BACKUPS_DOC}). Set $SAPWOOD_BACKUP once they're in hand.`);
       return {

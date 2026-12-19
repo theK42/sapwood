@@ -1,5 +1,5 @@
 // Branches, commits and tasks (DESIGN §8.3–8.7), stored in the database (db.ts) and
-// kept in memory as `Sapwood` projects: one for the root branch's head, shared by its open
+// kept in memory as projects of the Rust core: one for the root branch's head, shared by its open
 // tasks and the branches forked from it, each shown on it by ops (DESIGN §12.4); and one of
 // its own for a branch or task too far from it to show that way.
 //
@@ -10,15 +10,15 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  ApiError, cellHistoryKeys, conflictId, entityHistoryKey, HISTORY_ALL, restoreChecks, Sapwood,
+  ApiError, cellHistoryKeys, conflictId, entityHistoryKey, HISTORY_ALL,
   type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportOptions, type HistoryStep, type TransformLoader, type Op, type Side, type ValidatingJson, type ValidationJson,
 } from "@thek42/sapwood-core";
-import { RustSapwood, sentFiles, type RustDoc, type SentFile, type Served } from "@thek42/sapwood-core/node";
+import { RustSapwood, type RustDoc, type SentFile, type Served } from "@thek42/sapwood-core/node";
 import { defaultCore, type Core, type Resolutions, type State } from "./core.ts";
 import { now, type Db } from "./db.ts";
 import { Background } from "./background.ts";
 import { writeHistoryKeys } from "./historyIndex.ts";
-import { hasChecks, hasSnapshot, readState, readValues, writeSnapshot, writeValues } from "./snapshots.ts";
+import { hasSnapshot, readState, writeSnapshot } from "./snapshots.ts";
 
 export type RepoErrorCode = "not-found" | "exists" | "conflict" | "invalid" | "state" | "bad-request" | "forbidden" | "upstream" | "stale";
 
@@ -754,9 +754,7 @@ export class Repo {
    */
   exportOf(s: Served, opts: ExportOptions): Promise<SentFile[]> {
     try {
-      if (s instanceof RustSapwood) return s.exportFiles(opts, this.plugins);
-      const ts = s as Sapwood;
-      return this.plugins ? ts.exportWith(this.plugins, opts).then(sentFiles) : Promise.resolve(sentFiles(ts.export(opts)));
+      return (s as RustSapwood).exportFiles(opts, this.plugins);
     } catch (e) {
       return Promise.reject(e);
     }
@@ -1270,7 +1268,6 @@ export class Repo {
     this.stuck.delete(id);
     if (!this.atNewHead(b.name, s, [])) this.keep(b.name, { commit: commit.id, s, read: Date.now(), cost: was?.s === s ? was.cost : this.lastCost, exports: new Map(), at: [] });
     this.remember(commit.id, this.core.stateOf(s)); // a copy: the project's own goes on changing
-    if (s instanceof Sapwood && hasSnapshot(this.db, commit.id)) writeValues(this.db, commit.id, s.project); // the head's project is at it: save its values with it
     const out: Landed = { commit, dropped: dropped.map((c) => conflictJson(c)) };
     if (undone.length) out.carried = { task: next === null ? null : this.task(next), redo: redo.changes.length, dropped: redo.dropped.map((c) => conflictJson(c, s)) };
     return out;
@@ -1422,13 +1419,6 @@ export class Repo {
       const entry: HeadEntry = { commit: head, s, read: Date.now(), cost: (this.lastCost = performance.now() - from), exports: new Map(), at: [] };
       this.keep(branch, entry);
       if (!this.docs.has(head)) this.remember(head, this.core.stateOf(s)); // so the next commit's inverse can be stored
-      // Built with no checks saved: validated in the background, and its checks saved with the
-      // snapshot it's at, if it's still there (and showing its head) by then.
-      this.background.want(entry.s, {
-        done: () => {
-          if (entry.s instanceof Sapwood && this.db.open && this.heads.get(branch) === entry && entry.at.length === 0 && hasSnapshot(this.db, entry.commit) && !hasChecks(this.db, entry.commit)) writeValues(this.db, entry.commit, entry.s.project);
-        },
-      });
       h = entry;
     }
     return h;
@@ -1496,34 +1486,11 @@ export class Repo {
     return r;
   }
 
-  /**
-   * A project at a commit, built at its nearest snapshot from the values and checks saved with
-   * it (saving the values, if it has none, for next time), then brought forward by the commits
-   * since: the values spare working out every formula, the checks reading every row to
-   * validate (DESIGN §12.4 steps 3 and 4). Past MOVE_OPS since, built from the commit's
-   * document.
-   */
+  /** A project at a commit, from its document (`state`). */
   private build(id: string): Served {
-    if (this.core.name !== "typescript") return this.core.project(this.state(id)); // nothing saved with snapshots to start from
-    const chain: string[] = [];
-    let c: string | null = id;
-    while (c !== null && !hasSnapshot(this.db, c)) {
-      chain.push(c);
-      c = this.commitRow(c).parent;
-    }
-    if (c === null) return Sapwood.fromDoc(this.state(id).doc()); // (which says what's wrong)
-    const ops: Op[] = [];
-    for (const x of chain.reverse()) {
-      for (const op of this.commitOps(x)) ops.push(op);
-      if (ops.length > MOVE_OPS) return Sapwood.fromDoc(this.state(id).doc());
-    }
-    const saved = readValues(this.db, c);
-    const s = Sapwood.fromDoc(this.state(c).doc(), saved?.values);
-    if (saved?.checks) restoreChecks(s.project, saved.checks);
-    if (!saved) writeValues(this.db, c, s.project, { checks: false }); // the checks once validated (headEntry)
-    if (ops.length) s.advance(ops);
-    return s;
+    return this.core.project(this.state(id));
   }
+
 
   /**
    * Put a branch's project, at its head, at `steps` over it: the steps it's at already are

@@ -2,13 +2,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { docFromJson, docsEqual, Project, Sapwood } from "@thek42/sapwood-core";
+import { docFromJson, Project, Sapwood } from "@thek42/sapwood-core";
 import { Auth, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { createApp } from "./http.ts";
 import { Repo, type RepoOptions } from "./repo.ts";
 import { transformLoader } from "@thek42/sapwood-core/node";
-import { PROJECT, rustReads, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 
 function setup(opts: RepoOptions = {}) {
   const db = new Db(":memory:");
@@ -17,8 +17,8 @@ function setup(opts: RepoOptions = {}) {
   auth.addUser("Ada", "admin", "test");
   auth.addUser("bob", "editor", "test");
   auth.addUser("vic", "viewer", "test");
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
-  const app = createApp(repo, auth, rustReads(repo));
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
+  const app = createApp(repo, auth);
   const tokenFor = (login: string, scopes: Scopes = {}) => auth.createToken(login, { name: "test", scopes }, "test").token;
   /** A client for one token: `call("POST /api/…", body)` gives the status and the JSON (or text) back. */
   const as = (token: string) => async (route: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -332,7 +332,7 @@ describe("the HTTP API", () => {
       return { p, rev: r.task.rev as number };
     };
     let { p, rev } = await load();
-    const same = async () => docsEqual(docFromJson((await bob(`GET /api/tasks/${id}/doc`)).json.doc), p.doc);
+    const same = async () => sameDoc(docFromJson((await bob(`GET /api/tasks/${id}/doc`)).json.doc), p.doc);
     const weapons = p.sheetId("Weapons");
     // Edits made here, then sent: the server ends up with the same document.
     for (const e of [p.set(weapons, "C1", "12"), p.insert(weapons, "row", 3), p.set(weapons, "A3", "Weapon"), p.set(weapons, "B3", "w3"), p.set(weapons, "C3", "=C1+1")]) {
@@ -410,7 +410,7 @@ describe("the HTTP API", () => {
     writeFileSync(join(base, "secret.txt"), "no");
     const db = new Db(":memory:");
     const repo = new Repo(db);
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     const app = createApp(repo, new Auth(db), { web: dir });
     const page = await app.request("/");
     expect(page.status).toBe(200);

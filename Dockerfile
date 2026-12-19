@@ -1,23 +1,29 @@
 # The Sapwood server, with the web app, in one image (docs/HOSTING.md).
 #
-# Node runs the TypeScript source as it is (type stripping), so there's no compile step: only
-# the web app is built, with the core as WebAssembly, built from the Rust first. The project lives in one SQLite file, at $SAPWOOD_DB, on a volume.
+# Node runs the TypeScript source as it is (type stripping), so there's no compile step but
+# the Rust core's: its Node binding, which the server holds projects with, and its WebAssembly,
+# which the web app is built with. The project lives in one SQLite file, at $SAPWOOD_DB, on a
+# volume.
 # Litestream comes along, for continuous backups when $SAPWOOD_LITESTREAM_URL is set
 # (docker/entrypoint.sh); without it, the server runs on its own.
 
-# The core as WebAssembly, which the web app runs on (docs/rust-core.md, step 6).
-FROM rust:slim AS wasm
+# The Rust core (docs/rust-core.md): its Node binding, and its WebAssembly for the web app. On
+# the oldest Debian the Node image might be, so the binding finds the C library it was built on.
+FROM rust:slim-bookworm AS rust
 WORKDIR /src
 COPY rust ./rust
 RUN rustup target add wasm32-unknown-unknown \
  && cd rust \
+ && cargo build --release -p sapwood-node \
+ && cp target/release/libsapwood_node.so sapwood.node \
  && cargo build --profile web -p sapwood-wasm --target wasm32-unknown-unknown \
  && cp target/wasm32-unknown-unknown/web/sapwood_wasm.wasm sapwood.wasm
 
 FROM node:26-slim AS build
 WORKDIR /app
 COPY . .
-COPY --from=wasm /src/rust/sapwood.wasm rust/sapwood.wasm
+COPY --from=rust /src/rust/sapwood.node rust/sapwood.node
+COPY --from=rust /src/rust/sapwood.wasm rust/sapwood.wasm
 RUN npm ci --no-audit --no-fund \
  && npm run build:web \
  && npm prune --omit=dev --no-audit --no-fund

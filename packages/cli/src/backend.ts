@@ -2,7 +2,6 @@
 // (here) or a Sapwood server (remote.ts). The commands don't know which.
 
 import {
-  Sapwood, whereFilter,
   type CellAddress, type TranslationImport, type TranslatorFormat, type EntityJson, type ExportFile, type JsonValue, type EntityName, type MoveReport, type RetireReport, type ArchiveReport, type VariantsJson, type ExperimentsJson, type MoveSuggestion, type RefItemJson, type Patch, type WizardCursor, type WizardReport, type ResolvedSchema, type SingletonJson, type ValidationJson, type IssuesQuery,
 } from "@thek42/sapwood-core";
 import { RustSapwood, transformLoader, type SentFile, type Served } from "@thek42/sapwood-core/node";
@@ -96,9 +95,7 @@ export class LocalBackend implements Backend {
     if (q.inactive) opts.inactive = true;
     if (q.locale !== undefined) opts.locale = q.locale;
     if (q.variant !== undefined) opts.variant = q.variant;
-    if (this.s instanceof RustSapwood) return this.s.query(type, { ...opts, where: q.where });
-    const conds = q.where.map(whereFilter);
-    return (this.s as Sapwood).query(type, { ...opts, where: (e) => conds.every((c) => c(e)) });
+    return (this.s as RustSapwood).query(type, { ...opts, where: q.where });
   }
 
   async schema(): Promise<ResolvedSchema> {
@@ -134,7 +131,7 @@ export class LocalBackend implements Backend {
   }
 
   async refs(id: string, type?: string): Promise<RefItemJson[]> {
-    return (this.s instanceof RustSapwood ? this.s.refs(id, type) : (this.s as Sapwood).refs(id, type, { wait: true })) as RefItemJson[];
+    return (this.s as RustSapwood).refs(id, type) as RefItemJson[];
   }
 
   async variants(): Promise<VariantsJson> {
@@ -159,8 +156,7 @@ export class LocalBackend implements Backend {
 
   async export(allowInvalid: boolean, skipPlugins = false): Promise<ExportFile[]> {
     const load = transformLoader(dirname(this.file));
-    if (this.s instanceof RustSapwood) return textOf(await this.s.exportFiles({ allowInvalid, skipPlugins }, load));
-    return (this.s as Sapwood).exportWith(load, { allowInvalid, skipPlugins });
+    return textOf(await (this.s as RustSapwood).exportFiles({ allowInvalid, skipPlugins }, load));
   }
 
   async translations(locale: string, format: TranslatorFormat, todo: boolean): Promise<string> {

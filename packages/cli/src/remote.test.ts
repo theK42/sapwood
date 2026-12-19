@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import { RustSapwood, rustProjectDoc } from "@thek42/sapwood-core/node";
+import { rustCore } from "./store.ts";
 import { Auth, createApp, Db, FakeGitHub, Repo } from "@thek42/sapwood-server";
 import { run } from "./cli.ts";
 import { serverUrl } from "./remote.ts";
@@ -46,7 +47,7 @@ function setup() {
   const auth = new Auth(db);
   auth.addUser("ada", "admin", "test");
   auth.addUser("bob", "editor", "test");
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(new RustSapwood(rustCore(), rustProjectDoc(rustCore(), SCHEMA, PROJECT)).state, "ada");
   const gh = new FakeGitHub();
   const app = createApp(repo, auth, { github: gh.github });
   const fetch = async (url: string, init?: RequestInit) => app.request(url, init);
