@@ -2677,6 +2677,7 @@ export class Sapwood {
   }
 
   /** Apply patches in order, all or nothing, as one change (one undo step). */
+  /** Patches, as one change: one alone gives what its method does, report and all. */
   apply(patches: readonly Patch[]): Change {
     return this.together(patches.map((p) => () => this.applyOne(p)));
   }
@@ -2693,6 +2694,8 @@ export class Sapwood {
     }
     this.done.length -= changes.length; // recorded below as one step
     const all: Change = {
+      // A lone change keeps what it reports (a move's report, an archive's moves).
+      ...(changes.length === 1 ? changes[0] : {}),
       ops: changes.flatMap((c) => c.ops),
       inverse: undoAll(changes.map((c) => c.inverse)),
       formulas: changes.flatMap((c) => c.formulas),
