@@ -28,7 +28,7 @@ interface Exports {
   dealloc(p: number, n: number): void;
   out_ptr(): number;
   out_len(): number;
-  free(h: number): void;
+  let_go(h: number): void;
   run(op: number, opN: number, h: number, a: number, aN: number, b: number, bN: number): number;
 }
 
@@ -45,7 +45,7 @@ class Module {
   private failed: unknown = null;
   /** What's held for objects here, let go once they're collected. */
   readonly held = new FinalizationRegistry<number>((h) => {
-    if (!this.failed) this.x.free(h);
+    if (!this.failed) this.x.let_go(h);
   });
 
   constructor(x: Exports) {

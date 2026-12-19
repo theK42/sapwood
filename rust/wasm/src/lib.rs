@@ -63,7 +63,7 @@ pub extern "C" fn out_len() -> usize {
 }
 /// Let go of something held.
 #[unsafe(no_mangle)]
-pub extern "C" fn free(h: u32) {
+pub extern "C" fn let_go(h: u32) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         if let Some(x) = s.held.get_mut(h as usize).filter(|x| x.is_some()) {

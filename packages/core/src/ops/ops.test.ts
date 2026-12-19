@@ -308,7 +308,9 @@ describe("large edits", () => {
 
   // Spreading this many row IDs or formula keys into one call (push(...xs),
   // splice(at, 0, ...xs)) overflowed the call stack, and the error came out as
-  // "purge: ... is not empty" (the next test). The engine benchmark loads 100k rows.
+  // "purge: ... is not empty" (the next test). The engine benchmark loads 100k rows. Most of
+  // its time is typing the 450k cells in, one at a time: 15 s here, three minutes on CI's
+  // Intel Macs.
   it("setRows loads 150k rows past the end of a sheet", () => {
     const p = Project.empty(schema);
     const s = p.addSheet("S");
@@ -318,5 +320,5 @@ describe("large edits", () => {
     expect(p.engine.get(s, "C150000")).toBe(2);
     p.set(s, "C1", "5");
     expect(p.engine.get(s, "C150000")).toBe(10);
-  }, 60_000);
+  }, 600_000);
 });

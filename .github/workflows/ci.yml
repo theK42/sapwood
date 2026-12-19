@@ -88,7 +88,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci --no-audit --no-fund
       - run: npm run rust -- --node
-      - run: npx vitest run packages/core
+      # Some runners (the Macs, Intel ones most) are several times slower than Linux's: their
+      # tests get longer to finish in.
+      - run: npx vitest run packages/core --testTimeout=120000
         env:
           SAPWOOD_RUST: "1"
       - run: node packages/sapwood/native.ts rust/sapwood.node native ${{ matrix.target }}
