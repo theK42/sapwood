@@ -8,7 +8,7 @@ use crate::op::{Contents, Op};
 use crate::rename;
 use crate::text::{is_name, js_trim};
 use indexmap::IndexMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) fn op_fail<T>(m: impl Into<String>) -> Res<T> {
@@ -89,6 +89,21 @@ fn place<V>(map: &mut IndexMap<Str, V>, key: &str, after: Option<&Str>, sibling:
         None => map.values().position(sibling).unwrap_or(map.len()),
     };
     map.shift_insert(at, k, v);
+}
+
+/// Put `key` right after `after` among its siblings, or first of them, in the places they have
+/// now: the others' places are kept, so its inverse (after the sibling it followed) puts back the
+/// order there was, whatever is between them.
+fn reorder<V>(map: &mut IndexMap<Str, V>, key: &str, after: Option<&Str>, sibling: impl Fn(&V) -> bool) {
+    let slots: Vec<usize> = map.values().enumerate().filter(|(_, v)| sibling(v)).map(|(i, _)| i).collect();
+    let mut order: Vec<Str> = slots.iter().map(|&i| map.get_index(i).unwrap().0.clone()).collect();
+    let Some(from) = order.iter().position(|k| &**k == key) else { return };
+    let moved = order.remove(from);
+    let to = after.and_then(|a| order.iter().position(|k| k == a)).map_or(0, |i| i + 1);
+    order.insert(to, moved);
+    let at: HashMap<Str, usize> = order.into_iter().zip(slots).collect();
+    let now: HashMap<Str, usize> = map.keys().enumerate().map(|(i, k)| (k.clone(), i)).collect();
+    map.sort_by_cached_key(|k, _| at.get(k).or_else(|| now.get(k)).copied().unwrap_or(0));
 }
 
 /// The entry before `key` among those `sibling` says are its siblings, in order.
@@ -288,7 +303,7 @@ pub(crate) fn plain(doc: &mut Doc, op: &Op) -> Res<Vec<Op>> {
                 return op_fail(format!("orderSheet: {a} is not a sheet of the same pack"));
             }
             let prev = sheet_before(doc, sheet);
-            place(&mut doc.sheets, sheet, after.as_ref(), |x| x.pack == pack);
+            reorder(&mut doc.sheets, sheet, after.as_ref(), |x| x.pack == pack);
             Ok(vec![Op::OrderSheet { sheet: sheet.clone(), after: prev }])
         }
         Op::RenameSheet { sheet, name } => {

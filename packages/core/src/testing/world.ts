@@ -1,54 +1,35 @@
-// What tests compare the two cores' projects on (docs/rust-core.md): a small project with most
-// of what a schema can ask for in it, edits to it, and both read in full. The Rust core as
-// rust.ts loads it.
+// A small project with most of what a schema can ask for in it, and edits to it of the kinds
+// validation cares for: what the random tests (random.test.ts) change and read.
 
-import { expect } from "vitest";
-import { Sapwood } from "../api/sapwood.ts";
-import { cloneDoc, type Doc } from "../ops/doc.ts";
-import { docLines } from "../ops/doclines.ts";
-import { applyIndexed, cellTouches, entityTouches } from "../ops/history.ts";
-import { applyOp, type Op } from "../ops/ops.ts";
-import { stableJson } from "../formula/content.ts";
+import type { Issue } from "../project/project.ts";
+import type { Doc } from "../ops/doc.ts";
+import type { Op } from "../ops/ops.ts";
 import { numberToCol } from "../formula/parse.ts";
-import { loadProject } from "../project/load.ts";
-import { valueBasis } from "../project/overrides.ts";
-import { diffProjects, sheetsTouched, type DocDiff } from "../project/diff.ts";
-import { Project, type Issue } from "../project/project.ts";
-import { findReferences } from "../project/refs.ts";
-import { basisOf } from "../project/translations.ts";
-import { Ref } from "../project/values.ts";
-import { validate } from "../project/validate.ts";
+import type { RustReadable } from "../rust.ts";
 import { genAnyOp } from "./anyEdits.ts";
 import { int, pick, type Gen } from "./edits.ts";
-import type { RustCore, RustDoc, RustReadable } from "../rust.ts";
-import { canonLines, canonOps } from "./rust.ts";
-import { bothAnswers, bothExports, readsOf } from "./rust.reads.ts";
+import { Project } from "./project.ts";
 
 export const json = (x: unknown): unknown => JSON.parse(JSON.stringify(x));
 // V8 says in its own words what's wrong with a regular expression.
 export const said = (m: string) => m.replace(/(Invalid regular expression: \/.*\/u): .*/s, "$1").toWellFormed();
-
-export function issuesHere(p: Project): unknown[] {
-  return json(validate(p).issues.map((i: Issue) => ({ ...i, message: said(i.message) }))) as unknown[];
-}
 export const issuesThere = (r: RustReadable): unknown[] => (JSON.parse(r.issues()) as Issue[]).map((i) => ({ ...i, message: said(i.message) }));
 
-function entity(e: ReturnType<Project["project"]>["entities"][number]): unknown {
-  const fields: Record<string, unknown> = {};
-  for (const [name, f] of e.fields) fields[name] = { ...(f.value !== undefined ? { value: f.value } : {}), ...(f.formula ? { formula: true } : {}), ...(f.invalid ? { invalid: true } : {}), cells: f.cells.map((c) => c.col) };
-  return { type: e.type, id: e.id, ...(e.cond !== undefined ? { cond: e.cond } : {}), ...(e.removed ? { removed: true } : {}), active: e.active, pack: e.pack, at: { sheet: e.at.sheet, row: e.at.row }, fields };
+/** What a translation or an override remembers its base as: as the Rust core hashes it (project/overrides.rs). */
+export function basisOf(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
 }
-function projectionHere(p: Project): unknown {
-  const { entities, singletons } = p.project();
-  return json({
-    entities: entities.map(entity),
-    singletons: singletons.map((s) => ({ type: s.type, path: s.path, active: s.active, at: { sheet: s.at.sheet, row: s.at.row }, ...(s.value !== undefined ? { value: s.value } : {}), ...(s.formula ? { formula: true } : {}), ...(s.invalid ? { invalid: true } : {}) })),
-  });
-}
-function refsHere(p: Project, id: string, type?: string): unknown {
-  const { definitions, references } = findReferences(p, id, type);
-  return json({ definitions: definitions.map(entity), references });
-}
+/** An override's base value, remembered: its JSON's basis. */
+export const valueBasis = (v: unknown): string => basisOf(v === undefined ? "" : JSON.stringify(v));
 
 export const SCHEMA = `
 settings: { idScope: type }
@@ -114,7 +95,7 @@ wizards:
 `;
 
 export const start: Doc = (() => {
-  const p = loadProject(SCHEMA, {
+  const p = Project.load(SCHEMA, {
     packs: [{ name: "dlc", parent: "root" }, { name: "more", parent: "root" }],
     sheets: [
       { name: "S", rows: [
@@ -135,7 +116,7 @@ export const start: Doc = (() => {
       { name: "U", pack: "more", rows: [["Ammo", "e", "=S!C1", "t", "ice"], ["Weapon", "A", 60, "x"]] },
       { name: "N", kind: "scratch", rows: [['=ENTITY("a","Weapon").power', 1.5, true, "x"]] },
     ],
-  } as Parameters<typeof loadProject>[1]).project;
+  } as Parameters<typeof Project.load>[1]);
   const { doc } = p;
   const t = [...doc.sheets.values()][1];
   const field = (type: string, name: string) => doc.schema.types.concat(doc.schema.traits as never).find((x) => x.name === type)!.fields.find((f) => f.name === name)!.id;
@@ -150,7 +131,7 @@ export const start: Doc = (() => {
       { col: "k5", field: field("Weapon", "title"), path: [], locale: "fr" }, { col: "k6", field: field("Hit", "power"), path: [], condition: "ios" },
       { col: "k7", field: field("Hit", "power"), path: [], condition: "clientVersion>=1.4" }, { col: "k8", field: field("Weapon", "next"), path: [], condition: "android" },
     ] },
-    ...([["k5", "Haut", basisOf("Top")], ["k6", 4, valueBasis(1)], ["k7", 6, valueBasis(1)], ["k8", "b", valueBasis(new Ref("a"))]] as const).flatMap(([col, v, $basis]): Op[] => [
+    ...([["k5", "Haut", basisOf("Top")], ["k6", 4, valueBasis(1)], ["k7", 6, valueBasis(1)], ["k8", "b", valueBasis("a")]] as const).flatMap(([col, v, $basis]): Op[] => [
       { kind: "setCell", sheet: t!.id, row: t!.rows.order[0]!, col, content: { v } },
       { kind: "setFormat", sheet: t!.id, row: t!.rows.order[0]!, col, format: { $basis } },
     ]),
@@ -166,8 +147,8 @@ export const start: Doc = (() => {
   function field2(struct: string, name: string): string {
     return doc.schema.structs.find((x) => x.name === struct)!.fields.find((f) => f.name === name)!.id;
   }
-  for (const op of ops) applyOp(doc, op);
-  return cloneDoc(doc);
+  p.apply(ops);
+  return p.doc;
 })();
 
 export const VALUES: readonly (string | number | boolean)[] = [
@@ -185,12 +166,12 @@ export const FORMULAS = [
 ];
 
 /** An edit of a kind validation cares for, as an op, or as something typed in a cell. Null if there's nowhere for it. */
-export function genOp(g: Gen, p: Project, fresh: () => string): Op | { sheet: string; at: string; typed: string } | null {
-  const sheets = [...p.doc.sheets.values()].filter((s) => s.rows.order.length && s.cols.order.length);
+export function genOp(g: Gen, doc: Doc, fresh: () => string): Op | { sheet: string; at: string; typed: string } | null {
+  const sheets = [...doc.sheets.values()].filter((s) => s.rows.order.length && s.cols.order.length);
   if (!sheets.length) return null;
   const s = pick(g, sheets);
   const row = pick(g, s.rows.order), col = s.cols.order[Math.min(int(g, 14), s.cols.order.length - 1)]!;
-  const schema = p.doc.schema;
+  const schema = doc.schema;
   const fields = [...schema.types, ...schema.traits, ...schema.structs].flatMap((t) => t.fields);
   switch (pick(g, ["cell", "cell", "cell", "cell", "system", "system", "basis", "layout", "field", "field", "type", "settings", "dimension", "def", "any", "any", "any"] as const)) {
     case "cell":
@@ -248,54 +229,6 @@ export function genOp(g: Gen, p: Project, fresh: () => string): Op | { sheet: st
       return { kind: "setSchema", id: rule.id, key: "expr", value: pick(g, ["=power > 3", "=TRUE", "=1+", "=power", "=SUM(", "power", '=title <> "x"', "=next.power > 1", '=ENTITY("a","Weapon").power = 5']) };
     }
     case "any":
-      return genAnyOp(g, p.doc, fresh);
-  }
-}
-
-/** Commits' ops replayed the same: their inverses and history keys, what changed an entity or a cell, and what's different between two of their states. */
-export function sameHistory(rust: RustCore, g: Gen, first: Doc, was: RustDoc, steps: readonly Op[][], why: () => string): void {
-  const doc = cloneDoc(first), r = was.fork();
-  expect(canonLines(r.lines()), why()).toEqual(canonLines(docLines(doc)));
-  const at = [cloneDoc(doc)], there = [r.fork()];
-  for (const ops of steps) {
-    const want = applyIndexed(doc, ops);
-    const got = JSON.parse(r.applyIndexed(JSON.stringify(ops))) as { inverse: Op[]; keys: string[] };
-    expect(canonOps(got.inverse), why()).toEqual(canonOps(want.inverse));
-    expect(got.keys.sort(), why()).toEqual([...want.keys].sort());
-    at.push(cloneDoc(doc)), there.push(r.fork());
-  }
-  const named = steps.map((ops, i) => ({ commit: String(i), ops })), texts = steps.map((ops) => JSON.stringify(ops));
-  for (const id of ["a", "b", pick(g, ["c", "n", "t", "A", "x@ios", "one", "zz"])])
-    expect(JSON.parse(was.entityTouches(texts, id)), `what changed ${id}: ${why()}`).toEqual(entityTouches(first, named, id).map(({ commit: _, ...t }) => t));
-  for (let i = 0; i < 4; i++) {
-    const s = pick(g, [...first.sheets.values()]);
-    const [row, col] = [pick(g, s.rows.order), s.cols.order[int(g, Math.min(6, s.cols.order.length - 1))]!];
-    expect(was.cellTouches(texts, s.id, row, col), why()).toEqual(cellTouches(first, named, s.id, row, col).map((t) => t.index));
-  }
-  for (let i = 0; i < 3; i++) {
-    const [a, b] = i ? [int(g, steps.length), int(g, steps.length)].sort((x, y) => x - y) as [number, number] : [0, steps.length];
-    const ops = steps.slice(a, b).flat();
-    const only = int(g, 1) ? ops : null, limit = pick(g, [undefined, undefined, 2]);
-    const want = diffProjects(Project.shapeOf(at[a]!), Project.shapeOf(at[b]!), { sheets: only ? sheetsTouched(only) : undefined, ...(limit === undefined ? {} : { limit }) });
-    expect(canonDiff(JSON.parse(there[a]!.diff(there[b]!, only && JSON.stringify(only), limit)) as DocDiff), `what's different: ${why()}`).toEqual(canonDiff(json(want) as DocDiff));
-  }
-}
-/** Fields in columns that are gone come in no order. */
-const canonDiff = (d: DocDiff): DocDiff => ({ ...d, schema: d.schema.map(said), sheets: d.sheets.map((s) => ({ ...s, entities: s.entities.map((e) => ({ ...e, fields: [...e.fields.filter((f) => f.col !== null), ...e.fields.filter((f) => f.col === null).sort((x, y) => (stableJson(x) < stableJson(y) ? -1 : 1))] })) })) });
-
-/** Both projects read the same: issues, entities, refs, reads and exports; all of them where `g` is null, else some. */
-export async function same(p: Project, r: RustReadable, g: Gen | null, why: () => string): Promise<void> {
-  expect(issuesThere(r), why()).toEqual(issuesHere(p));
-  expect(JSON.parse(r.projection()), why()).toEqual(projectionHere(p));
-  for (const id of g ? [pick(g, ["a", "b", "c", "n", "t", "A"])] : ["a", "b"])
-    for (const type of [undefined, "Weapon"]) expect(JSON.parse(r.references(id, type)), `refs of ${id}, ${type}: ${why()}`).toEqual(refsHere(p, id, type));
-  const s = new Sapwood(p), v = r.version();
-  for (const q of readsOf(p, g)) {
-    const { here, there } = bothAnswers(s, v, q);
-    expect(there, `${JSON.stringify(q)}: ${why()}`).toEqual(here);
-  }
-  for (const opts of [{ allowInvalid: true, skipPlugins: true, commit: "c1", branch: "main" }, g && int(g, 1) ? { allowInvalid: true, skipPlugins: true, refs: "id" } : {}]) {
-    const { here, there } = await bothExports(s, v, opts);
-    expect(there, `export ${JSON.stringify(opts)}: ${why()}`).toEqual(here);
+      return genAnyOp(g, doc, fresh);
   }
 }

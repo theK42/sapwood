@@ -1,6 +1,5 @@
-// A project as a server holds it (docs/rust-core.md, step 5): read, previewed and changed, by
-// either core. This core's Sapwood is one; RustSapwood is the other, the Rust core's project
-// with the same methods, its answers given as JSON and read here. What the Rust core doesn't do
+// A project as a server holds it (docs/rust-core.md): the Rust core's, RustSapwood, with the
+// methods Sapwood names, its answers given as JSON and read here. What the Rust core doesn't do
 // is done here: reading YAML and translators' files, and exports that run plugins.
 
 import { ExportRefused } from "../export/json.ts";
@@ -21,7 +20,7 @@ import type { ProjectDef } from "../project/load.ts";
 import { isRefusal, returnedFor, type Refusal, type RustCore, type RustDoc, type RustVersion, type RustWriter } from "../rust.ts";
 import { linesToCsv, linesToXliff, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { NO_PREVIEW, type SchemaPreview } from "./schemaPreview.ts";
-import { ApiError, Sapwood, type ApiErrorCode, type Change, type EntityName, type JsonValue, type MoveReport, type Patch, type Placement, type PromotedMove, type QueryOptions, type RetireReport, type WizardCursor, type WizardReport } from "./sapwood.ts";
+import { ApiError, type Sapwood, type ApiErrorCode, type Change, type EntityName, type JsonValue, type MoveReport, type Patch, type Placement, type PromotedMove, type QueryOptions, type RetireReport, type WizardCursor, type WizardReport } from "./sapwood.ts";
 import type { FieldColumns } from "../project/layout.ts";
 import type { IdTarget } from "./form.ts";
 import type { SheetEdit } from "./sheetedit.ts";
@@ -43,7 +42,7 @@ export function sentFiles(files: readonly ExportFile[]): SentFile[] {
 
 type Same<K extends keyof Sapwood> = Sapwood[K];
 
-/** What a server uses of a project. Sapwood has it all. */
+/** What a server uses of a project. */
 export interface Served {
   readonly doc: Doc;
   readonly resolved: ResolvedSchema;
@@ -559,6 +558,3 @@ function problems(e: ApiError): SchemaPreview {
   const lines = e.message.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
   return { ...NO_PREVIEW, problems: lines.length ? lines : [e.message] };
 }
-
-/** This core's project is one (checked here). */
-export const served = (s: Sapwood): Served => s;

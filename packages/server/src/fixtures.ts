@@ -1,6 +1,6 @@
 // A small project for the server's tests, and helpers for them.
 
-import { docLines, type Doc, type ProjectDef } from "@thek42/sapwood-core";
+import { conflictId, docLines, type Conflict, type Doc, type Op, type ProjectDef, type RebaseResult } from "@thek42/sapwood-core";
 import { loadRustCore, RustSapwood, rustProjectDoc, type RustCore, type RustDoc, type Served } from "@thek42/sapwood-core/node";
 import type { State } from "./core.ts";
 
@@ -54,6 +54,26 @@ export function rustDocOf(x: Served | State | Doc | RustDoc): RustDoc {
   const r = (x as { r?: RustDoc }).r;
   if (r) return r;
   return rust().Doc.fromLines([...docLines(x as Doc)]);
+}
+
+/** A document with ops applied, as the Rust core applies them: a copy. */
+export function applied(x: Served | State | Doc | RustDoc, ops: readonly Op[]): RustDoc {
+  const r = rustDocOf(x).fork();
+  r.apply(JSON.stringify(ops));
+  return r;
+}
+
+/** A rebase by the Rust core, each conflict settled as `pick` says. */
+export function rebase(base: Served | State | Doc | RustDoc, theirs: readonly Op[], mine: readonly Op[], pick: (c: Conflict) => "mine" | "theirs" = () => "theirs") {
+  const from = rustDocOf(base);
+  const decided = new Map<string, "mine" | "theirs">();
+  for (;;) {
+    const r = from.rebase(JSON.stringify(theirs), JSON.stringify(mine), [...decided].filter(([, v]) => v === "mine").map(([k]) => k), false);
+    const result = JSON.parse(r.result) as Pick<RebaseResult, "ops" | "origins" | "conflicts">;
+    const fresh = result.conflicts.filter((c) => !decided.has(conflictId(c)));
+    if (!fresh.length) return { ...result, state: r.state };
+    for (const c of fresh) decided.set(conflictId(c), pick(c));
+  }
 }
 
 /** Whether two documents are the same, whatever forms they're in. */

@@ -78,9 +78,12 @@ impl<'v> Reads<'v> {
             by.entry(i.at.as_ref().map(|a| a.sheet)).or_default()[i.warning as usize] += 1;
         }
         let pair = |c: [usize; 2]| Json::from(vec![c[0].into(), c[1].into()]);
+        // By sheet ID: the same whichever order the sheets were numbered in.
+        let mut each: Vec<(Str, [usize; 2])> = by.iter().filter_map(|(n, c)| Some((self.s((*n)?).id.clone(), *c))).collect();
+        each.sort_by(|a, b| a.0.cmp(&b.0));
         let mut sheets = Map::new();
-        for (n, c) in by.iter().filter_map(|(n, c)| Some(((*n)?, *c))) {
-            sheets.set(self.s(n).id.clone(), pair(c));
+        for (id, c) in each {
+            sheets.set(id, pair(c));
         }
         let (errors, warnings) = self.of().counts();
         obj! {"errors": errors, "warnings": warnings, "sheets": sheets, "project": pair(by.get(&None).copied().unwrap_or_default())}

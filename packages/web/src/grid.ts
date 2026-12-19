@@ -39,7 +39,7 @@ export interface CellView {
 }
 
 export type { CellEdit, Rect } from "@thek42/sapwood-core";
-export { listText, seriesIn } from "@thek42/sapwood-core";
+export { listText } from "@thek42/sapwood-core";
 
 export type Axis = "row" | "col";
 

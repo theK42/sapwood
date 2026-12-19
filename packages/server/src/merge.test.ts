@@ -1,10 +1,10 @@
 import fc from "fast-check";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { applyOps, type Op, type Patch } from "@thek42/sapwood-core";
+import type { Op, Patch } from "@thek42/sapwood-core";
 import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { contents, load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
+import { applied, contents, load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo, RepoError } from "./repo.ts";
 
 function setup() {
@@ -34,9 +34,7 @@ const code = (fn: () => unknown) => {
 /** The branch's base plus its net change is its head, exactly. */
 function netHolds(db: Db, repo: Repo, name: string): boolean {
   const r = db.one<{ base_commit: string; net: string }>("SELECT base_commit, net FROM branches WHERE name = ?", name)!;
-  const doc = repo.stateAt(r.base_commit);
-  applyOps(doc, JSON.parse(r.net) as Op[]);
-  return sameDoc(doc, repo.head(name).doc);
+  return sameDoc(applied(repo.stateAt(r.base_commit), JSON.parse(r.net) as Op[]), repo.head(name));
 }
 
 const ids = (repo: Repo, branch: string) => repo.head(branch).query("Ammo").map((e) => `${e.$id}:${e.speed}`);

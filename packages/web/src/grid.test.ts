@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { type CellEdit, type Format, type Rect } from "@thek42/sapwood-core";
-import { seriesIn, SPARE_ROWS, type Axis } from "./grid.ts";
+import { SPARE_ROWS, type Axis } from "./grid.ts";
 import { held, load, type Held } from "./testing.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
@@ -227,27 +227,6 @@ sheets:
     expect(v.cell(4, 7).input).toBe("=G5/F5");
     expect(v.cell(4, 7).format).toEqual({ bold: true });
     expect(v.cell(1, 6).text).toBe("2");
-  });
-
-  it("fill carries on a series of two or more, and never from one cell", () => {
-    const at = (xs: string[], n: number) => Array.from({ length: n }, (_, i) => seriesIn(xs)?.at(i) ?? null);
-    expect(at(["1", "2"], 5)).toEqual(["1", "2", "3", "4", "5"]);
-    expect(at(["10", "7.5"], 4)).toEqual(["10", "7.5", "5", "2.5"]);
-    expect(at(["0.1", "0.2"], 3)).toEqual(["0.1", "0.2", "0.3"]);
-    expect(at(["Wave 1", "Wave 2"], 4)).toEqual(["Wave 1", "Wave 2", "Wave 3", "Wave 4"]);
-    expect(at(["lvl08", "lvl09"], 3)).toEqual(["lvl08", "lvl09", "lvl10"]);
-    expect(at(["star1.png", "star2.png"], 3)).toEqual(["star1.png", "star2.png", "star3.png"]);
-    expect(at(["v2.1-final", "v2.3-final"], 3)).toEqual(["v2.1-final", "v2.3-final", "v2.5-final"]); // the last number counts
-    expect(seriesIn(["star1.png", "star2.jpg"])).toBe(null);
-    expect(seriesIn(["star1.png"])).toBe(null);
-    expect(seriesIn(["5"])).toBe(null); // one cell: repeat it
-    expect(seriesIn(["Wave 1"])).toBe(null);
-    expect(seriesIn(["1", "2", "4"])).toBe(null); // uneven: repeat
-    expect(seriesIn(["Wave 1", "Boss 2"])).toBe(null);
-    expect(seriesIn(["=A1", "=A2"])).toBe(null); // formulas move instead
-    expect(seriesIn(["1", ""])).toBe(null);
-    expect(seriesIn(["a", "b"])).toBe(null);
-    expect(seriesIn(["'1", "'2"])).toBe(null); // typed as text
   });
 
   it("fill down, up and across continues each line's series, or repeats it", () => {

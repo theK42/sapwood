@@ -471,3 +471,31 @@ fn list_text(ty: &FieldType, input: &Str) -> Str {
     });
     Json::from(items.collect::<Vec<_>>()).to_string().into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::series_in;
+
+    fn at(xs: &[&str], n: i64) -> Vec<Option<String>> {
+        let s = series_in(xs.iter().map(|x| x.to_string()).collect());
+        (0..n).map(|i| s.as_ref().map(|s| s.at(i))).collect()
+    }
+    fn none(xs: &[&str]) -> bool {
+        series_in(xs.iter().map(|x| x.to_string()).collect()).is_none()
+    }
+
+    #[test]
+    fn fill_carries_on_a_series_of_two_or_more_and_never_from_one_cell() {
+        let some = |xs: &[&str]| xs.iter().map(|x| Some(x.to_string())).collect::<Vec<_>>();
+        assert_eq!(at(&["1", "2"], 5), some(&["1", "2", "3", "4", "5"]));
+        assert_eq!(at(&["10", "7.5"], 4), some(&["10", "7.5", "5", "2.5"]));
+        assert_eq!(at(&["0.1", "0.2"], 3), some(&["0.1", "0.2", "0.3"]));
+        assert_eq!(at(&["Wave 1", "Wave 2"], 4), some(&["Wave 1", "Wave 2", "Wave 3", "Wave 4"]));
+        assert_eq!(at(&["lvl08", "lvl09"], 3), some(&["lvl08", "lvl09", "lvl10"]));
+        assert_eq!(at(&["star1.png", "star2.png"], 3), some(&["star1.png", "star2.png", "star3.png"]));
+        assert_eq!(at(&["v2.1-final", "v2.3-final"], 3), some(&["v2.1-final", "v2.3-final", "v2.5-final"])); // the last number counts
+        for xs in [&["star1.png", "star2.jpg"][..], &["star1.png"], &["5"], &["Wave 1"], &["1", "2", "4"], &["Wave 1", "Boss 2"], &["=A1", "=A2"], &["1", ""], &["a", "b"], &["'1", "'2"]] {
+            assert!(none(xs), "{xs:?}");
+        }
+    }
+}

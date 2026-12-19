@@ -1,10 +1,10 @@
 import fc from "fast-check";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { applyOps, cloneDoc, type Doc, type Op, type Patch } from "@thek42/sapwood-core";
+import type { Doc, Op, Patch } from "@thek42/sapwood-core";
 import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { contents, load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
+import { applied, contents, load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo, RepoError, type Carried } from "./repo.ts";
 
 const USERS = ["ada", "bob"] as const;
@@ -59,16 +59,14 @@ describe("what was undone, carried over", () => {
         };
         /** The task as it would be with everything redone. */
         const full = (task: number) => {
-          const d = cloneDoc(repo.view(task).doc);
-          applyOps(d, undone(task).flat());
-          return d;
+          return applied(repo.view(task), undone(task).flat());
         };
         /** Redo all that was carried, each step working; then undo takes it all back exactly, leaving it to redo again. */
-        const check = (c: Carried, exact?: Doc) => {
+        const check = (c: Carried, exact?: Doc | ReturnType<typeof applied>) => {
           if (!c.task) return expect(c.redo).toBe(0);
           const { id: t, owner } = c.task;
           expect(undone(t)).toHaveLength(c.redo);
-          const before = cloneDoc(repo.view(t).doc);
+          const before = applied(repo.view(t), []);
           for (let i = 0; i < c.redo; i++) expect(repo.redo(t, owner)).toBe(true);
           expect(repo.redo(t, owner)).toBe(false);
           if (exact) expect(sameDoc(repo.view(t).doc, exact)).toBe(true);

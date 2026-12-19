@@ -1,12 +1,8 @@
-// The Rust core beside this one (docs/rust-core.md): its Node binding, and what tests compare the
-// two with. This core is the specification: both are given the same document and ops, and must
-// give the same document (its lines, byte for byte), inverses, conflicts and messages.
+// The Rust core for tests: its Node binding, or its WebAssembly as the web app runs it.
 
 import { stableJson } from "../formula/content.ts";
-import { OpError, type Doc } from "../ops/doc.ts";
+import type { Doc } from "../ops/doc.ts";
 import { docLines } from "../ops/doclines.ts";
-import type { Op } from "../ops/ops.ts";
-import { conflictId, type Conflict, type RebaseResult } from "../ops/rebase.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadRustCore } from "../node.ts";
@@ -46,61 +42,3 @@ export const canonLines = (lines: Iterable<string>): string[] =>
     const at = l.lastIndexOf(',"formats":[[');
     return at < 0 ? l : l.slice(0, at) + stableJson(JSON.parse(`{${l.slice(at + 1)}`));
   });
-
-/**
- * Ops as comparable text. The order of writes to different cells, one after another, says
- * nothing (it's the order cells happen to be kept in), so each run of them is sorted; and so
- * are a removed sheet's cells.
- */
-export function canonOps(ops: readonly Op[]): string[] {
-  const key = (op: Op) => (op.kind === "setCell" || op.kind === "setFormat" ? `${op.kind} ${op.sheet} ${op.row}|${op.col}` : op.kind === "setRowFlag" ? `${op.kind} ${op.sheet} ${op.row} ${op.flag}` : null);
-  const out: string[] = [];
-  let run: { key: string; text: string }[] = [];
-  const flush = () => {
-    out.push(...run.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((x) => x.text));
-    run = [];
-  };
-  for (const op of ops) {
-    const k = key(op);
-    if (k !== null) run.push({ key: k, text: stableJson(op) });
-    else {
-      flush();
-      const byKey = <T,>(xs: [string, T][]): [string, T][] => [...xs].sort(([a], [b]) => (a < b ? -1 : 1));
-      const c = op.kind === "createSheet" ? op.contents : undefined;
-      out.push(stableJson(c ? { ...op, contents: { ...c, cells: byKey(c.cells), formats: byKey(c.formats), rowFlags: byKey(c.rowFlags) } } : op));
-    }
-  }
-  flush();
-  return out;
-}
-
-/** An error as comparable text: which of several full cells stops a purge isn't said the same way. */
-export const canonError = (message: string): string => message.replace(/^purge: .* is not empty$/, "purge: a cell is not empty");
-
-const canonConflict = (c: Conflict): string => (c.kind === "op" ? stableJson({ ...c, message: canonError(c.message) }) : stableJson(c));
-
-export interface Outcome {
-  inverse?: string[];
-  error?: string;
-}
-/** What applying gave, or the error; null when this core failed by accident rather than with an OpError. */
-export function outcome(f: () => readonly Op[]): Outcome | null {
-  try {
-    return { inverse: canonOps(f()) };
-  } catch (e) {
-    return e instanceof OpError || (e as { code?: string }).code === "OpError" ? { error: canonError((e as Error).message) } : null;
-  }
-}
-
-export const applyRust = (doc: RustDoc, ops: readonly Op[]): Outcome | null => outcome(() => JSON.parse(doc.apply(JSON.stringify(ops))) as Op[]);
-
-/** A rebase's result as comparable values. Conflicts are sorted: cells' come in the order they were written or kept. */
-export function canonRebase(r: Pick<RebaseResult, "ops" | "origins" | "conflicts">): unknown {
-  return { ops: canonOps(r.ops), origins: r.origins, conflicts: r.conflicts.map((c) => `${conflictId(c)}: ${canonConflict(c)}`).sort() };
-}
-
-/** The same rebase by the Rust core: conflicts named in `mineWins` settled for mine. */
-export function rebaseRust(base: RustDoc, theirs: readonly Op[], mine: readonly Op[], mineWins: string[], mineFirst: boolean): { result: unknown; state: RustDoc } {
-  const r = base.rebase(JSON.stringify(theirs), JSON.stringify(mine), mineWins, mineFirst);
-  return { result: canonRebase(JSON.parse(r.result) as RebaseResult), state: r.state };
-}

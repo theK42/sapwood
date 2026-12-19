@@ -3,9 +3,11 @@
 
 import type { Content } from "../formula/content.ts";
 import { axisOf, cloneDoc, type Axis, type Doc } from "../ops/doc.ts";
-import { applyOp, OpError, type Op } from "../ops/ops.ts";
+import { OpError } from "../ops/doc.ts";
+import type { Op } from "../ops/ops.ts";
+import { applyOp } from "./docs.ts";
 import { schemaNodes, SECTIONS } from "../ops/schema.ts";
-import { loadProject } from "../project/load.ts";
+import { Project } from "./project.ts";
 import { int, pick, type Gen } from "./edits.ts";
 
 const SCHEMA = `
@@ -40,7 +42,7 @@ const FORMULAS = ["=C1+1", '=ENTITY("a").cost', "=SUM(C:C)*1.50", "=T!C1", "=1+"
 
 /** A project with sheets in packs, a custom layout, translations, an experiment, formats and flags. */
 export const anyStart: Doc = (() => {
-  const p = loadProject(SCHEMA, {
+  const p = Project.load(SCHEMA, {
     packs: [{ name: "dlc", parent: "root" }, { name: "more", parent: "root" }],
     sheets: [
       { name: "S", rows: [
@@ -58,7 +60,7 @@ export const anyStart: Doc = (() => {
       { name: "U", pack: "dlc", rows: [["Ammo", "e", "=S!C1", 2]] },
       { name: "N", kind: "scratch", rows: [["a", 1.5, true, "=1+"]] },
     ],
-  } as Parameters<typeof loadProject>[1]).project;
+  } as Parameters<typeof Project.load>[1]);
   const doc = p.doc;
   const s = [...doc.sheets.values()];
   const row = s[0]!.rows.order[0]!;
@@ -71,8 +73,8 @@ export const anyStart: Doc = (() => {
     { kind: "createExperiment", experiment: "x1", name: "price", state: "draft", arms: [{ id: "x1a", name: "cheap" }] },
     { kind: "createSheet", sheet: "xs", name: "S", pack: "x1a", sheetKind: "arm" },
   ];
-  for (const op of ops) applyOp(doc, op);
-  return cloneDoc(doc);
+  p.apply(ops);
+  return p.doc;
 })();
 
 /** One op of any kind. Its names are the document's own, mostly, and now and then nothing's. */

@@ -2,9 +2,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { largeDoc } from "../testing/large.ts";
 import { Sapwood } from "../testing/sapwood.ts";
-import { issuesMinus } from "./schemaPreview.ts";
-import type { Issue } from "../project/project.ts";
-import fc from "fast-check";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => Sapwood.load(fixture("schema.yaml"), fixture("project.yaml"));
@@ -190,34 +187,4 @@ describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)",
     expect(s.undo()).toBe(true);
     expect(s.undo()).toBe(false);
   }, 60_000);
-});
-
-describe("issues one side has that the other hasn't", () => {
-  // As counted afresh: an issue matches one in the other list with the same code, message and
-  // place, as many times as it's there (issuesMinus only makes the keys of messages on both sides).
-  const naive = (a: readonly Issue[], b: readonly Issue[]): Issue[] => {
-    const key = (i: Issue) => JSON.stringify([i.code, i.message, i.at?.sheet ?? "", i.at?.row ?? "", i.at?.col ?? ""]);
-    const left = b.map(key);
-    return a.filter((i) => {
-      const at = left.indexOf(key(i));
-      if (at >= 0) left.splice(at, 1);
-      return at < 0;
-    });
-  };
-  const issue = fc.record({
-    level: fc.constant("error" as const),
-    code: fc.constantFrom("a", "b"),
-    message: fc.constantFrom("m1", "m2", "m3", "m4"),
-    at: fc.record({ sheet: fc.constantFrom("s1", "s2"), row: fc.constantFrom("r1", "r2"), col: fc.constantFrom("c1", "c2") }),
-  }, { requiredKeys: ["level", "code", "message"] });
-
-  it("are as counted afresh, whichever side is longer", () => {
-    fc.assert(
-      fc.property(fc.array(issue, { maxLength: 12 }), fc.array(issue, { maxLength: 12 }), (a, b) => {
-        expect(issuesMinus(a, b)).toEqual(naive(a, b));
-        expect(issuesMinus(b, a)).toEqual(naive(b, a));
-      }),
-      { numRuns: 2000 },
-    );
-  });
 });

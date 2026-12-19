@@ -33,8 +33,8 @@ jobs:
       - run: npm test
       - run: node packages/sapwood/check.ts
 
-  # The Rust core (docs/rust-core.md): its own tests, as WebAssembly, and against the TypeScript
-  # one. The web app runs it as WebAssembly; the server, the CLI and MCP through its Node binding.
+  # The Rust core (docs/rust-core.md): its own tests, clippy, and the random changes held to its
+  # invariants as the web app runs it, on its WebAssembly (what only a server does is skipped).
   rust:
     runs-on: ubuntu-latest
     steps:
@@ -49,18 +49,10 @@ jobs:
       - run: npm run rust
       - run: cargo clippy --workspace --release -- -D warnings && cargo clippy -p sapwood-wasm --release --target wasm32-unknown-unknown -- -D warnings && cargo test --release
         working-directory: rust
-      - run: npx vitest run packages/core/src/testing/rust
-        env:
-          SAPWOOD_RUST: "1"
-      # The same, on its WebAssembly, as the web app runs it (what only a server does is skipped).
-      - run: npx vitest run packages/core/src/testing/rust.writes.test.ts packages/core/src/testing/rust.plugins.test.ts packages/core/src/testing/rust.load.test.ts
+      - run: npx vitest run packages/core/src/testing/random.test.ts
         env:
           SAPWOOD_RUST: "1"
           SAPWOOD_WASM: "1"
-      - run: node --expose-gc packages/core/bench/rust.bench.ts 50000
-      - run: node --expose-gc packages/core/bench/rust.engine.bench.ts 50000
-      - run: node --expose-gc packages/core/bench/rust.project.bench.ts 50000
-      - run: node --expose-gc packages/core/bench/rust.reads.bench.ts 50000
 
   image:
     needs: [check, rust]

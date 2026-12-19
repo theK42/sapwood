@@ -4,7 +4,7 @@ import { parseSchema } from "../schema/yaml.ts";
 import { resolveSchema } from "../schema/resolve.ts";
 import { Sapwood } from "../testing/sapwood.ts";
 import { classify } from "./rows.ts";
-import { datetime, duration, Json, parseCell, Ref, serialToIso } from "./values.ts";
+import { datetime, duration } from "./values.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const KRBSG_SCHEMA = fixture("schema.yaml");
@@ -70,9 +70,16 @@ describe("row classification (§6.2)", () => {
 });
 
 describe("cell parsing (§5.3)", () => {
+  /** A value typed in (or a formula's result) read back as the field's type, or the cell's issue. */
   const p = (type: string, v: string | number | boolean | null, formula = false) => {
-    const s = schemaOf(`${SMALL}\n  T: { fields: { f: "${type}" } }`);
-    return parseCell(s, s.types.get("T")!.fields[0]!.def.type, v, formula);
+    const literal = (x: string | number | boolean) => (typeof x === "string" ? JSON.stringify(x) : typeof x === "boolean" ? (x ? "TRUE" : "FALSE") : String(x));
+    const input = v === null ? null : formula ? `=${literal(v)}` : v;
+    const s = Sapwood.load(`${SMALL}\n  T: { fields: { f: "${type}" } }`, { sheets: [{ name: "S", rows: [input === null ? ["T", "t1"] : ["T", "t1", input]] }] });
+    const issue = s.validate().issues.find((i) => i.code.startsWith("cell."));
+    if (issue) return { ok: false, message: issue.message };
+    const f = s.get("t1")["f"];
+    if (f === undefined) return undefined;
+    return { ok: true, value: f !== null && typeof f === "object" && "$value" in f ? f.$value : f };
   };
   it("numbers, bools and enums", () => {
     expect(p("int", 3)).toEqual({ ok: true, value: 3 });
@@ -92,7 +99,6 @@ describe("cell parsing (§5.3)", () => {
     expect(datetime("2026-11-14T20:00+02:00")).toEqual({ ok: true, value: "2026-11-14T18:00:00Z" });
     expect(datetime("2026-11-14")).toEqual({ ok: true, value: "2026-11-14T00:00:00Z" });
     expect(datetime("2026-02-30")).toMatchObject({ ok: false });
-    expect(serialToIso(46340.75)).toBe("2026-11-14T18:00:00Z");
     expect(p("datetime", 46340.75, true)).toEqual({ ok: true, value: "2026-11-14T18:00:00Z" });
     expect(p("datetime", 46340)).toMatchObject({ ok: false }); // a bare number typed in: ambiguous
     expect(duration("1d 2h 30m")).toEqual({ ok: true, value: 95400 });
@@ -106,12 +112,12 @@ describe("cell parsing (§5.3)", () => {
   });
 
   it("lists, structs, unions and json are JSON in one cell", () => {
-    expect(p("list<ref<Weapon>>", '["a", "b"]')).toEqual({ ok: true, value: [new Ref("a"), new Ref("b")] });
+    expect(p("list<ref<Weapon>>", '["a", "b"]')).toEqual({ ok: true, value: ["a", "b"] });
     expect(p("list<ref<Weapon>>", "a")).toMatchObject({ ok: false, message: expect.stringContaining('["a", "b"]') });
     expect(p("list<int>", "[1, 2.5]")).toMatchObject({ ok: false, message: expect.stringContaining("[1]") });
     expect(p("struct<Cost>", '{"currency": "gems", "amount": 5}')).toEqual({ ok: true, value: { currency: "gems", amount: 5 } });
     expect(p("struct<Cost>", '{"curency": "gems"}')).toMatchObject({ ok: false, message: expect.stringContaining('Unknown field "curency"') });
-    expect(p("json", '{"anything": [1, {}]}')).toEqual({ ok: true, value: new Json({ anything: [1, {}] }) });
+    expect(p("json", '{"anything": [1, {}]}')).toEqual({ ok: true, value: { anything: [1, {}] } });
     expect(p("json", "{nope")).toMatchObject({ ok: false });
   });
 });

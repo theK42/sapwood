@@ -6,7 +6,8 @@ import fc from "fast-check";
 import type { Content } from "../formula/content.ts";
 import { CellStore } from "../ops/cellstore.ts";
 import { axisOf, cellKey, cloneDoc, emptyDoc, liveIds, type Axis, type Doc, type Format } from "../ops/doc.ts";
-import { applyOp, type Op } from "../ops/ops.ts";
+import type { Op } from "../ops/ops.ts";
+import { applyOp } from "./docs.ts";
 import { parseSchema } from "../schema/yaml.ts";
 
 export type Gen = fc.GeneratorValue;

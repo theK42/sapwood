@@ -1,10 +1,9 @@
 // Open tasks shown over their branch's project (DESIGN §12.4): one project per branch, moved
 // between its head and its tasks by their ops.
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
 import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
+import { applied, load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo } from "./repo.ts";
 
 function setup(opts: { overlayOps?: number } = {}) {
@@ -161,10 +160,7 @@ describe("tasks over their branch's project", () => {
     repo.write(b.id, "bob", (s) => s.set("a1", { speed: 9 }));
     const mine = repo.stateAt(repo.task(b.id).base);
     const ops = repo.taskOps(b.id);
-    const own = Sapwood.fromDoc(mine);
-    own.project.wb.idSalt = `${b.id}_`;
-    own.project.apply(ops);
-    expect(sameDoc(repo.view(b.id).doc, own.doc)).toBe(true);
+    expect(sameDoc(repo.view(b.id), applied(mine, ops))).toBe(true);
     expect(damage(repo.head("main"))).toBe(11);
     expect(repo.head("main").get("a1").speed).not.toBe(9);
     // Settled, it lands on the head's project.

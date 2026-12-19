@@ -1,8 +1,8 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { rebase, type Op, type Patch } from "@thek42/sapwood-core";
+import type { Op, Patch } from "@thek42/sapwood-core";
 import { Db } from "./db.ts";
-import { load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, rebase, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo, RepoError } from "./repo.ts";
 
 function setup(opts: { snapshotEvery?: number } = {}) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import type { Sapwood } from "@thek42/sapwood-core";
 import { Auth } from "./auth.ts";
 import { Db } from "./db.ts";
 import { FakeGitHub } from "./fakegithub.ts";

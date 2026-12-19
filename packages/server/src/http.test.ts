@@ -2,13 +2,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { docFromJson, Project, Sapwood } from "@thek42/sapwood-core";
+import { docFromJson, docLines, type Sapwood } from "@thek42/sapwood-core";
 import { Auth, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { createApp } from "./http.ts";
 import { Repo, type RepoOptions } from "./repo.ts";
-import { transformLoader } from "@thek42/sapwood-core/node";
-import { load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
+import { RustSapwood, transformLoader } from "@thek42/sapwood-core/node";
+import { load, PROJECT, rust, sameDoc, SCHEMA } from "./fixtures.ts";
 
 function setup(opts: RepoOptions = {}) {
   const db = new Db(":memory:");
@@ -327,15 +327,16 @@ describe("the HTTP API", () => {
     // The client builds its project from the task's document, with the task's ID salt.
     const load = async () => {
       const r = (await bob(`GET /api/tasks/${id}/doc`)).json;
-      const p = Project.fromDoc(docFromJson(r.doc));
-      p.wb.idSalt = `${id}_`;
+      const p = new RustSapwood(rust(), rust().Doc.fromLines([...docLines(docFromJson(r.doc))]), `${id}_`);
       return { p, rev: r.task.rev as number };
     };
     let { p, rev } = await load();
-    const same = async () => sameDoc(docFromJson((await bob(`GET /api/tasks/${id}/doc`)).json.doc), p.doc);
-    const weapons = p.sheetId("Weapons");
+    const same = async () => sameDoc(docFromJson((await bob(`GET /api/tasks/${id}/doc`)).json.doc), p);
+    const weapons = [...p.doc.sheets.values()].find((s) => s.name === "Weapons")!.id;
+    /** What's typed in a cell, by its row and column from 0. */
+    const type = (row: number, col: number, input: string) => p.editSheet("Weapons", { kind: "cells", cells: [{ row, col, input }] });
     // Edits made here, then sent: the server ends up with the same document.
-    for (const e of [p.set(weapons, "C1", "12"), p.insert(weapons, "row", 3), p.set(weapons, "A3", "Weapon"), p.set(weapons, "B3", "w3"), p.set(weapons, "C3", "=C1+1")]) {
+    for (const e of [type(0, 2, "12"), p.editSheet("Weapons", { kind: "insert", axis: "row", at: 2, count: 1 }), type(2, 0, "Weapon"), type(2, 1, "w3"), type(2, 2, "=C1+1")]) {
       const w = await bob(`POST /api/tasks/${id}/ops`, { ops: e.ops, rev });
       expect(w.status).toBe(200);
       expect(w.json.task.rev).toBe(rev + 1);
@@ -346,21 +347,21 @@ describe("the HTTP API", () => {
     // Undo and redo answer with the ops they applied, for the client to apply too.
     const u = await bob(`POST /api/tasks/${id}/undo`, { rev });
     expect(u.json.done).toBe(true);
-    p.apply(u.json.ops);
+    p.advance(u.json.ops);
     rev = u.json.task.rev;
     expect(await same()).toBe(true);
     const r = await bob(`POST /api/tasks/${id}/redo`, { rev });
-    p.apply(r.json.ops);
+    p.advance(r.json.ops);
     rev = r.json.task.rev;
     expect(await same()).toBe(true);
     // Something else writes into the task (the CLI, an LLM): the client's next write is refused.
     await bob(`POST /api/tasks/${id}/patches`, [{ op: "set", id: "w1", fields: { damage: 20 } }]);
-    const stale = await bob(`POST /api/tasks/${id}/ops`, { ops: p.set(weapons, "C1", "99").ops, rev });
+    const stale = await bob(`POST /api/tasks/${id}/ops`, { ops: type(0, 2, "99").ops, rev });
     expect(stale.status).toBe(409);
     expect(stale.json.error).toMatchObject({ code: "stale", rev: rev + 1 });
     expect((await bob(`POST /api/tasks/${id}/undo`, { rev })).json.error.code).toBe("stale");
     ({ p, rev } = await load());
-    expect(p.engine.cellById(weapons, p.doc.sheets.get(weapons)!.rows.order[0]!, p.doc.sheets.get(weapons)!.cols.order[2]!).value).toBe(20);
+    expect(p.get("w1")["damage"]).toBe(20);
     // Another task lands: the next read rebases this one, and its revision moves on.
     const other = (await ada("POST /api/branches/main/patches", [{ op: "set", id: "a2", fields: { speed: 650 } }])).json.task.id;
     await ada(`POST /api/tasks/${other}/land`, {});
@@ -378,7 +379,7 @@ describe("the HTTP API", () => {
     expect((await bob(`POST /api/tasks/${id}/ops`, { ops: [{ kind: "createPack", pack: "px", name: "dlc", parent: "root" }] })).status).toBe(403);
     expect((await bob(`POST /api/tasks/${id}/ops`, { ops: [{ kind: "setSchema", id: "t1", key: "name", value: "X" }] })).json.error.message).toContain("YAML");
     await bob(`POST /api/tasks/${id}/land`, {});
-    expect((await bob(`POST /api/tasks/${id}/ops`, { ops: p.set(weapons, "C2", "1").ops })).json.error.code).toBe("state");
+    expect((await bob(`POST /api/tasks/${id}/ops`, { ops: type(1, 2, "1").ops })).json.error.code).toBe("state");
     // A Developer may make a pack.
     const dev = as(tokenFor("ada", { role: "developer" }));
     const t2 = (await dev("POST /api/branches/main/tasks", {})).json.id;

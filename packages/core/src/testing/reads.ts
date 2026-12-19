@@ -1,11 +1,9 @@
-// What the Rust core's reads (rust/core/src/project/reads.rs) answer, against this core's API:
-// the same questions asked of both, and the same JSON, or the same refusal, expected back.
+// Reads to ask of a project, of everything in it or some, picked (random.test.ts), and what the
+// Rust core answers to each, as text to compare.
 
-import { comparable, readByName, type ReadArgs, type ReadName } from "../api/reads.ts";
-import { ApiError, Sapwood } from "../api/sapwood.ts";
-import type { ExportOptions } from "../export/json.ts";
-import { ExportNeedsPlugins } from "../export/plugins.ts";
-import type { Project } from "../project/project.ts";
+import type { ReadArgs, ReadName } from "../api/reads.ts";
+import type { Doc } from "../ops/doc.ts";
+import type { ResolvedSchema } from "../schema/resolve.ts";
 import { pick, type Gen } from "./edits.ts";
 import { isRefusal, type RustVersion } from "../rust.ts";
 
@@ -13,24 +11,15 @@ export interface Read {
   name: ReadName;
   args: ReadArgs;
 }
-/** An answer as comparable values. */
-const plain = (name: string, text: string): unknown => JSON.parse(comparable(name, text)) as unknown;
 
-/** Both answers to a read, as comparable values: JSON, or `{refused: code, message}`. */
-export function bothAnswers(s: Sapwood, v: RustVersion, { name, args }: Read): { here: unknown; there: unknown } {
-  let here: unknown;
-  try {
-    here = plain(name, JSON.stringify(readByName(s, name, args) ?? null));
-  } catch (e) {
-    if (!(e instanceof ApiError)) throw e;
-    here = { refused: e.code, message: e.message };
-  }
+/** An answer: its JSON, or the refusal. */
+export function answer(v: RustVersion, { name, args }: Read): string {
   const r = v.read(name, JSON.stringify(args));
-  return { here, there: typeof r !== "string" ? { refused: r.code, message: r.message } : plain(name, r) };
+  return typeof r === "string" ? r : `refused ${r.code}: ${r.message}`;
 }
 
 /** Reads to compare on a project: of everything in it where `g` is null, else some, picked. */
-export function readsOf(p: Project, g: Gen | null): Read[] {
+export function readsOf(p: { doc: Doc; schema: ResolvedSchema }, g: Gen | null): Read[] {
   const out: Read[] = [];
   const add = (name: ReadName, args: ReadArgs = {}) => out.push({ name, args });
   const some = <T,>(xs: readonly T[], n: number): readonly T[] => (g && xs.length > n ? Array.from({ length: n }, () => pick(g, xs)) : xs);
@@ -38,7 +27,7 @@ export function readsOf(p: Project, g: Gen | null): Read[] {
   const types = [...p.schema.types.keys()];
   const named = [...types, ...p.schema.traits.keys(), "Nope"];
   const ids = ["a", "b", "c", "n", "t", "A", "old", "fresh", "zz", "Config", "", "~s1.s1r7"];
-  const packs = [...p.wb.packs.keys(), "nope"];
+  const packs = [...[...p.doc.packs.values()].map((x) => x.name), "nope"];
   const locales = ["en", "fr", "ja", "xx"];
   const variants = ["ios,1.4", "web 1.0", "android+2.0", "ios", "ios,1.4,fr", "clientVersion=1.4 platform=web locale=ja", "ios,android,1.0", "nope", "x=1", "locale=zz", "platform=2", "fr,ja", "ios,1.0,1.4"];
 
@@ -105,19 +94,12 @@ export function readsOf(p: Project, g: Gen | null): Read[] {
   return out;
 }
 
-/** The export by both cores, as comparable text: each file's path, SHA-256 and text, or why not. */
-export async function bothExports(s: Sapwood, v: RustVersion, opts: ReadArgs): Promise<{ here: unknown; there: unknown }> {
-  const files = (l: { path: string; sha256: string; bytes: number; text: string }[]) => l.map((f) => `${f.path} ${f.bytes} ${f.sha256}\n${f.text}`);
-  let here: unknown;
-  try {
-    here = files(s.export(opts as ExportOptions).map((f) => ({ path: f.path, sha256: f.sha256, bytes: f.bytes, text: f.parts.join("") })));
-  } catch (e) {
-    here = e instanceof ExportNeedsPlugins ? "plugins" : (e as Error).message;
-  }
+/** The export, as text: each file's path, size, SHA-256 and text, or why not. */
+export async function exported(v: RustVersion, opts: ReadArgs): Promise<string[] | string> {
   const r = await v.export(JSON.stringify(opts));
-  if (isRefusal(r)) return { here, there: r.code === "needs-plugins" ? "plugins" : r.message };
+  if (isRefusal(r)) return r.code === "needs-plugins" ? "plugins" : r.message;
   const list = JSON.parse(r.files()) as { path: string; bytes: number; sha256: string }[];
   const parts = r.parts();
   const text = (i: number) => Buffer.concat(Array.from({ length: parts[i]! }, (_, k) => r.part(i, k)!)).toString();
-  return { here, there: files(list.map((f, i) => ({ ...f, text: text(i) }))) };
+  return list.map((f, i) => `${f.path} ${f.bytes} ${f.sha256}\n${text(i)}`);
 }

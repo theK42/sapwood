@@ -200,3 +200,14 @@ impl<'e> Reader<'e> {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::basis_of;
+
+    /// Stale marks' hash is fixed: other implementations must compute the same.
+    #[test]
+    fn basis_is_fixed() {
+        assert_eq!([basis_of(""), basis_of("Sword"), basis_of("Épée 🗡")].map(|s| s.to_string()), ["488bdcb81aee8d83", "adb98379131d71b8", "19d67c12a983825f"]);
+    }
+}

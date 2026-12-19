@@ -1,113 +1,77 @@
-// Changes to ask both cores for (docs/rust-core.md, step 5), and what each gives, to compare.
+// Changes to ask of a project, right or wrong, picked from what it has (random.test.ts), and a
+// view of a project for picking them.
 
-import { ApiError, type Change, type JsonValue, type Patch, type Sapwood } from "../api/sapwood.ts";
+import type { JsonValue, Patch, Sapwood } from "../api/sapwood.ts";
 import type { SheetEdit } from "../api/sheetedit.ts";
-import { OpError } from "../ops/doc.ts";
-import type { Op } from "../ops/ops.ts";
-import type { SchemaPreview } from "../api/schemaPreview.ts";
 import type { FieldDef, FieldType, RuleDef, Schema } from "../schema/model.ts";
 import { resolveSchema } from "../schema/resolve.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
-import { isRefusal, returnedFor, type RustWriter } from "../rust.ts";
+import { returnedFor } from "../rust.ts";
 import { linesToCsv, linesToXliff } from "../api/translators.ts";
 import { int, pick as pickOf, type Gen } from "./edits.ts";
-import { canonError, canonOps } from "./rust.ts";
-import { FORMULAS, said, VALUES } from "./rust.world.ts";
+import { FORMULAS, VALUES } from "./world.ts";
+import type { RustSapwood } from "../api/served.ts";
+import type { Content } from "../formula/content.ts";
+import type { Doc } from "../ops/doc.ts";
+import type { ResolvedSchema } from "../schema/resolve.ts";
 
 /** One of these; undefined where there are none, as once every enum is removed. */
 const pick = <T,>(g: Gen, xs: readonly T[]): T => (xs.length ? pickOf(g, xs) : (undefined as T));
+
+/** What the generators read of a project: once per call, as its document is read whole. */
+export class View {
+  readonly s: RustSapwood;
+  readonly doc: Doc;
+  constructor(s: RustSapwood) {
+    this.s = s;
+    this.doc = s.doc;
+  }
+  get schema(): ResolvedSchema {
+    return this.s.resolved;
+  }
+  /** Every entity, inactive ones too: its ID (null for one with none to give) and type. */
+  entities(): { id: string | null; type: string }[] {
+    return [...this.schema.types.values()].filter((t) => !t.def.singleton).flatMap((t) => this.s.query(t.def.name, { inactive: true }).map((e) => ({ id: (e.$id as string | undefined) ?? null, type: e.$type })));
+  }
+  packName(id: string): string {
+    return this.doc.packs.get(id)?.name ?? id;
+  }
+  /** The entities an arm's sheets name, by their rows' first two cells as typed. */
+  armRows(arm: string): { entity: { id: string; type: string } | null }[] {
+    const typed = (c: Content | undefined) => (c && "v" in c && typeof c.v === "string" ? c.v : "");
+    return [...this.doc.sheets.values()].filter((x) => x.pack === arm).flatMap((x) =>
+      x.rows.order.map((row) => {
+        const [type, id] = x.cols.order.slice(0, 2).map((col) => typed(x.cells.at(row, col)));
+        return { entity: type && id ? { id, type: type.replace(/^[-#]/, "") } : null };
+      }),
+    );
+  }
+}
 
 export interface Call {
   name: string;
   args: Record<string, unknown>;
 }
 
-/** These of a call's arguments, where it has them. */
-const opt = (args: Record<string, unknown>, ...keys: string[]): Record<string, never> => Object.fromEntries(keys.filter((k) => args[k] !== undefined).map((k) => [k, args[k]])) as Record<string, never>;
-
-/** The same change asked of this core. */
-function here(s: Sapwood, { name, args }: Call): unknown {
-  switch (name) {
-    case "patch":
-      return s.apply(args["patches"] as Patch[]);
-    case "ops":
-      return s.applyOps(args["ops"] as Op[]);
-    case "undo":
-      return s.undo();
-    case "redo":
-      return s.redo();
-    case "applySchema":
-      return s.applySchema(args["yaml"] as string, { force: args["force"] === true });
-    case "previewSchema":
-      return s.previewSchema(args["yaml"] as string, { issues: args["issues"] !== false });
-    case "previewRetire":
-      return s.previewRetire(args["dimension"] as string, args["value"] as string);
-    case "previewMove":
-      return s.previewMove(args["ids"] as string[], args["pack"] as string, opt(args, "sheet"));
-    case "reviewMove":
-      return s.reviewMove(args["ids"] as string[], args["pack"] as string | null, opt(args, "sheet", "choices"));
-    case "previewWizard":
-      return s.previewWizard(args["wizard"] as string, args["params"] as Record<string, unknown>, opt(args, "cursor"));
-    case "previewArchive":
-      return s.previewArchive(args["experiment"] as string, args["winner"] as string);
-    case "previewTranslations":
-      return s.previewTranslations(args["locale"] as string, args["text"] as string, opt(args, "format"));
-    case "checkRule":
-      return s.checkRule(args["rule"] as RuleDef, args["yaml"] as string | undefined);
-    default:
-      throw new Error(`No change called ${name}`);
-  }
-}
-
-const cells = (l: { sheet: string; cell: string }[]) => l.map((f) => `${f.sheet}!${f.cell}`).sort();
-const preview = (p: SchemaPreview) => ({ ...p, formulas: cells(p.formulas) });
-
-/** A move's report: the order its cells were written in, which formulas are listed in, means nothing. */
-const order = (r: unknown): unknown => {
-  const o = r as { lost?: { sheet: string; cell: string }[]; formulas?: { cell: { sheet: string; cell: string }; why: string }[]; report?: unknown } | null;
-  if (o?.report) return { ...o, report: order(o.report) };
-  if (!o?.lost) return r;
-  return { ...o, lost: cells(o.lost), formulas: o.formulas!.map((f) => `${f.cell.sheet}!${f.cell.cell} ${f.why}`).sort() };
-};
-
-/** A change as comparable values: its ops in order, but for runs of cells. */
-function canon(x: unknown): unknown {
-  if (typeof x !== "object" || x === null) return x;
-  x = order(JSON.parse(JSON.stringify(x)));
-  if (typeof x !== "object" || x === null) return x;
-  if ("changes" in x) return preview(JSON.parse(JSON.stringify(x)) as SchemaPreview);
-  if (!("ops" in x)) return x;
-  const c = JSON.parse(JSON.stringify(x)) as Change;
-  return { ...c, ops: canonOps(c.ops), inverse: canonOps(c.inverse), formulas: c.formulas.map((f) => `${f.sheet}!${f.cell}`).sort() };
-}
-
-/** Translators' files are read here for both: the Rust core is given their lines. */
-function forRust(args: Record<string, unknown>): Record<string, unknown> {
-  if (Array.isArray(args["patches"])) return { ...args, patches: (args["patches"] as Record<string, unknown>[]).map(forRust) };
-  return typeof args["text"] === "string" ? returnedFor(args) : args;
-}
-
-/** What both cores make of a change: null for `here` where this core failed by accident. */
-export function bothChanges(s: Sapwood, w: RustWriter, call: Call): { here: unknown; there: unknown } {
-  let mine: unknown;
-  // An edited schema's YAML is read and checked here for both: the Rust core is given what it says.
-  let { args } = call;
+/**
+ * A call's arguments as the Rust core takes them, or null where it has none to take. An edited
+ * schema's YAML is read here: the Rust core is given what it says, and a check of a rule made with
+ * YAML that doesn't read is made without it. Translators' files are read here too: the Rust core
+ * is given their lines.
+ */
+export function forRust(s: View, { name, args }: Call): Record<string, unknown> | null {
   if (typeof args["yaml"] === "string") {
-    const { schema, issues } = parseSchema(args["yaml"], { existing: s.project.doc.schema });
+    const { schema, issues } = parseSchema(args["yaml"], { existing: s.doc.schema });
     if (issues.length || resolveSchema(schema).issues.length) {
-      if (call.name !== "checkRule") return { here: 0, there: 0 };
+      if (name !== "checkRule") return null;
       args = { ...args, yaml: undefined };
     } else args = { ...args, yaml: undefined, schema };
   }
-  try {
-    mine = canon(here(s, call));
-  } catch (e) {
-    if (e instanceof ApiError) mine = { refused: e.code, message: said(e.message) };
-    else if (e instanceof OpError) mine = { refused: "op", message: canonError(e.message) };
-    else return { here: null, there: (e as Error).stack };
-  }
-  const r = w.call(call.name, JSON.stringify(forRust(args)));
-  return { here: mine, there: typeof r === "string" ? canon(JSON.parse(r)) : isRefusal(r) ? { refused: r.code, message: canonError(said(r.message)) } : r };
+  return returned(args);
+}
+function returned(args: Record<string, unknown>): Record<string, unknown> {
+  if (Array.isArray(args["patches"])) return { ...args, patches: (args["patches"] as Record<string, unknown>[]).map(returned) };
+  return typeof args["text"] === "string" ? returnedFor(args) : args;
 }
 
 const IDS = ["a", "a", "b", "c", "n", "t", "A", "old", "fresh", "d", "e", "n1", "n2", "zz", "~s1.s1r7", "~s1.s1r8"];
@@ -126,7 +90,7 @@ const SHEETS = ["S", "S", "T", "U", "N", "Weapon", "Ammo", "New", "nope", "Drop"
 const PLACES: JsonValue[] = [null, "ios", "clientVersion>=1.4", "", "nope", ["ios"], ["ios", "android"], 3, "clientVersion<1.0", "android clientVersion<2.0", ["clientVersion>=1.4", ""]];
 
 /** A value that fits a field, mostly. */
-function fitting(g: Gen, s: Sapwood, t: FieldType, deep = 0): JsonValue {
+function fitting(g: Gen, s: View, t: FieldType, deep = 0): JsonValue {
   if (int(g, 11) === 0) return pick(g, JSONS);
   if (int(g, 9) === 0) return { $formula: pick(g, ["=C1+1", "=C2", '=B1', '="x"', "=BLANK()", "=Z9", "=T!AB12", '=ENTITY("a","Weapon").power', '="30s"', "=1/0"]) };
   if (int(g, 9) === 0) return null;
@@ -142,7 +106,7 @@ function fitting(g: Gen, s: Sapwood, t: FieldType, deep = 0): JsonValue {
     case "ref": return pick(g, ["a", "b", "t", "c", "zz"]);
     case "list": return deep > 2 ? [] : some(3, () => fitting(g, s, t.of, deep + 1)).filter((x) => x !== null && typeof x !== "object");
     case "struct": {
-      const fields = s.project.schema.structs.get(t.name)?.fields ?? [];
+      const fields = s.schema.structs.get(t.name)?.fields ?? [];
       return Object.fromEntries(fields.filter(() => int(g, 2)).map((f) => [f.name, deep > 2 ? null : fitting(g, s, f.type, deep + 1)]));
     }
     case "union": return pick(g, [{ kind: "Box", w: 1, items: ["a"] }, { kind: "Cost", currency: "x" }]);
@@ -150,11 +114,11 @@ function fitting(g: Gen, s: Sapwood, t: FieldType, deep = 0): JsonValue {
   }
 }
 
-function genFields(g: Gen, s: Sapwood, type: string | undefined, create: boolean): Record<string, JsonValue> {
+function genFields(g: Gen, s: View, type: string | undefined, create: boolean): Record<string, JsonValue> {
   const f: Record<string, JsonValue> = {};
-  const auto = type !== undefined && s.project.schema.types.get(type)?.def.ids === "auto";
+  const auto = type !== undefined && s.schema.types.get(type)?.def.ids === "auto";
   if (create ? int(g, 12) && (!auto || !int(g, 9)) : int(g, 9) === 0) f["$id"] = pick(g, ["n1", "n2", "n3", "n4", "n5", "n6", "a", "b", "A", "x@ios", "", 3, "fresh", " sp "]);
-  const fields = s.project.schema.types.get(type ?? "")?.fields.map((x) => x.def) ?? [];
+  const fields = s.schema.types.get(type ?? "")?.fields.map((x) => x.def) ?? [];
   for (let i = int(g, 3); i > 0; i--) {
     if (!fields.length || int(g, 11) === 0) f[pick(g, FIELDS)] = pick(g, JSONS);
     else {
@@ -210,15 +174,15 @@ export function genSheetEdit(g: Gen): SheetEdit {
 }
 
 /** A patch of any kind, right or wrong, of what the project has mostly. */
-export function genPatch(g: Gen, s: Sapwood): Patch {
-  const there = int(g, 9) ? s.project.project().entities : [];
+export function genPatch(g: Gen, s: View): Patch {
+  const there = int(g, 9) ? s.entities() : [];
   const e = there.length ? pick(g, there) : null;
   const id = e?.id ?? pick(g, IDS);
   const named = e ? { type: e.type } : int(g, 3) ? {} : { type: pick(g, TYPES) };
   const type = int(g, 5) ? named : {};
-  const sheets = [...s.project.doc.sheets.values()];
-  const packName = (id: string) => s.project.wb.packName(id);
-  const packs = [...s.project.doc.packs.values()].map((p) => p.name);
+  const sheets = [...s.doc.sheets.values()];
+  const packName = (id: string) => s.packName(id);
+  const packs = [...s.doc.packs.values()].map((p) => p.name);
   const aPack = () => (int(g, 6) ? pick(g, packs) : pick(g, PACKS));
   // A sheet there, by its name and pack; or any.
   const a = sheets.length && int(g, 7) ? pick(g, sheets) : null;
@@ -248,7 +212,7 @@ export function genPatch(g: Gen, s: Sapwood): Patch {
         return { op: "delete", id, ...type };
       case 10: case 11: {
         const fields = Object.fromEntries(Array.from({ length: 1 + int(g, 2) }, (): [string, JsonValue] => {
-          const all = s.project.schema.types.get("Config")?.fields.map((x) => x.def) ?? [];
+          const all = s.schema.types.get("Config")?.fields.map((x) => x.def) ?? [];
           const f = all.length && int(g, 7) ? pick(g, all) : undefined;
           return f ? [f.name, fitting(g, s, f.type)] : [pick(g, ["first", "cost", "on", "nope", "$id"]), pick(g, JSONS)];
         }));
@@ -280,13 +244,13 @@ export function genPatch(g: Gen, s: Sapwood): Patch {
 }
 
 /** A change to an experiment, or in one of its arms. */
-function genArms(g: Gen, s: Sapwood, id: string, type: string | undefined): object {
-  const all = [...s.project.doc.experiments.values()];
+function genArms(g: Gen, s: View, id: string, type: string | undefined): object {
+  const all = [...s.doc.experiments.values()];
   const x = all.length && int(g, 9) ? pick(g, all) : undefined;
   const a = x?.arms.length && int(g, 14) ? pick(g, x.arms).name : pick(g, ["control", "nope", " Cheap "]);
   const experiment = x?.name ?? pick(g, ["nope", "price", " PRICE "]);
   const arm = `${experiment}/${a}`;
-  const there = s.project.doc.experiments.size && int(g, 2) ? s.project.armRows(x?.arms.find((y) => y.name === a)?.id ?? "").flatMap((r) => (r.entity?.id ? [r.entity] : [])) : [];
+  const there = s.doc.experiments.size && int(g, 2) ? s.armRows(x?.arms.find((y) => y.name === a)?.id ?? "").flatMap((r) => (r.entity?.id ? [r.entity] : [])) : [];
   // One of the arm's own rows, or one of the base's.
   const e = there.length ? pick(g, there) : undefined;
   const of = { id: e?.id ?? id, ...(int(g, 3) ? ((e?.type ?? type) ? { type: e?.type ?? type } : {}) : {}) };
@@ -314,16 +278,16 @@ function genArms(g: Gen, s: Sapwood, id: string, type: string | undefined): obje
 }
 
 /** Some entities, and where to. */
-function genMove(g: Gen, s: Sapwood): { ids: JsonValue[]; pack: string; sheet?: string } {
-  const all = s.project.project().entities.filter((e) => e.id !== null);
+function genMove(g: Gen, s: View): { ids: JsonValue[]; pack: string; sheet?: string } {
+  const all = s.entities().filter((e) => e.id !== null);
   const ids = Array.from({ length: int(g, 12) ? 1 + int(g, 2) : 0 }, (): JsonValue => {
     const e = all.length && int(g, 9) ? pick(g, all) : undefined;
     return e ? (int(g, 2) ? { id: e.id!, type: e.type } : e.id!) : pick(g, ["a", "zz", { id: "a" }, { id: "a", type: "Nope" }] as JsonValue[]);
   });
-  return { ids, pack: int(g, 9) ? pick(g, [...s.project.doc.packs.values()]).name : pick(g, PACKS), ...(int(g, 4) ? {} : { sheet: pick(g, SHEETS) }) };
+  return { ids, pack: int(g, 9) ? pick(g, [...s.doc.packs.values()]).name : pick(g, PACKS), ...(int(g, 4) ? {} : { sheet: pick(g, SHEETS) }) };
 }
 
-function genWizard(g: Gen, s: Sapwood): { wizard: string; params: Record<string, JsonValue>; cursor?: JsonValue } {
+function genWizard(g: Gen, s: View): { wizard: string; params: Record<string, JsonValue>; cursor?: JsonValue } {
   if (int(g, 2) === 0) {
     const cursor = { sheet: pick(g, ["S", "S", "T", "N", "nope"]), row: pick(g, [1, 3, 6, 20, 0, 1.5]), ...(int(g, 3) ? {} : { pack: pick(g, PACKS) }) };
     return { wizard: "Here", params: { id: pick(g, ["w", "a", "x y", ""]), ...(int(g, 1) ? { n: pick(g, ["4", 2, "x", ""]) } : {}) }, ...(int(g, 4) ? { cursor } : {}) };
@@ -331,19 +295,19 @@ function genWizard(g: Gen, s: Sapwood): { wizard: string; params: Record<string,
   const params: Record<string, JsonValue> = { key: pick(g, ["one", "two", "three", "a", "", "X"]), items: pick(g, [["fire"], ["ice", "fire"], ["fire", "zz"], [], "fire", ["fire", "fire"]] as JsonValue[]) };
   if (int(g, 1)) params["power"] = pick(g, ["5", 7, "x", null, " ", 1.5]);
   if (int(g, 1)) params["boss"] = pick(g, [true, false, "TRUE", ""]);
-  if (int(g, 1)) params["pack"] = int(g, 4) ? pick(g, [...s.project.doc.packs.values()]).name : "nope";
+  if (int(g, 1)) params["pack"] = int(g, 4) ? pick(g, [...s.doc.packs.values()]).name : "nope";
   if (int(g, 14) === 0) params["odd"] = 1;
   return { wizard: int(g, 14) ? "Set" : "Nope", params };
 }
 
 /** A translator's file: what there is to translate, some of it done. */
-function genReturned(g: Gen, s: Sapwood): { locale: string; text: string; format?: string } {
+function genReturned(g: Gen, s: View): { locale: string; text: string; format?: string } {
   const locale = pick(g, ["fr", "fr", "ja", "ja", "en", "xx"]);
   const text = ((): string => {
     if (int(g, 14) === 0) return pick(g, ["", "id,nope\n", "<xliff", "x"]);
     let lines: ReturnType<Sapwood["translationLines"]> = [];
     try {
-      lines = s.translationLines(locale);
+      lines = s.s.translationLines(locale);
     } catch {
       // not a locale to translate into
     }
@@ -354,13 +318,13 @@ function genReturned(g: Gen, s: Sapwood): { locale: string; text: string; format
 }
 
 /** What a change would do, asked without making it. */
-export function genPreview(g: Gen, s: Sapwood): Call {
-  const experiment = pick(g, [...[...s.project.doc.experiments.values()].map((x) => x.name), "price"]);
+export function genPreview(g: Gen, s: View): Call {
+  const experiment = pick(g, [...[...s.doc.experiments.values()].map((x) => x.name), "price"]);
   switch (int(g, 6)) {
     case 0: case 1:
       return { name: "previewMove", args: { ...genMove(g, s) } };
     case 2: case 3: {
-      const keys = s.project.project().entities.map((e) => `${e.type}:${e.id}`);
+      const keys = s.entities().map((e) => `${e.type}:${e.id}`);
       const choices = Object.fromEntries(keys.filter(() => int(g, 3) === 0).map((k) => [k, int(g, 1) > 0]));
       const m = genMove(g, s);
       return { name: "reviewMove", args: { ...m, pack: int(g, 3) ? m.pack : null, choices } };
@@ -375,8 +339,8 @@ export function genPreview(g: Gen, s: Sapwood): Call {
 }
 
 /** A dimension and one of its values, mostly. */
-export function genValue(g: Gen, s: Sapwood): { dimension: string; value: string } {
-  const dims = s.project.doc.schema.dimensions;
+export function genValue(g: Gen, s: View): { dimension: string; value: string } {
+  const dims = s.doc.schema.dimensions;
   const d = dims.length ? pick(g, dims) : undefined;
   if (!d || int(g, 9) === 0) return { dimension: pick(g, ["locale", "platform", "nope"]), value: pick(g, ["fr", "nope", "1.0"]) };
   // Mostly the oldest version: the one that may be retired.
@@ -386,8 +350,8 @@ export function genValue(g: Gen, s: Sapwood): { dimension: string; value: string
 const NEW_TYPES = ["int", "string", "bool", "float", "list<int>", "list<string>", "ref<Weapon>", "struct<Cost>", "enum<Element>", "json", "duration"];
 
 /** The schema edited, in one or several ways, as YAML: right or wrong. */
-export function genSchema(g: Gen, s: Sapwood): string {
-  const x: Schema = structuredClone(s.project.doc.schema);
+export function genSchema(g: Gen, s: View): string {
+  const x: Schema = structuredClone(s.doc.schema);
   const owners = () => [...x.types, ...x.traits, ...x.structs];
   const text: ((t: string) => string)[] = [];
   const word = (from: string, to: string) => text.push((t) => t.replace(new RegExp(`(?<![\\w-])${from}(?![\\w-])`, "g"), to));
@@ -472,7 +436,7 @@ export function genRule(g: Gen, id = "r9"): RuleDef {
 }
 
 /** A schema change, or what one would do. */
-export function genSchemaCall(g: Gen, s: Sapwood): Call {
+export function genSchemaCall(g: Gen, s: View): Call {
   const k = int(g, 9);
   if (k < 5) return { name: "applySchema", args: { yaml: genSchema(g, s), force: int(g, 2) > 0 } };
   if (k < 7) return { name: "previewSchema", args: { yaml: genSchema(g, s), ...(int(g, 1) ? { issues: false } : {}) } };

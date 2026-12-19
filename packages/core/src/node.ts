@@ -7,9 +7,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, 
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Sapwood } from "./api/sapwood.ts";
 import { ExportPluginError, transformOf, type TransformLoader } from "./export/plugins.ts";
-import type { Doc } from "./ops/doc.ts";
 import { isRowsHeaderLine } from "./project/load.ts";
 import type { RustCore, RustDoc } from "./rust.ts";
 import { rustProjectDoc, rustRowsDoc } from "./api/served.ts";
@@ -142,25 +140,10 @@ function replaceWith(tmp: string, file: string): void {
 }
 
 /**
- * A new project from a schema and a project definition file, as `init --from` reads it: the rows
- * form (docFromRowLines), read a line at a time, or project.yaml, read whole. A schema with
- * problems is refused (Sapwood.loadChecked).
+ * The document of a project definition file, as `init --from` reads it, by the Rust core: the
+ * rows form (docFromRowLines), read a line at a time, or project.yaml, read whole. A schema with
+ * problems is refused.
  */
-export function loadDefinitionFile(schemaYaml: string, file: string): Sapwood {
-  if (isRowsFile(file)) return Sapwood.loadRowsChecked(schemaYaml, readLinesSync(file));
-  return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8"));
-}
-
-/**
- * The document of a project definition file, as loadDefinitionFile reads it, for when only the
- * document is wanted (the server's `init` stores it): the rows form's project isn't built.
- */
-export function definitionFileDoc(schemaYaml: string, file: string): Doc {
-  if (isRowsFile(file)) return Sapwood.rowsDocChecked(schemaYaml, readLinesSync(file));
-  return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8")).doc;
-}
-
-/** The document of a project definition file, as definitionFileDoc reads it, by the Rust core. */
 export function rustDefinitionFileDoc(core: RustCore, schemaYaml: string, file: string): RustDoc {
   if (isRowsFile(file)) return rustRowsDoc(core, schemaYaml, readLinesSync(file), { checked: true });
   return rustProjectDoc(core, schemaYaml, readFileSync(file, "utf8"), { checked: true });

@@ -712,3 +712,51 @@ fn described(old: &Schema, now: &Schema, ops: &[Op]) -> Vec<Json> {
     }
     out.iter().map(|t| Json::from(t.as_str())).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{At, Issue};
+    use super::minus;
+
+    /// As counted afresh: an issue matches one in the other list with the same code, message and place, as many times as it's there.
+    fn naive<'i>(a: &'i [Issue], b: &[Issue]) -> Vec<&'i Issue> {
+        let key = |i: &Issue| (i.code, i.message.clone(), i.at.as_ref().map(|a| (a.sheet, a.row, a.col.clone())));
+        let mut left: Vec<_> = b.iter().map(key).collect();
+        a.iter()
+            .filter(|i| match left.iter().position(|k| *k == key(i)) {
+                Some(at) => {
+                    left.remove(at);
+                    false
+                }
+                None => true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn issues_one_side_has_that_the_other_hasnt_are_as_counted_afresh() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for _ in 0..2000 {
+            let mut list = || -> Vec<Issue> {
+                (0..next(13))
+                    .map(|_| Issue {
+                        warning: false,
+                        code: ["a", "b"][next(2) as usize],
+                        message: format!("m{}", next(4) + 1),
+                        at: (next(3) > 0).then(|| At { sheet: next(2) as u32, row: next(2) as u32, col: Some(["c1", "c2"][next(2) as usize].into()) }),
+                        also: Vec::new(),
+                    })
+                    .collect()
+            };
+            let (a, b) = (list(), list());
+            assert_eq!(minus(&a, &b), naive(&a, &b));
+            assert_eq!(minus(&b, &a), naive(&b, &a));
+        }
+    }
+}

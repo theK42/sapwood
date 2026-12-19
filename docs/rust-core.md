@@ -382,9 +382,26 @@ npx vitest run packages/web                                       # the web app'
 
 **Compared with TypeScript:** the write comparison (every change, read, export, on random projects) runs on the WebAssembly as on the Node binding, and so do the plugin and new-project comparisons. The web's tests compare a project held here, in WebAssembly, with the same project read through the server (a stand-in run by this core, and the real one), cell by cell and read by read. In a browser (Chromium, through the server with its policy), the core loads, compiles and answers.
 
-**What's left of TypeScript in the web:** the outline's shape (the schema, packs, sheets and layouts, without rows) is still built as a TypeScript `Project`, from the document the outline read gives, for features that read the schema and layouts; that goes with sub-step 4.
+**The outline's shape** (the schema, packs, sheets and layouts, without rows) is read from the document the outline read gives (`Shape`, core's `project/shape.ts`), not built as a TypeScript `Project`.
 
 **If the core fails** partway through a call (a fault in it, or out of memory), WebAssembly stops it where it is: the page says so and must be loaded again (`WasmCoreFailed`). A Node binding catches a fault and goes on; WebAssembly can't yet.
+
+**4. The TypeScript core removed.** `Project`, the formula engine and its function library, validation, the `Sapwood` class and the TypeScript side of `--rust` are gone, with their comparison tests and benches; the commands in the steps above record how each step was shown then. The server, the CLI and MCP need the Rust core built (`npm run rust`), and say so if it isn't. `Sapwood` is now the API's interface, which `RustSapwood` implements. Core keeps what's around the Rust core: the types, the schema's YAML, documents as lines and JSON, translators' files, export plugins, the Node and WebAssembly facades. Snapshots' saved values (`snapshot_values`) are no longer written or read; rows already there are left. The API's tests run on the Rust core (`testing/sapwood.ts`), and the TypeScript-only unit tests that had a Rust part to go to were ported to Rust's tests.
+
+The random edits now hold the Rust core to its own invariants:
+
+- **`testing/random.test.ts`:** random patches, previews, schema edits, raw ops, undo and redo, on a small project with most of what a schema can ask for. After each, its ops on the document before give the document after, its inverse gives the one before back, and the document reads back the same from its lines. Now and then and at the end, the project kept up reads the same as one built afresh from its document: issues, entities, references, every read, the export. At the end, undoing every change gives the first document back, and redoing them the last. It runs on the WebAssembly too, without what only a server has.
+- **`testing/engine.random.test.ts`:** the engine kept up edit by edit comes to what an engine started afresh works out, cell by cell and spill by spill: every function on random arguments, random formulas, and projects edited at random.
+
+```
+npx vitest run packages/core/src/testing/random.test.ts           # RUNS=3000 QUICK=1 for a long run
+SAPWOOD_WASM=1 npx vitest run packages/core/src/testing/random.test.ts
+npx vitest run packages/core/src/testing/engine.random.test.ts    # RUNS=6000 -t "edited at random"
+```
+
+**Found by them:** undoing a sheet's move within its pack put it back next to the sheet it had followed, which isn't where it was when another pack's sheets were between them. A sheet's order within its pack now keeps the places its pack's sheets have among the others (`reorder`, in `apply.rs`), so its inverse is exact. The outline's validation counts by sheet came in no fixed order; they're by sheet ID now.
+
+**Left out of them, as they are in both cores:** two formulas whose spills would land on the same cells: which spills is the one worked out first, and a project built afresh works them out in another order than the edits came in. And a formula for a row's type or ID that reads, through `ENTITIES`, the entities it makes: a loop that can settle one way kept up and another afresh.
 
 ## Shipping it
 
@@ -394,4 +411,4 @@ npx vitest run packages/web                                       # the web app'
 
 ## Meanwhile
 
-Until step 6, a change to core's behaviour is made in TypeScript, and then in Rust if that part is ported. Large new features in core are best held until step 5, now that step 4 is done.
+A change to core's behaviour is made in Rust (`rust/core`), with what the API's TypeScript types say of it, since step 6 (2026-12-18).
