@@ -91,7 +91,7 @@ npm test
 
 In a clone, the commands run from the TypeScript source as it is: `node packages/cli/src/main.ts`, `node packages/server/src/main.ts` and `node packages/mcp/src/main.ts`. The server serves the web app once it's built with `npm run build:web`.
 
-The npm package is `packages/sapwood`: `npm run build --workspace=packages/sapwood` bundles the commands and copies the web app in, and `node packages/sapwood/check.ts` packs it, installs the tarball into an empty folder and tries each command, as CI does. To publish, `npm run release` from the repository's root (it builds first); the root itself is private and can't be published.
+The npm package is `packages/sapwood`: `npm run build --workspace=packages/sapwood` bundles the commands and copies the web app in, writing the package as published into `packages/sapwood/out`, and `node packages/sapwood/check.ts` packs it, installs the tarball into an empty folder and tries each command, as CI does. The Rust core's Node binding isn't in it: it's a package of its own for each platform, which CI builds and tests on each (`packages/sapwood/native.ts`). To publish, push and let CI pass, then `npm run release` from the repository's root: it publishes that commit's six platform packages from CI, then builds and publishes Sapwood; the root itself is private and can't be published.
 
 To work on the web app, run a server, then `npm run dev:web`: Vite serves the app on http://localhost:5173 and passes `/api` and `/auth` on to the server (`$SAPWOOD_SERVER`, default http://127.0.0.1:8417), so changes show at once.
 

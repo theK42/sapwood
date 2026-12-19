@@ -1,8 +1,10 @@
 # Checks every push and pull request: types, tests, the npm package installed from its
-# tarball (packages/sapwood/check.ts), and the Docker image run with and without Litestream
-# (docker/check.sh). On main, once those pass, publishes the image to GitHub's container
-# registry as ghcr.io/thek42/sapwood: `latest` and the commit's SHA (docs/HOSTING.md). Run
-# by hand from the Actions tab to publish the image again.
+# tarball (packages/sapwood/check.ts), the Rust core's Node binding built and tried on each
+# platform, as the npm packages the release publishes (packages/sapwood/release.ts), and the
+# Docker image run with and without Litestream (docker/check.sh). On main, once those pass,
+# publishes the image to GitHub's container registry as ghcr.io/thek42/sapwood: `latest` and
+# the commit's SHA (docs/HOSTING.md). Run by hand from the Actions tab to publish the image
+# again.
 name: CI
 
 on:
@@ -53,6 +55,48 @@ jobs:
         env:
           SAPWOOD_RUST: "1"
           SAPWOOD_WASM: "1"
+
+  # The Rust core's Node binding for each platform, as an npm package of its own
+  # (packages/sapwood/native.ts), with core's tests run on it there. Kept as the run's artifacts,
+  # native-<target>, which the release publishes (packages/sapwood/release.ts).
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: win32-x64, runner: windows-latest }
+          - { target: win32-arm64, runner: windows-11-arm }
+          - { target: darwin-x64, runner: macos-15-intel }
+          - { target: darwin-arm64, runner: macos-latest }
+          # The oldest Ubuntu runner, for the oldest glibc the binding asks for (2.35).
+          - { target: linux-x64-gnu, runner: ubuntu-22.04 }
+          - { target: linux-arm64-gnu, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      # What's shipped carries no debug information; panics still say where.
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+      # macOS from 11 (Big Sur) on.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          check-latest: true
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci --no-audit --no-fund
+      - run: npm run rust -- --node
+      - run: npx vitest run packages/core
+        env:
+          SAPWOOD_RUST: "1"
+      - run: node packages/sapwood/native.ts rust/sapwood.node native ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: native/*.tgz
+          if-no-files-found: error
 
   image:
     needs: [check, rust]

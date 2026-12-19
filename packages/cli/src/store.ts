@@ -6,7 +6,7 @@
 
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { loadRustCore, RustSapwood, writeRustDocSync, type RustCore, type Served } from "@thek42/sapwood-core/node";
+import { loadRustCore, noRustCore, RustSapwood, writeRustDocSync, type RustCore, type Served } from "@thek42/sapwood-core/node";
 import { UsageError } from "./values.ts";
 
 export const PROJECT_FILE = "sapwood.json";
@@ -30,7 +30,7 @@ let loaded: RustCore | undefined;
 /** The core projects are held by: the Rust core (docs/rust-core.md), installed with Sapwood or built here. */
 export function rustCore(): RustCore {
   loaded ??= loadRustCore() ?? undefined;
-  if (!loaded) throw new UsageError("The Rust core isn't built: npm run rust in the Sapwood folder");
+  if (!loaded) throw new UsageError(noRustCore());
   return loaded;
 }
 

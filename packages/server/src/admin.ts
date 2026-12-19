@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { SAPWOOD_VERSION, type TransformLoader } from "@thek42/sapwood-core";
-import { loadRustCore, rustDefinitionFileDoc, rustProjectDoc, transformLoader, type RustCore } from "@thek42/sapwood-core/node";
+import { loadRustCore, noRustCore, rustDefinitionFileDoc, rustProjectDoc, transformLoader, type RustCore } from "@thek42/sapwood-core/node";
 import { Auth, isRole, type Role, type Scopes } from "./auth.ts";
 import { Db } from "./db.ts";
 import { GitHub, type GitHubConfig } from "./github.ts";
@@ -93,7 +93,7 @@ class Usage extends Error {}
 /** The Rust core, from its file if given, else where it's installed or built. */
 function theCore(path?: string): RustCore {
   const core = loadRustCore(path);
-  if (!core) throw new Usage(`The Rust core isn't ${path === undefined ? "built: npm run rust in the Sapwood folder" : `at ${path}`}`);
+  if (!core) throw new Usage(path === undefined ? noRustCore() : `The Rust core isn't at ${path}`);
   return core;
 }
 

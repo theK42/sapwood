@@ -486,7 +486,7 @@ Left, measured: building a project is still about 2.5 s (a cold load, a task's f
 
 ## Phase 7: The Rust core
 
-Planned (2026-12-14): core rewritten in Rust behind the same API, for threads and memory at 2M rows. The spike said go on ([S4](spikes/S4-rust-core.md)), and steps 1 to 5 are done: the document with its ops, the formula engine, the project with its validation, reads, and writes (2026-12-17). Step 6 has the server, the CLI, MCP and the web on Rust, and TypeScript's core removed (2026-12-18); shipping the native binding for each platform is what's left. The plan, its steps and what each must show: [rust-core.md](rust-core.md).
+Planned (2026-12-14): core rewritten in Rust behind the same API, for threads and memory at 2M rows. The spike said go on ([S4](spikes/S4-rust-core.md)), and steps 1 to 5 are done: the document with its ops, the formula engine, the project with its validation, reads, and writes (2026-12-17). Step 6 has the server, the CLI, MCP and the web on Rust, and TypeScript's core removed (2026-12-18), and the native binding as a package for each platform, built and tested on each in CI and published by the release before Sapwood (2026-12-19; not yet run in CI or released). The plan, its steps and what each must show: [rust-core.md](rust-core.md).
 
 ## Stretch and later
 

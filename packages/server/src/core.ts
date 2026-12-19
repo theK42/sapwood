@@ -3,7 +3,7 @@
 // versions of it haven't changed; a project's reads are of a version of it, on any thread.
 
 import { OpError, conflictId, docFromLines, docLines, type Conflict, type Doc, type DocDiff, type HistoryStep, type Op, type Side, type Touch } from "@thek42/sapwood-core";
-import { loadRustCore, RustSapwood, type RustCore, type RustDoc, type Served } from "@thek42/sapwood-core/node";
+import { loadRustCore, noRustCore, RustSapwood, type RustCore, type RustDoc, type Served } from "@thek42/sapwood-core/node";
 
 /** Conflicts settled by their IDs (core's conflictId). */
 export type Resolutions = Record<string, Side>;
@@ -173,6 +173,6 @@ let loaded: Core | undefined;
 export function defaultCore(): Core {
   if (loaded) return loaded;
   const core = loadRustCore();
-  if (!core) throw new Error("The Rust core isn't built: npm run rust in the Sapwood folder");
+  if (!core) throw new Error(noRustCore());
   return (loaded = rustCore(core));
 }

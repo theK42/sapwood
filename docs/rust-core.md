@@ -71,7 +71,7 @@ If it misses these, the write-up says why, and worker threads in JavaScript are 
 2. **The CLI and MCP:** a local `sapwood.json` is held by the Rust core through the Node binding, as the server holds projects. MCP comes with it: it works through the CLI's backends.
 3. **The web:** the same crate as WebAssembly, behind the same requests, for projects held in the browser (under 25k rows). The web stops holding a TypeScript `Project` for its outline: it reads the outline as JSON, from the server or from the WebAssembly core.
 4. **The TypeScript core removed:** `Project`, the formula engine, validation and the `Sapwood` class. Core keeps what's around it: types, schema YAML, translators' files, export plugins, the facade. Its API tests run on the Rust core; the comparisons with TypeScript end, and the random edits check the Rust core against its own invariants instead.
-5. **Shipping:** the Node binding built for Windows, macOS and Linux (x64 and ARM) in CI, as optional npm packages; the WebAssembly in the web build; the Docker image building its own. Publishing waits for the word, as releases do.
+5. **Shipping:** the Node binding built for Windows, macOS and Linux (x64 and ARM) in CI, as optional npm packages; the WebAssembly in the web build; the Docker image building its own. Publishing waits for the word, as releases do. **Done**, but for running in CI and publishing ([below](#step-6-the-cli-mcp-and-the-web)).
 
 Cell search can't come sooner than step 2: it finds computed values as well as text, so it needs the engine.
 
@@ -403,9 +403,18 @@ npx vitest run packages/core/src/testing/engine.random.test.ts    # RUNS=6000 -t
 
 **Left out of them, as they are in both cores:** two formulas whose spills would land on the same cells: which spills is the one worked out first, and a project built afresh works them out in another order than the edits came in. And a formula for a row's type or ID that reads, through `ENTITIES`, the entities it makes: a loop that can settle one way kept up and another afresh.
 
+**5. Shipping.** The npm package no longer carries a binding. The Rust core's Node binding is a package of its own for each platform, `@thek42/sapwood-<platform>` (`win32-x64`, `win32-arm64`, `darwin-x64`, `darwin-arm64`, `linux-x64-gnu`, `linux-arm64-gnu`), each one of `@thek42/sapwood`'s optional dependencies, at Sapwood's version, and npm installs only the one for the machine it's on (by `os`, `cpu` and `libc`), so installing Sapwood compiles nothing. The core is looked for beside the bundle, then where `npm run rust` builds it in a checkout, then in the platform's package (`loadRustCore`, core's `node.ts`); when there's none, the commands say which package is missing, or in a checkout to build it. There's none for Linux on musl (Alpine) yet: it says so.
+
+- **CI** builds the binding on each platform's own runner (`native` in `ci.yml`, `npm run rust -- --node`), runs core's tests on it there, makes its package (`packages/sapwood/native.ts`) and keeps it as the run's artifact, `native-<platform>`. Linux's are built on Ubuntu 22.04, so they ask for glibc 2.35 or later; macOS's for macOS 11 or later. What's shipped has no debug information.
+- **The package check** (`packages/sapwood/check.ts`) makes this machine's package from the binding built here and installs it beside Sapwood's tarball, after checking what the commands say without it.
+- **Releasing** (`npm run release`, `packages/sapwood/release.ts`): for the commit checked out, pushed, with CI passed on it, it downloads that run's six packages and publishes them, then Sapwood. One already published at the version is skipped, so a release that stopped part way can be run again; `--dry-run` publishes nothing. The optional dependencies are added by the build (`packages/sapwood/build.ts`), which writes the package as published into `packages/sapwood/out`, with them at its version: a lockfile can't list packages before they're published, so the workspace's own `package.json` leaves them out (and is private, so it isn't published by mistake).
+- **The web** has had its WebAssembly since sub-step 3 (Vite takes `rust/sapwood.wasm` into the build), and **the Docker image** builds the binding and the WebAssembly in a stage of its own.
+
+Not yet shown: the six packages built in CI, until this is pushed; a release, which waits for the word.
+
 ## Shipping it
 
-- **Server, CLI and MCP:** a native module, built for Windows, macOS and Linux (x64 and ARM) in CI, each an optional npm package, so `npx sapwood` still compiles nothing. The Docker image builds its own.
+- **Server, CLI and MCP:** a native module, built for Windows, macOS and Linux (x64 and ARM) in CI, each an optional npm package, so `npx sapwood` still compiles nothing. The Docker image builds its own. Done in step 6 ([sub-step 5](#step-6-the-cli-mcp-and-the-web)).
 - **Working on Sapwood** will need Rust installed from step 4 on.
 - **The web** holds projects under 25k rows in the browser, with core. At step 6 it either runs the same crate as WebAssembly, or always reads through the server. The spike's figures favour WebAssembly: 189 KB gzipped for its part of the core, and quicker than TypeScript at 20k rows. DESIGN §12.2 decided against WebAssembly as a goal in itself; here it would only be how the browser runs the one core.
 

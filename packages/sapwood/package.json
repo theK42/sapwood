@@ -14,6 +14,7 @@
     "type": "git",
     "url": "git+https://github.com/theK42/sapwood.git"
   },
+  "private": true,
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -23,13 +24,10 @@
     "sapwood-server": "dist/sapwood-server.js",
     "sapwood-mcp": "dist/sapwood-mcp.js"
   },
-  "files": [
-    "dist"
-  ],
   "scripts": {
     "build": "node build.ts",
     "check": "node check.ts",
-    "prepack": "node build.ts"
+    "release": "node release.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

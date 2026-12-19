@@ -1,19 +1,25 @@
-// Builds the npm package @thek42/sapwood into dist/: the three commands bundled from the
-// workspace's source (core, CLI, server and MCP), with the libraries they use left as the
-// package's dependencies, plus the built web app (dist/web) and the KRBSG sample (dist/sample).
+// Builds the npm package @thek42/sapwood into out/, as it's published (npm pack and npm publish
+// take that folder): the three commands bundled from the workspace's source (core, CLI, server
+// and MCP) into out/dist, with the libraries they use left as the package's dependencies, plus
+// the built web app (dist/web) and the KRBSG sample (dist/sample). Its package.json is this
+// folder's, made publishable, with the Rust core's package for each platform (native.ts) as its
+// optional dependencies, at its version. They're added only here: a lockfile can't list packages
+// before they're published, so the workspace's package.json doesn't have them.
 //
 //   node build.ts            builds the web app too
 //   node build.ts --no-web   uses packages/web/dist as it is
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "rolldown";
+import { expectedOptional, sapwoodManifest } from "./native.ts";
 
 const pkg = fileURLToPath(new URL(".", import.meta.url));
 const root = join(pkg, "../..");
-const dist = join(pkg, "dist");
+const out = join(pkg, "out");
+const dist = join(out, "dist");
 
 if (!process.argv.includes("--no-web")) {
   const r = spawnSync("npm run build:web", { cwd: root, stdio: "inherit", shell: true });
@@ -22,9 +28,10 @@ if (!process.argv.includes("--no-web")) {
 const web = join(root, "packages/web/dist");
 if (!existsSync(join(web, "index.html"))) throw new Error(`No web app in ${web}: run npm run build:web`);
 
-rmSync(dist, { recursive: true, force: true });
+rmSync(out, { recursive: true, force: true });
 
-const { version } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")) as { version: string };
+const manifest = sapwoodManifest();
+const { version } = manifest;
 
 await build({
   input: {
@@ -51,11 +58,7 @@ await build({
 cpSync(web, join(dist, "web"), { recursive: true, filter: (f) => !f.endsWith(".map") });
 mkdirSync(join(dist, "sample"));
 for (const f of ["schema.yaml", "project.yaml"]) copyFileSync(join(root, "packages/core/fixtures/krbsg", f), join(dist, "sample", f));
-for (const f of ["README.md", "LICENSE"]) copyFileSync(join(root, f), join(pkg, f));
-// The Rust core's Node binding, as built here: for this platform alone, until a binding is
-// built for each in CI (docs/rust-core.md, step 6's shipping).
-const binding = join(root, "rust/sapwood.node");
-if (!existsSync(binding)) throw new Error("The Rust core isn't built: npm run rust");
-copyFileSync(binding, join(dist, "sapwood.node"));
-
-console.log(`Built ${dist}`);
+for (const f of ["README.md", "LICENSE"]) copyFileSync(join(root, f), join(out, f));
+const { private: _, devDependencies: __, scripts: ___, ...published } = manifest;
+writeFileSync(join(out, "package.json"), JSON.stringify({ ...published, files: ["dist"], optionalDependencies: expectedOptional(version) }, null, 2) + "\n");
+console.log(`Built ${out}`);
