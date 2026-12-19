@@ -763,6 +763,7 @@ impl Engine {
         let s = self.book.sheet(&self.doc, n).clone();
         let same = |now: &Ids, was: &Ids| now.len() >= was.len() && (0..was.len() as u32).all(|i| now.id(i) == was.id(i));
         if same(&s.rows.ids, &was[0]) && same(&s.cols.ids, &was[1]) {
+            self.index_ranges_again(n); // what it was indexed under went with it (sheet_gone)
             return;
         }
         drop(s);
@@ -800,6 +801,9 @@ impl Engine {
                 self.commit(k, &[], Vec::new());
             }
         }
+        // Ranges read on it can't be looked up by column once it's gone (range_buckets), so
+        // their index goes now: freed later, they'd be left in it, and found there if it came back.
+        self.range_cols.retain(|(s, _), _| *s != n);
         self.anchors.retain(|k| k.sheet() != n);
         for set in [&mut self.positional, &mut self.sheet_readers, &mut self.text_readers] {
             set.retain(|k| k.sheet() != n);
