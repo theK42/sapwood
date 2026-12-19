@@ -2,9 +2,7 @@
 // that keep a formula from running for minutes. Arrays are read in full here.
 
 import { describe, expect, it } from "vitest";
-import { Engine } from "./engine.ts";
-import { Workbook } from "./model.ts";
-import { isArray, isErr, type Scalar } from "./values.ts";
+import { Engine, Workbook, isArray, isErr, type Scalar } from "../testing/engine.ts";
 
 const show = (v: Scalar) => (isErr(v) ? v.code : v);
 /** A formula's value over cells (rows from A1): an array as its rows. */
@@ -17,7 +15,7 @@ function calc(formula: string, rows: (string | number)[][] = []): unknown {
     e.set(s, "Z1", `=LET(x,${formula.slice(1)},IF(ROWS(x)*COLUMNS(x)>1,ARRAYTOTEXT(x,1),x))`);
   });
   const v = e.get(s, "Z1");
-  return isArray(v) ? v.rows.map((r) => r.map(show)) : show(v as Scalar);
+  return isArray(v) ? v.map((r) => r.map(show)) : show(v as Scalar);
 }
 const down = (...xs: (string | number)[]) => xs.map((x) => [x]);
 /** To as many digits as the example gives. */

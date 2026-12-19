@@ -1,7 +1,7 @@
 // Random calls of every function a formula can use, over a small sheet of every kind of value:
 // for comparing the Rust core's formulas with this one's (rust.engine.test.ts).
 
-import { LIBRARY_ARITY } from "../formula/library-arity.ts";
+import { LIBRARY_ARITY } from "./library-arity.ts";
 import { int, pick, type Gen } from "./edits.ts";
 
 /** The sheet the calls read (D): numbers, text, dates, gaps, TRUE and FALSE, an error. */

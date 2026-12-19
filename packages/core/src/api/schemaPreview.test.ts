@@ -1,16 +1,13 @@
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { canonDoc, cloneDoc } from "../ops/doc.ts";
-import { loadProject } from "../project/load.ts";
+import { describe, expect, it } from "vitest";
 import { largeDoc } from "../testing/large.ts";
-import { keepValidation, longValidationDue, releaseValidation, validationTuning } from "../project/validate.ts";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 import { issuesMinus } from "./schemaPreview.ts";
 import type { Issue } from "../project/project.ts";
 import fc from "fast-check";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
-const krbsg = () => new Sapwood(loadProject(fixture("schema.yaml"), fixture("project.yaml")).project);
+const krbsg = () => Sapwood.load(fixture("schema.yaml"), fixture("project.yaml"));
 
 describe("the schema editor's preview (DESIGN §5.8), as a trial", () => {
   it("the same text changes nothing", () => {
@@ -29,7 +26,7 @@ describe("the schema editor's preview (DESIGN §5.8), as a trial", () => {
     const s = krbsg();
     s.set(s.query("Weapon")[0]!.$id, { cooldown: 0.5 });
     const before = s.schemaYaml();
-    const doc = canonDoc(cloneDoc(s.doc));
+    const doc = s.state.lines();
     // Weapon's cooldown goes; Sprite gains a required field every Sprite lacks. (The DLC wizard stops setting cooldown too.)
     const yaml = before.replace(/\n\s*cooldown:[^\n]*/, "").replace(/, cooldown: "\{cooldown\}"/, "").replace(/(\n(\s*)height:[^\n]*)/, "$1\n$2frames: { type: int, required: true }");
     const r = s.previewSchema(yaml);
@@ -41,7 +38,7 @@ describe("the schema editor's preview (DESIGN §5.8), as a trial", () => {
     expect(r.issues.filter((i) => i.message.includes("frames") && i.sheet !== undefined && i.entity?.type === "Sprite").length).toBe(s.query("Sprite").length);
     expect(r.issues.at(-1)!.message).toMatch(/cooldown/);
     expect(s.schemaYaml()).toBe(before);
-    expect(canonDoc(s.doc)).toEqual(doc);
+    expect(s.state.lines()).toEqual(doc);
     expect(s.undo()).toBe(true); // the set, not the trial
     expect(s.undo()).toBe(false);
   });
@@ -78,14 +75,14 @@ describe("a rule checked (DESIGN §5.7)", () => {
 
   it("on the project as an edited schema would leave it, taken back after", () => {
     const s = krbsg();
-    const doc = canonDoc(cloneDoc(s.doc));
+    const doc = s.state.lines();
     // A field the draft adds is read; on the project as it is, it isn't there.
     const yaml = s.schemaYaml().replace(/(\n(\s*)height:[^\n]*)/, "$1\n$2frames: { type: int }");
     const n = s.query("Sprite").length;
     expect(s.checkRule({ ...rule, expr: "=frames < 64" }, yaml)).toMatchObject({ invalid: null, checked: n, unchecked: 0, failed: 0 });
     expect(s.checkRule({ ...rule, expr: "=frames > 0" }, yaml)).toMatchObject({ invalid: null, unchecked: 0, failed: n });
     expect(s.checkRule({ ...rule, expr: "=frames < 64" })).toMatchObject({ unchecked: n, why: expect.stringMatching(/no field 'frames'/) });
-    expect(canonDoc(s.doc)).toEqual(doc);
+    expect(s.state.lines()).toEqual(doc);
   });
 
   it("a draft changing only rules isn't applied (it changes no data); one that doesn't read, nor", () => {
@@ -93,18 +90,18 @@ describe("a rule checked (DESIGN §5.7)", () => {
     s.validate();
     const yaml = s.schemaYaml().replace(/\nrules:\n/, `\nrules:\n  - { type: Sprite, severity: error, expr: "=width > 0", message: "Zero" }\n`);
     expect(yaml).not.toBe(s.schemaYaml());
+    const before = s.state.lines().join("\n");
     expect(s.checkRule(rule, yaml).invalid).toBeNull();
-    expect(longValidationDue(s.project)).toBe(false);
     expect(s.checkRule(rule, "types: [").invalid).toBeNull();
-    expect(longValidationDue(s.project)).toBe(false);
+    expect(s.state.lines().join("\n")).toBe(before);
   });
 });
 
 describe("validation kept across a schema preview (DESIGN §12.4 step 5)", () => {
   /** Validation of the same document, from nothing. */
-  const fresh = (s: Sapwood) => Sapwood.fromDoc(cloneDoc(s.doc)).validate({ limit: 10_000 });
+  const fresh = (s: Sapwood) => Sapwood.fromDoc(s.state).validate({ limit: 10_000 });
 
-  it("isn't due again after it, and stays right through later edits", () => {
+  it("stays right through it, and through later edits", () => {
     const s = krbsg();
     const sprite = s.query("Sprite")[0]!.$id;
     s.set(sprite, { width: 0 });
@@ -119,12 +116,10 @@ describe("validation kept across a schema preview (DESIGN §12.4 step 5)", () =>
     for (const y of edits) {
       s.previewSchema(y);
       s.checkRule({ id: "r9", type: "Sprite", severity: "warning", expr: "=width < 64", message: "Small" }, y);
-      expect(longValidationDue(s.project)).toBe(false);
       expect(s.validate({ limit: 10_000 })).toEqual(fresh(s));
     }
     // Edits after: validated by what they change, as right as from nothing.
     s.set(sprite, { width: 3 });
-    expect(longValidationDue(s.project)).toBe(false);
     expect(s.validate({ limit: 10_000 })).toEqual(fresh(s));
     s.undo();
     s.undo();
@@ -148,100 +143,50 @@ describe("the schema preview's plan alone (issues not worked out: no trial)", ()
       yaml.replace("x: { id: f40", "px: { id: f40").replace("width:   { id: f5, type: int, min: 1 }", "width:   { id: f5, type: float, min: 1 }"),
       yaml.replace(/(\n(\s*)height:[^\n]*)/, "$1\n$2frames: { type: int, required: true }"),
     ];
-    const changes = s.project.changes;
+
     for (const y of edits) {
       const plan = s.previewSchema(y, { issues: false });
       const { issues, added, fixed, checked, ...rest } = s.previewSchema(y);
       expect(plan).toEqual({ ...rest, issues: [], added: 0, fixed: 0, checked: rest.problems.length > 0 || rest.same });
       void [issues, added, fixed, checked];
     }
-    // Nothing was applied for the plans: the trials apply and take back, the plans don't.
-    expect(s.project.changes).toBeGreaterThan(changes);
-    const at = s.project.changes;
+    // Nothing was applied.
+    const at = s.state.lines().join("\n");
     for (const y of edits) s.previewSchema(y, { issues: false });
-    expect(s.project.changes).toBe(at);
+    expect(s.state.lines().join("\n")).toBe(at);
   });
 });
 
 describe("the preview and a rule check a step at a time (DESIGN §12.4 step 5)", () => {
-  // A project large enough for validation and the rule to pause more than once (validation
-  // by what changed pauses past validationTuning.slicedFrom rows to read again).
+  // The Rust core does each in one go, off the server's thread: as steps, there's one.
   const large = () => Sapwood.fromDoc(largeDoc({ rows: 12_000, formulas: 0.2 }));
-  // And what's held is copied for a schema's trial a few hundred entries at a time.
-  const tuning = { ...validationTuning };
-  beforeAll(() => void Object.assign(validationTuning, { slicedFrom: 1000, copySlice: 500 }));
-  afterAll(() => void Object.assign(validationTuning, tuning));
   // A required field for every type: every row is read again, and every entity has an issue.
   const grade = (s: Sapwood) => s.schemaYaml().replace(/(\n(\s*)fields:\n)/g, "$1$2  grade: { type: int, required: true }\n");
   const entities = (s: Sapwood) => ["Character", "Item", "Line", "Event", "Str"].reduce((n, t) => n + s.query(t).length, 0);
   const rule = { id: "r", type: "Item", severity: "warning" as const, expr: "=value < 50", message: "Cheap" };
   const steps = <R,>(g: Generator<void, R, void>) => {
-    let n = 0;
     for (;;) {
       const r = g.next();
-      if (r.done) return { n, value: r.value };
-      n++;
+      if (r.done) return r.value;
     }
   };
 
-  it("pause, and come to what the whole does", () => {
-    const s = large();
-    s.validate();
-    const yaml = grade(s);
-    expect(yaml).not.toBe(s.schemaYaml());
-    const preview = steps(s.previewSchemaSteps(yaml));
-    expect(preview.n).toBeGreaterThan(1);
-    expect(preview.value.added).toBe(entities(s));
-    expect(preview.value).toEqual(s.previewSchema(yaml));
-    const check = steps(s.checkRuleSteps(rule, yaml));
-    expect(check.n).toBeGreaterThan(1);
-    expect(check.value).toEqual(s.checkRule(rule, yaml));
-    expect(check.value.checked).toBe(s.query("Item").length);
-  }, 60_000);
-
-  it("pause to copy what's held, though few rows are read again", () => {
-    const s = large();
-    s.validate();
-    const yaml = s.schemaYaml().replace(/(\n  Character:\n    id: \w+\n    fields:\n)/, "$1      grade: { type: int, required: true }\n");
-    expect(yaml).not.toBe(s.schemaYaml());
-    const characters = s.query("Character").length;
-    expect(characters).toBeLessThan(validationTuning.slicedFrom);
-    // As a trial (what's held kept as it is), it's a long validation: the copy is.
-    const kept = keepValidation(s.project, true);
-    s.applySchema(yaml, { force: true });
-    expect(longValidationDue(s.project)).toBe(true);
-    const copySlice = validationTuning.copySlice;
-    validationTuning.copySlice = 1e9; // a project too small for the copy to count
-    expect(longValidationDue(s.project)).toBe(false);
-    validationTuning.copySlice = copySlice;
-    releaseValidation(kept);
-    expect(s.undo()).toBe(true);
-    s.validate();
-    const preview = steps(s.previewSchemaSteps(yaml));
-    expect(preview.value.added).toBe(characters);
-    expect(preview.value).toEqual(s.previewSchema(yaml));
-    expect(longValidationDue(s.project)).toBe(false);
-  }, 60_000);
-
-  it("stopped part way, leave the project, its undo and its validation as they were", () => {
+  it("come to what the whole does, leaving the project as it was", () => {
     const s = large();
     const item = s.query("Item")[0]!.$id;
     s.set(item, { value: 7 });
     const v = s.validate({ limit: 10_000 });
-    const doc = canonDoc(cloneDoc(s.doc));
+    const doc = s.state.lines();
     const yaml = grade(s);
-    const runs: (() => Generator<void, unknown, void>)[] = [() => s.previewSchemaSteps(yaml), () => s.checkRuleSteps(rule, yaml), () => s.checkRuleSteps(rule)];
-    for (const run of runs)
-      for (const at of [1, 3]) {
-        const g = run();
-        // (Validation's steps are timed, so how many there are varies: stopped at the end, if it comes first.)
-        expect(g.next().done).toBe(false);
-        for (let i = 1; i < at; i++) if (g.next().done) break;
-        g.return(undefined);
-        expect(canonDoc(s.doc)).toEqual(doc);
-        expect(longValidationDue(s.project)).toBe(false);
-        expect(s.validate({ limit: 10_000 })).toEqual(v);
-      }
+    expect(yaml).not.toBe(s.schemaYaml());
+    const preview = steps(s.previewSchemaSteps(yaml));
+    expect(preview.added).toBe(entities(s));
+    expect(preview).toEqual(s.previewSchema(yaml));
+    const check = steps(s.checkRuleSteps(rule, yaml));
+    expect(check).toEqual(s.checkRule(rule, yaml));
+    expect(check.checked).toBe(s.query("Item").length);
+    expect(s.state.lines()).toEqual(doc);
+    expect(s.validate({ limit: 10_000 })).toEqual(v);
     expect(s.undo()).toBe(true);
     expect(s.undo()).toBe(false);
   }, 60_000);

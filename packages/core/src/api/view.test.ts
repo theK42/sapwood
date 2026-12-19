@@ -1,9 +1,8 @@
 // What the web app reads, as JSON (DESIGN §12.4 step 5): the outline and a sheet's rows.
 import { describe, expect, it } from "vitest";
 import { docFromJson } from "../ops/doc.ts";
-import { Project } from "../project/project.ts";
-import { longValidationDue, validationSlice } from "../project/validate.ts";
-import { ROWS_PAGE, Sapwood } from "./sapwood.ts";
+import { book, live } from "../testing/book.ts";
+import { ROWS_PAGE, Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 types:
@@ -25,31 +24,29 @@ const project = () =>
       { name: "Notes", kind: "scratch", rows: [["=SEQUENCE(2)", "x"], ["", "y"]] },
     ],
   });
-const sheetId = (s: Sapwood, name: string) => [...s.project.wb.sheets.values()].find((x) => x.name === name)!.id;
+const sheetId = (s: Sapwood, name: string) => s.sheetId(name);
 
 describe("the outline", () => {
   it("is the project without its rows, with counts", () => {
     const s = project();
     s.validate();
     const o = s.outline();
-    const back = Project.fromDoc(docFromJson(o.doc));
-    expect([...back.wb.sheets.values()].map((x) => [x.name, x.kind, x.rows.length, x.cols.length])).toEqual([
+    const back = book(docFromJson(o.doc!));
+    expect(back.sheets.map((x) => [x.name, x.kind, live(x.rows).length, live(x.cols).length])).toEqual([
       ["Weapons", "data", 0, 5],
       ["Notes", "scratch", 0, 2],
     ]);
-    expect(back.schema.types.has("Weapon")).toBe(true);
+    expect(back.doc.schema.types.map((t) => t.name)).toEqual(["Weapon"]);
     expect(o.rows).toEqual({ [sheetId(s, "Weapons")]: 5, [sheetId(s, "Notes")]: 2 });
     expect(o.types).toEqual({ Weapon: 4 }); // the commented-out one too
     const v = s.validate();
     expect(o.validation).toEqual({ errors: v.errors, warnings: v.warnings, sheets: { [sheetId(s, "Weapons")]: [v.errors, v.warnings] }, project: [0, 0] });
   });
 
-  it("says how far a long validation has got rather than wait for it", () => {
+  it("has its counts at once: validation keeps up as the project changes", () => {
     const s = project();
-    expect(s.outline().validation).toEqual({ validating: { done: 0, total: 0 } });
-    expect(s.rows(sheetId(s, "Weapons"), 0, 10).validating).toBeDefined();
-    while (validationSlice(s.project, 50));
     expect("errors" in s.outline().validation).toBe(true);
+    expect(s.rows(sheetId(s, "Weapons"), 0, 10).validating).toBeUndefined();
   });
 });
 
@@ -59,7 +56,7 @@ describe("a sheet's rows", () => {
     s.validate();
     const r = s.rows(sheetId(s, "Weapons"), 0, 10);
     expect(r.total).toBe(5);
-    expect(r.rows.map((x) => x.id)).toEqual(s.project.wb.sheet(sheetId(s, "Weapons")).rows.liveIds());
+    expect(r.rows.map((x) => x.id)).toEqual(s.book.rows(sheetId(s, "Weapons")));
     expect(r.rows[0]!.cells[3]).toEqual({ input: "=C1*2", text: "20", formula: true, number: true });
     expect(r.rows[0]!.cells[2]).toEqual({ input: "10", text: "10", number: true });
     expect(r.rows[0]!.issues).toEqual([{ col: 1, level: "error", code: "id.duplicate", message: expect.any(String) }]); // w1 twice
@@ -94,13 +91,11 @@ describe("a sheet's rows", () => {
 });
 
 describe("the outline's entities per type", () => {
-  it("are the same counted from column A (a full validation due) as from what validation holds, edits and all", () => {
+  it("are counted from column A, edits and all", () => {
     const s = project();
     s.apply([{ op: "sheet", sheet: "Weapons", edit: { kind: "cells", cells: [{ row: 6, col: 0, input: "Weapon" }, { row: 6, col: 1, input: "w9" }, { row: 7, col: 0, input: "#Weapon" }, { row: 8, col: 0, input: "Nope" }] } }]);
-    expect(longValidationDue(s.project)).toBe(true);
     const fromA = s.outline().types;
     s.validate();
-    expect(longValidationDue(s.project)).toBe(false);
     expect(s.outline().types).toEqual(fromA);
     expect(fromA).toEqual({ Weapon: 6 });
     // An edit after: the changed sheet counted again, the rest kept.

@@ -1,8 +1,8 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { canonDoc, cloneDoc } from "../ops/doc.ts";
 import { formatSchema } from "../schema/yaml.ts";
-import { ApiError, Sapwood, type ApiErrorCode } from "./sapwood.ts";
+import { ApiError, Sapwood, type ApiErrorCode } from "../testing/sapwood.ts";
+import { editSchema, schemaEdits as E } from "../testing/schemaText.ts";
 
 function fails(code: ApiErrorCode, fn: () => unknown): string {
   try {
@@ -61,7 +61,7 @@ describe("schema apply", () => {
 
   it("additions: fields, definitions and members, without shifting columns", () => {
     const s = project();
-    const before = canonDoc(cloneDoc(s.doc));
+    const before = s.state;
     let t = s.schemaYaml();
     t = edit(t, "members: [fire, ice]", "members: [fire, ice, poison]");
     t = edit(t, /( +)damage: +(\{[^}]*\})\n/, "$1damage: $2\n$1weight: { type: float, min: 0 }\n"); // mid-type
@@ -76,7 +76,7 @@ describe("schema apply", () => {
     s.undo();
     s.undo();
     s.undo();
-    expect(canonDoc(s.doc)).toEqual(before);
+    expect(s.state.same(before)).toBe(true);
   });
 
   it("renames rewrite cells, and report the formulas they leave alone", () => {
@@ -108,15 +108,15 @@ describe("schema apply", () => {
 
   it("removing a field with data needs force; its cells stay, as scratch", () => {
     const s = project();
-    const before = canonDoc(cloneDoc(s.doc));
+    const before = s.state;
     const t = edit(s.schemaYaml(), /\n *speed: \{[^}]*\}/, "");
     expect(fails("confirm", () => s.applySchema(t))).toContain("Ammo.speed turns 2 cells holding data into scratch (Ammo!C1, Ammo!C2)");
-    expect(canonDoc(s.doc)).toEqual(before);
+    expect(s.state.same(before)).toBe(true);
     const c = s.applySchema(t, { force: true });
     expect(c.scratch).toEqual([{ sheet: "Ammo", cell: "C1" }, { sheet: "Ammo", cell: "C2" }]);
     expect(s.get("a1")).toEqual({ $type: "Ammo", $id: "a1", $pack: "root", $sheet: "Ammo", $active: true, spin: 1 }); // spin stays in D
     s.undo();
-    expect(canonDoc(s.doc)).toEqual(before);
+    expect(s.state.same(before)).toBe(true);
   });
 
   it("property changes, a moved field, and a new order, applied without moving the data", () => {
@@ -145,10 +145,10 @@ describe("schema apply", () => {
     // Ammo removed and Weapon renamed to Ammo: the Ammo sheet's rows are the renamed Weapon's
     // now, by position from C. A field put in after damage mustn't shift them onto the next column.
     const s = project();
-    const other = Sapwood.fromDoc(cloneDoc(s.doc));
-    other.project.removeDef("Ammo");
-    other.project.renameType("Weapon", "Ammo");
-    other.project.addField("Ammo", { name: "range", type: "int" }, "damage");
+    const other = Sapwood.fromDoc(s.state);
+    // (Ammo's refs to it would dangle between the two: they're one edit.)
+    editSchema(other, (x) => (E.removeDef(x, "Ammo"), E.renameType(x, "Weapon", "Ammo")));
+    editSchema(other, (x) => E.addField(x, "Ammo", { name: "range", type: "int" }, "damage"));
     s.applySchema(other.schemaYaml(), { force: true });
     expect(s.validate()).toEqual(other.validate());
     expect(s.get("a1")).toEqual(other.get("a1"));
@@ -169,13 +169,12 @@ describe("schema apply (properties)", () => {
     // Found by the property below: one edit at a time, removing a field pinned Weapon's
     // layout, removing Weapon left the pin, and Ammo renamed to Weapon took it over.
     const s = project();
-    const other = Sapwood.fromDoc(cloneDoc(s.doc));
-    const p = other.project;
-    p.removeField("Weapon", "damage");
-    expect(p.doc.sheets.get(p.sheetId("Weapons"))!.layouts.has("Weapon")).toBe(true);
-    p.removeDef("Weapon");
-    expect(p.doc.sheets.get(p.sheetId("Weapons"))!.layouts.has("Weapon")).toBe(false);
-    p.renameType("Ammo", "Weapon");
+    const other = Sapwood.fromDoc(s.state);
+    editSchema(other, (x) => E.removeField(x, "Weapon", "damage"));
+    expect(other.doc.sheets.get(other.sheetId("Weapons"))!.layouts.has("Weapon")).toBe(true);
+    editSchema(other, (x) => E.removeDef(x, "Weapon"));
+    expect(other.doc.sheets.get(other.sheetId("Weapons"))!.layouts.has("Weapon")).toBe(false);
+    editSchema(other, (x) => E.renameType(x, "Ammo", "Weapon"));
     s.applySchema(other.schemaYaml(), { force: true });
     expect(s.validate()).toEqual(other.validate());
     expect(s.get("w1")).toEqual(other.get("w1"));
@@ -189,9 +188,18 @@ describe("schema apply (properties)", () => {
       fc.property(fc.gen(), (g) => {
         const pick = <T,>(xs: readonly T[]): T => xs[g(fc.integer, { min: 0, max: xs.length - 1 })]!;
         const s = project();
-        const start = canonDoc(cloneDoc(s.doc));
-        const other = Sapwood.fromDoc(cloneDoc(s.doc));
-        const p = other.project;
+        const start = s.state;
+        const other = Sapwood.fromDoc(s.state);
+        const p = {
+          addField: (a: string, f: { name: string; type: string }, after?: string) => editSchema(other, (x) => E.addField(x, a, f, after)),
+          removeField: (a: string, b: string) => editSchema(other, (x) => E.removeField(x, a, b)),
+          renameField: (a: string, b: string, c: string) => editSchema(other, (x) => E.renameField(x, a, b, c)),
+          renameType: (a: string, to: string) => editSchema(other, (x) => E.renameType(x, a, to)),
+          setField: (a: string, b: string, props: Record<string, unknown>) => editSchema(other, (x) => E.setField(x, a, b, props)),
+          renameEnumMember: (e: string, f: string, t: string) => editSchema(other, (x) => E.renameEnumMember(x, e, f, t)),
+          addDef: (_section: "structs", d: { name: string; fields?: unknown }) => editSchema(other, (x) => E.addStruct(x, d.name)),
+          removeDef: (a: string) => editSchema(other, (x) => E.removeDef(x, a)),
+        };
         // Edits with their arguments, and their order in what applySchema does: removals,
         // renames, then the rest. The text shows only where edits end up, so in another order
         // (rename a type, then remove it) the copy's cells can differ for reasons no text shows.
@@ -231,7 +239,7 @@ describe("schema apply (properties)", () => {
         } catch (e) {
           // The other copy's edits may leave a schema that doesn't resolve: then it's refused, and nothing changes.
           expect((e as ApiError).code).toBe("bad-schema");
-          expect(canonDoc(s.doc)).toEqual(start);
+          expect(s.state.same(start)).toBe(true);
           return;
         }
         const edited = done.join("; ");
@@ -244,7 +252,7 @@ describe("schema apply (properties)", () => {
         expect(s.applySchema(target).ops).toEqual([]);
         s.undo();
         s.undo();
-        expect(canonDoc(s.doc)).toEqual(start);
+        expect(s.state.same(start)).toBe(true);
       }),
       { numRuns: RUNS },
     );

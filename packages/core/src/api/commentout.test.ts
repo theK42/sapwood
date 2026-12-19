@@ -1,7 +1,7 @@
 // Commenting out an entity with its override rows (DESIGN §15.3).
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:
@@ -22,9 +22,7 @@ const load = (rows: unknown[][] = [
 
 /** Column A of every row. */
 function typeCol(s: Sapwood): unknown[] {
-  const p = s.project;
-  const sheet = [...p.wb.sheets.values()].find((x) => x.name === "Weapons")!;
-  return sheet.rows.liveIds().map((r) => p.engine.cellById(sheet.id, r, sheet.cols.idAt(1)).value);
+  return s.sheetCells("Weapons").map((r) => r[0]);
 }
 const cell = (row: number, input: string) => ({ op: "sheet" as const, sheet: "Weapons", edit: { kind: "cells" as const, cells: [{ row, col: 0, input }] } });
 

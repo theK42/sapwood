@@ -6,7 +6,7 @@
 //                           (and WebAssembly's target: rustup target add wasm32-unknown-unknown)
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync } from "node:fs";
+import { copyFileSync, existsSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -15,10 +15,29 @@ const exe = process.platform === "win32" ? "cargo.exe" : "cargo";
 const own = join(homedir(), ".cargo", "bin", exe); // rustup's, if it isn't on the PATH yet
 const cargo = existsSync(own) ? own : exe;
 
+/**
+ * Copy a built file into place. On Windows a binding a running program has loaded can't be
+ * written over, but it can be renamed: it's moved aside (to `.old`, removed by the next build
+ * that can) and the new one put in its place, for programs started from now on.
+ */
+function put(from: string, to: string): void {
+  try {
+    rmSync(`${to}.old`, { force: true });
+  } catch {}
+  try {
+    copyFileSync(from, to);
+  } catch (e) {
+    if ((e as { code?: string }).code !== "EBUSY" && (e as { code?: string }).code !== "EPERM") throw e;
+    renameSync(to, `${to}.old`);
+    copyFileSync(from, to);
+    console.log(`${to} was in use: the one in use is now ${to}.old`);
+  }
+}
+
 if (!process.argv.includes("--web")) {
   execFileSync(cargo, ["build", "--release", "--workspace", "--exclude", "sapwood-wasm"], { cwd: here, stdio: "inherit" });
   const lib = { win32: "sapwood_node.dll", darwin: "libsapwood_node.dylib" }[process.platform as string] ?? "libsapwood_node.so";
-  copyFileSync(join(here, "target", "release", lib), join(here, "sapwood.node"));
+  put(join(here, "target", "release", lib), join(here, "sapwood.node"));
   console.log("Built rust/sapwood.node");
 }
 
@@ -27,5 +46,5 @@ try {
 } catch {
   throw new Error("WebAssembly's build failed: is its target installed? rustup target add wasm32-unknown-unknown");
 }
-copyFileSync(join(here, "target", "wasm32-unknown-unknown", "web", "sapwood_wasm.wasm"), join(here, "sapwood.wasm"));
+put(join(here, "target", "wasm32-unknown-unknown", "web", "sapwood_wasm.wasm"), join(here, "sapwood.wasm"));
 console.log("Built rust/sapwood.wasm");

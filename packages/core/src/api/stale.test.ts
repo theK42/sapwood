@@ -1,7 +1,7 @@
 // Overrides that know what they override (DESIGN §15.4): set over one value, stale once it changes.
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:

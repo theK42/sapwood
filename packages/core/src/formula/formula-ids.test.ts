@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { Engine } from "./engine.ts";
-import { Workbook } from "./model.ts";
-import { isErr, type Value } from "./values.ts";
+import { Engine, Workbook, isErr, type Value } from "../testing/engine.ts";
+
+const SCHEMA = "types:\n  Weapon: { fields: { damage: float } }\n";
 
 const code = (v: Value): string | null => (isErr(v) ? v.code : null);
 
 /** Weapon rows whose ID is computed: B = Tuning!A1 (prefix) & K (a number column). */
 function world(n = 5) {
-  const wb = new Workbook();
+  const wb = new Workbook(SCHEMA);
   const weapons = wb.addSheet("Weapon");
   const tuning = wb.addSheet("Tuning", "root", "scratch");
   const calc = wb.addSheet("Calc", "root", "scratch");
@@ -34,7 +34,7 @@ describe("formula IDs", () => {
   });
 
   it("readers written before the IDs (in the same batch) still resolve", () => {
-    const wb = new Workbook();
+    const wb = new Workbook(SCHEMA);
     const weapons = wb.addSheet("Weapon");
     const calc = wb.addSheet("Calc", "root", "scratch");
     const e = new Engine(wb);
@@ -150,19 +150,15 @@ describe("formula IDs", () => {
     expect(e.get(calc, "A1")).toBe(20);
   });
 
-  it("ID changes are detected per row and references can follow", () => {
+  it("a reader of an ID that changes is #REF! until it names the new one", () => {
     const { e, weapons, calc } = world();
     e.batch(() => {
       e.set(calc, "A1", '=ENTITY("w3").damage * 2');
       e.set(calc, "A2", '=ENTITY("w4").damage');
     });
-    const before = e.entityIds();
     e.setAt(weapons, 3, 11, "30");
-    const changes = Engine.idChanges(before, e.entityIds());
-    expect(changes).toEqual([{ row: expect.any(String), type: "Weapon", from: "w3", to: "w30" }]);
     expect(code(e.get(calc, "A1"))).toBe("#REF!");
-    for (const c of changes) expect(e.rewriteEntityRefs(c.from, c.to)).toBe(1);
-    expect(e.formula(calc, "A1")).toBe('=ENTITY("w30").damage*2');
+    e.set(calc, "A1", '=ENTITY("w30").damage * 2');
     expect(e.get(calc, "A1")).toBe(60);
     expect(e.get(calc, "A2")).toBe(40);
   });

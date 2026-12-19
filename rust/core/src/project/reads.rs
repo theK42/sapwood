@@ -39,7 +39,7 @@ getInArm {arm, id, type?}      an entity as an arm has it: arm is priceTest/chea
 armMarks {sheet}      the cells experiments' arms change
 variants {today}      each dimension's values and what depends on them; today is YYYY-MM-DD
 suggestMoves {pack?}      entities used only from one branch below them
-export {branch?, commit?, schemaVersion?, exportedAt?, refs?, allowInvalid?, skipPlugins?}";
+export {branch?, commit?, schemaVersion?, exportedAt?, refs?, allowInvalid?, skipPlugins?, text?}      text: with each file's text, whole";
 
 struct Args<'a>(&'a Json);
 impl<'a> Args<'a> {
@@ -177,7 +177,21 @@ pub fn read(v: &Version, name: &str, args: &Json) -> Answer<String> {
         // Its files, without their text: that's for the caller to write or send (Reads::export).
         "export" => {
             let files = r.export(&a.export())?;
-            text(files.iter().map(|f| obj! {"path": f.path.as_str(), "bytes": f.bytes, "sha256": f.sha256.as_str()}).collect::<Vec<_>>().into())
+            // `text`: with each file's text, whole
+            let whole = a.yes("text");
+            text(files
+                .iter()
+                .map(|f| {
+                    let o = obj! {"path": f.path.as_str(), "bytes": f.bytes, "sha256": f.sha256.as_str()};
+                    if !whole {
+                        return o;
+                    }
+                    let mut m = o.obj().cloned().unwrap_or_default();
+                    m.set("text", Json::from(f.parts.iter().map(|p| p.as_str()).collect::<String>().as_str()));
+                    m.into()
+                })
+                .collect::<Vec<_>>()
+                .into())
         }
         _ => {
             let known: Map = READS.lines().filter_map(|l| l.split_once(' ')).map(|(k, v)| (Str::from(k), v.trim().into())).collect();

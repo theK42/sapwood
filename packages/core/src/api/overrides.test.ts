@@ -2,9 +2,7 @@
 // in a column of its own (`damage@ios`), read and written as `field@condition`, and checked.
 
 import { describe, expect, it } from "vitest";
-import { ApiError, Sapwood, type ApiErrorCode } from "./sapwood.ts";
-import { holds, overrideIn, rowOverrides, type Context } from "../project/overrides.ts";
-import { columnSpecs, fullLayout } from "../project/layout.ts";
+import { ApiError, Sapwood, type ApiErrorCode } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:
@@ -65,24 +63,19 @@ describe("override columns", () => {
     const s = Sapwood.load(schema, { sheets: [{ name: "W", rows: [["Weapon", "sword", "Sword", 10, 3, 5]] }] });
     s.set("sword", { "damage@contentVersion>=2": 20, "damage@clientVersion>=1.4": 15 });
     expect(s.get("sword")).toMatchObject({ "damage@clientVersion>=1.4": 15, "damage@contentVersion>=2": 20 });
-    const p = s.project;
-    const e = p.project().entities.find((x) => x.id === "sword")!;
-    const os = rowOverrides(p, e.at.sheet, e.at.row, e.type).filter((o) => o.field.name === "damage");
-    const v = (ctx: Context) => {
-      const o = overrideIn(os, ctx);
-      return o === null ? "base" : o === "unsettled" ? o : o.value;
-    };
-    expect(v({ is: {}, at: { clientVersion: 1, contentVersion: 0 } })).toBe(15);
-    expect(v({ is: {}, at: { clientVersion: 0, contentVersion: 1 } })).toBe(20);
-    expect(v({ is: {}, at: { clientVersion: 0, contentVersion: 0 } })).toBe("base");
+    const v = (variant: string) => s.get("sword", { variant }).damage;
+    expect(v("ios,1.4,1")).toBe(15);
+    expect(v("ios,1.0,2")).toBe(20);
+    expect(v("ios,1.0,1")).toBe(10); // the base
     // Both hold from client 1.4 with content 2: neither is inside the other.
-    expect(v({ is: {}, at: { clientVersion: 1, contentVersion: 1 } })).toBe("unsettled");
     expect(s.validate().issues.filter((i) => i.code === "override.overlap").map((i) => i.message)).toEqual([
       "damage@contentVersion>=2 and damage@clientVersion>=1.4 both hold for clientVersion>=1.4 contentVersion>=2: add damage@clientVersion>=1.4 contentVersion>=2 to say which value it has there",
     ]);
     s.set("sword", { "damage@contentVersion>=2 clientVersion>=1.4": 25 });
     expect(s.validate().issues.filter((i) => i.code === "override.overlap")).toEqual([]);
+    expect(v("ios,1.4,2")).toBe(25);
     expect(() => s.set("sword", { "damage@>=2": 1 })).toThrow(/name the dimension it bounds, as in contentVersion>=2/);
+    expect(issues(s)).toEqual([]);
   });
 
   it("are applied per variant in the export, the most specific winning", () => {
@@ -166,7 +159,7 @@ describe("override columns", () => {
     s.set("sword", { "damage@clientVersion>=1.4": 15 });
     expect(issues(s)).toEqual(["override.overlap: damage@ios and damage@clientVersion>=1.4 both hold for ios clientVersion>=1.4: add damage@ios clientVersion>=1.4 to say which value it has there"]);
     // The grid marks both cells, columns G and H (0-based 6 and 7).
-    const sheet = [...s.project.wb.sheets.values()].find((x) => x.name === "Weapons")!.id;
+    const sheet = s.sheetId("Weapons");
     expect(s.rows(sheet, 0, 1).rows[0]!.issues!.map((i) => [i.col, i.code])).toEqual([[7, "override.overlap"], [6, "override.overlap"]]);
     s.set("sword", { "damage@ios clientVersion>=1.4": 18 });
     expect(issues(s)).toEqual([]);
@@ -178,24 +171,16 @@ describe("override columns", () => {
   it("apply in a context: the most specific that holds wins", () => {
     const s = load();
     s.set("sword", { "damage@clientVersion>=1.4": 15, "damage@ios clientVersion>=1.4": 18, "damage@clientVersion>=2.0": 30 });
-    const p = s.project;
-    const e = p.project().entities.find((x) => x.id === "sword")!;
-    const os = rowOverrides(p, e.at.sheet, e.at.row, e.type).filter((o) => o.field.name === "damage");
-    const v = (ctx: Context) => {
-      const o = overrideIn(os, ctx);
-      return o === null ? "base" : o === "unsettled" ? o : o.value;
-    };
-    expect(v({ is: { platform: "android" }, at: { clientVersion: 0 } })).toBe("base");
-    expect(v({ is: { platform: "ios" }, at: { clientVersion: 0 } })).toBe(12);
-    expect(v({ is: { platform: "android" }, at: { clientVersion: 1 } })).toBe(15);
-    expect(v({ is: { platform: "ios" }, at: { clientVersion: 1 } })).toBe(18);
-    expect(v({ is: { platform: "android" }, at: { clientVersion: 2 } })).toBe(30);
-    // ios clientVersion>=1.4 and clientVersion>=2.0 overlap from 2.0 on iOS, with nothing for ios clientVersion>=2.0.
-    expect(v({ is: { platform: "ios" }, at: { clientVersion: 2 } })).toBe("unsettled");
+    const v = (variant: string) => s.get("sword", { variant }).damage;
+    expect(v("android,1.0")).toBe(10); // the base
+    expect(v("ios,1.0")).toBe(12);
+    expect(v("android,1.4")).toBe(15);
+    expect(v("ios,1.4")).toBe(18);
+    expect(v("android,2.0")).toBe(30);
+    // ios clientVersion>=1.4 and clientVersion>=2.0 overlap from 2.0 on iOS, with nothing for ios clientVersion>=2.0: an error.
     expect(issues(s, "override.overlap")).toEqual([
       "override.overlap: damage@ios and damage@clientVersion>=2.0 both hold for ios clientVersion>=2.0: add damage@ios clientVersion>=2.0 to say which value it has there",
     ]);
-    expect(holds(os[0]!.condition, { is: {} })).toBe(false);
   });
 
   it("show in the sheet's header, and stay when the layout is written again", () => {
@@ -270,7 +255,7 @@ describe("override columns", () => {
     s.undo();
     s.undo();
     expect(header(s, "Typed", "Weapon")).toEqual([]);
-    expect(s.project.doc.sheets.get([...s.project.wb.sheets.values()].find((x) => x.name === "Typed")!.id)!.layouts.size).toBe(0);
+    expect(s.doc.sheets.get(s.sheetId("Typed"))!.layouts.size).toBe(0);
     // Moved to another pack, onto a sheet of its own there, with its overrides.
     s.createPack("dlc");
     s.moveEntities(["axe"], "dlc");
@@ -294,8 +279,10 @@ describe("override columns", () => {
 
 /** A sheet's header for a type, in column order from C. */
 function header(s: Sapwood, sheet: string, type: string): string[] {
-  const p = s.project;
-  const id = [...p.wb.sheets.values()].find((x) => x.name === sheet)!.id;
-  const specs = columnSpecs(p.schema, p.schema.types.get(type)!, fullLayout(p.schema, p.doc.sheets.get(id)!, type));
-  return p.wb.sheet(id).cols.liveIds().slice(2).map((c) => specs.get(c) ?? "");
+  const id = s.sheetId(sheet);
+  const view = s.typeView(type) as { sheets: { sheet: string; cols: Record<string, number> }[] };
+  const cols = view.sheets.find((x) => x.sheet === id)?.cols;
+  if (!cols) return [];
+  const at = new Map(Object.entries(cols).map(([spec, c]) => [c, spec]));
+  return s.book.cols(id).slice(2).map((_, i) => at.get(i + 2) ?? "");
 }

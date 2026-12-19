@@ -452,15 +452,23 @@ impl Writer {
     /// Several changes made as one: all or none, undone together.
     fn together(&mut self, steps: impl Iterator<Item = impl FnOnce(&mut Writer) -> Answer<Change>>) -> Answer<Change> {
         let from = self.done.len();
+        let mut given = Vec::new();
         for step in steps {
-            if let Err(e) = step(self) {
-                let made = self.done.split_off(from);
-                self.take_back(&undo_all(made.into_iter().map(|c| c.inverse).collect()));
-                return Err(e);
+            match step(self) {
+                Ok(c) => given.push(c.more),
+                Err(e) => {
+                    let made = self.done.split_off(from);
+                    self.take_back(&undo_all(made.into_iter().map(|c| c.inverse).collect()));
+                    return Err(e);
+                }
             }
         }
         let made = self.done.split_off(from);
         let mut all = Change::default();
+        // A lone change keeps what it reports (a move's report, an archive's moves).
+        if let [one] = &mut given[..] {
+            all.more = std::mem::take(one);
+        }
         let mut back = Vec::new();
         for c in made {
             all.ops.extend(c.ops);

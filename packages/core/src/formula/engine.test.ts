@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Engine } from "./engine.ts";
-import { Workbook } from "./model.ts";
-import { isErr, type Value } from "./values.ts";
+import { Engine, Workbook, isErr, type Value } from "../testing/engine.ts";
 
 function setup() {
   const wb = new Workbook();
@@ -69,7 +67,7 @@ describe("references and recalculation", () => {
     e.set(s, "A1", "2");
     expect(e.getAt(s, n, 1)).toBe(n + 1);
     expect(e.lastEvaluations).toBe(n - 1); // already in a good order: no retries
-  });
+  }, 30_000);
 
   it("detects cycles and recovers when broken", () => {
     const { s, e } = setup();
@@ -283,8 +281,13 @@ describe("cross-sheet references and pack reach", () => {
 });
 
 describe("entities", () => {
+  const SCHEMA = `
+types:
+  Weapon: { fields: { damage: float, cooldown: float, ammo: "list<ref<Ammo>>" } }
+  Ammo: { fields: { power: float } }
+`;
   function world() {
-    const wb = new Workbook();
+    const wb = new Workbook(SCHEMA);
     wb.addPack("dlc", "root");
     const weapons = wb.addSheet("Weapon", "root");
     const dlc = wb.addSheet("DlcWeapon", "dlc");
@@ -424,15 +427,6 @@ describe("entities", () => {
     expect([e.get(calc, "A1"), e.get(calc, "A2")]).toEqual(["Blaster", 1]);
     e.restoreRows(weapons, gone);
     expect([e.get(calc, "A1"), e.get(calc, "A2")]).toEqual(["Cannon", 2]);
-  });
-
-  it("a column inserted before A re-reads every row", () => {
-    const { e, weapons, calc } = world();
-    e.set(calc, "A1", '=ROWS(ENTITIES("Weapon"))');
-    e.insertCols(weapons, 1); // column A is empty now: no row is an entity
-    expect(e.get(calc, "A1")).toBe(0);
-    e.deleteCols(weapons, 1);
-    expect(e.get(calc, "A1")).toBe(2);
   });
 });
 

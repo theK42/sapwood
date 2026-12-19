@@ -4,11 +4,22 @@
 // have, the same seeded random calls over the same small sheet, compared. Used by
 // bench/library.oracle.ts (a report) and library.oracle.test.ts (a check).
 
-import { Engine } from "./engine.ts";
-import { functionNames, isToolPak } from "./functions.ts";
+import { Engine, Workbook, isErr, type Scalar } from "./engine.ts";
 import { LIBRARY_ARITY } from "./library-arity.ts";
-import { Workbook } from "./model.ts";
-import { isErr, type Scalar } from "./values.ts";
+import { rust } from "./sapwood.ts";
+
+const functionNames = () => rust().functionNames();
+/** The Analysis ToolPak's functions: they read numeric text typed in as a number. */
+const TOOLPAK = new Set([
+  "ACCRINT", "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "BIN2DEC", "BIN2HEX", "BIN2OCT", "COUPDAYS",
+  "CUMIPMT", "CUMPRINC", "DEC2BIN", "DEC2HEX", "DEC2OCT", "DELTA", "DISC", "DOLLARDE", "DOLLARFR", "EDATE", "EFFECT", "EOMONTH",
+  "ERF", "ERFC", "FVSCHEDULE", "GCD", "GESTEP", "HEX2BIN", "HEX2DEC", "HEX2OCT", "ISEVEN", "ISODD", "LCM",
+  "MROUND", "MULTINOMIAL", "NETWORKDAYS", "NOMINAL", "OCT2BIN", "OCT2DEC", "OCT2HEX", "PRICEDISC", "QUOTIENT", "TBILLEQ", "TBILLPRICE", "TBILLYIELD", "WEEKNUM", "WORKDAY", "XIRR", "XNPV", "YEARFRAC",
+]);
+const isToolPak = (name: string) => TOOLPAK.has(name) || (name.startsWith("IM") && name !== "INDEX");
+
+/** The functions of each of the library's families the oracle tries apart, with their own arguments. */
+export const FAMILIES: Record<"ARRAYS" | "COMPLEX" | "DATES" | "FINANCE", readonly string[]> = {"ARRAYS": ["MMULT", "FREQUENCY", "LINEST", "LOGEST", "CHOOSECOLS", "CHOOSEROWS", "UNIQUE", "SEQUENCE", "FILTER", "SORTBY", "SORT", "TREND", "GROWTH", "HSTACK", "VSTACK", "TAKE", "DROP", "EXPAND", "TRANSPOSE", "MUNIT", "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS", "MDETERM", "MINVERSE", "PERCENTOF", "TRIMRANGE", "DOLLAR", "FIXED", "NUMBERVALUE", "ERROR.TYPE"], "COMPLEX": ["COMPLEX", "IMREAL", "IMAGINARY", "IMABS", "IMARGUMENT", "IMCONJUGATE", "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSQRT", "IMSIN", "IMCOS", "IMTAN", "IMCOT", "IMSEC", "IMCSC", "IMSINH", "IMCOSH", "IMSECH", "IMCSCH", "IMPOWER", "IMDIV", "IMSUB", "IMSUM", "IMPRODUCT"], "DATES": ["DATE", "DATEVALUE", "TIME", "TIMEVALUE", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "WEEKDAY", "WEEKNUM", "ISOWEEKNUM", "EDATE", "EOMONTH", "DAYS", "DAYS360", "DATEDIF", "YEARFRAC", "NETWORKDAYS", "NETWORKDAYS.INTL", "WORKDAY", "WORKDAY.INTL"], "FINANCE": ["DB", "DDB", "SYD", "IRR", "RATE", "MIRR", "FVSCHEDULE", "DOLLARDE", "XNPV", "XIRR", "DISC", "PRICEDISC", "TBILLPRICE", "TBILLYIELD", "TBILLEQ", "ACCRINT", "COUPPCD", "COUPNCD", "COUPNUM", "COUPDAYBS", "COUPDAYSNC", "PRICE", "YIELD", "DURATION", "MDURATION", "ACCRINTM", "INTRATE", "RECEIVED", "YIELDDISC", "PRICEMAT", "YIELDMAT", "VDB", "COUPDAYS", "FV", "PV", "PMT", "IPMT", "PPMT", "CUMIPMT", "CUMPRINC", "NPER", "NPV", "ISPMT", "SLN", "EFFECT", "NOMINAL", "RRI", "PDURATION", "DOLLARFR"]};
 
 /** IronCalc's model, from @ironcalc/nodejs. */
 export type IronCalcModel = typeof import("@ironcalc/nodejs").Model;
@@ -183,8 +194,8 @@ function compareCalls(calls: { fn: string; f: string }[], Model: Options["Model"
   const wb = new Workbook();
   const s = wb.addSheet("Sheet1", "root", "scratch");
   const e = new Engine(wb);
-  e.intersection = "first"; // as IronCalc shows it: a spill's first cell (engine.ts)
-  e.spills = false; // one value a cell: the formulas are a column of cells
+  // One value a cell: the formulas are a column of cells. And a range where one value goes gives its first cell, as IronCalc does.
+  e.spills = false;
   const m = new Model("oracle", "en", "UTC", "en");
   e.batch(() => {
     Object.values(DATA).forEach((vs, c) => vs.forEach((v, r) => v !== "" && (e.setAt(s, r + 1, c + 1, v), m.setUserInput(0, r + 1, c + 1, v))));

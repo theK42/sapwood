@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc, docToJson } from "../ops/doc.ts";
 import { resolveSchema } from "../schema/resolve.ts";
 import { formatSchema, parseSchema } from "../schema/yaml.ts";
-import { ApiError, Sapwood } from "./sapwood.ts";
+import { ApiError, Sapwood } from "../testing/sapwood.ts";
 import { needsDeveloper } from "./wizard.ts";
 
 // DESIGN §9.3's example.
@@ -167,7 +167,7 @@ describe("wizards (DESIGN §9.3)", () => {
     // Without a cursor it goes at the end.
     s.runWizard("Here", { key: "y" });
     expect(s.query("Note", { pack: "root" }).map((e) => e.$id)).toEqual(["n0", "here_x", "n1", "here_y"]);
-    const ws = s.project.schema.schema.wizards;
+    const ws = s.schema.wizards;
     expect(ws.map((w) => [w.name, needsDeveloper(w)])).toEqual([["RewardedMail", false], ["Event", false], ["Here", false]]);
   });
 });
@@ -219,7 +219,7 @@ describe("KRBSG's DLC wizard", () => {
   });
 
   it("needs a Developer, as it makes a pack", () => {
-    expect(needsDeveloper(krbsg().project.schema.schema.wizards.find((w) => w.name === "NewDLC")!)).toBe(true);
+    expect(needsDeveloper(krbsg().schema.wizards.find((w) => w.name === "NewDLC")!)).toBe(true);
   });
 
   it("a row's sheet that's missing is refused unless the wizard makes it", () => {
@@ -264,6 +264,6 @@ describe("documents saved before wizards", () => {
     delete json.schema.wizards;
     const s = Sapwood.fromDoc(docFromJson(json));
     expect(s.get("t1").$type).toBe("T");
-    expect(s.project.schema.schema.wizards).toEqual([]);
+    expect(s.schema.wizards).toEqual([]);
   });
 });

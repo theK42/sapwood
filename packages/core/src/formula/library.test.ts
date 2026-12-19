@@ -3,11 +3,11 @@
 // test (library.oracle.test.ts) covers the breadth; these pin down what matters most.
 
 import { describe, expect, it } from "vitest";
-import { Engine } from "./engine.ts";
-import { moveFormula } from "./bind.ts";
-import { functionNames } from "./functions.ts";
-import { Workbook } from "./model.ts";
-import { isErr } from "./values.ts";
+import { Engine, Workbook, isErr } from "../testing/engine.ts";
+import { rust } from "../testing/sapwood.ts";
+
+const moveFormula = (input: string, rows: number, cols: number) => rust().moveFormula(input, rows, cols);
+const functionNames = () => rust().functionNames();
 
 /** The value of a formula over some cells (A1-style address: input). */
 function calc(formula: string, cells: Record<string, string> = {}): unknown {

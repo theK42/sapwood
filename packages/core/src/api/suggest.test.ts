@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc, docFromJson, docToJson } from "../ops/doc.ts";
 import { applyOp } from "../ops/ops.ts";
 import { reconcile } from "../ops/reconcile.ts";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 types:

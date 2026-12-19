@@ -2,13 +2,7 @@
 // condition (`s3@clientVersion>=1.4`) are layers of that entity, not entities of their own.
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
-import { sheetRows } from "./view.ts";
-import { formAt } from "./form.ts";
-import { exportJson } from "../export/json.ts";
-import { Project } from "../project/project.ts";
-import { restoreChecks, savedChecks, validate } from "../project/validate.ts";
-import { cloneDoc } from "../ops/doc.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:
@@ -86,10 +80,7 @@ describe("override rows", () => {
 
 /** A row of Steps, as its cells' values. */
 function row(s: Sapwood, pos: number): unknown[] {
-  const p = s.project;
-  const sheet = [...p.wb.sheets.values()].find((x) => x.name === "Steps")!;
-  const r = sheet.rows.liveIds()[pos - 1]!;
-  return sheet.cols.liveIds().map((c) => p.engine.cellById(sheet.id, r, c).value);
+  return s.sheetValues("Steps")[pos - 1] ?? [];
 }
 
 describe("an entity with override rows", () => {
@@ -114,13 +105,13 @@ describe("an entity with override rows", () => {
 describe("override rows elsewhere", () => {
   it("show in their entity's form, opened on any of its rows", () => {
     const s = load(base);
-    const p = s.project;
-    const sheet = [...p.wb.sheets.values()].find((x) => x.name === "Steps")!;
-    const f = formAt(p, sheet.id, sheet.rows.idAt(4))!; // s3@clientVersion>=1.4's row
+    const sheet = s.sheetId("Steps");
+    const rows = s.book.rows(sheet);
+    const f = s.formAt(sheet, rows[3]!)!; // s3@clientVersion>=1.4's row
     expect(f).toMatchObject({ id: "s3", rowPos: 2 });
     expect(f.fields.find((x) => x.name === "next")!.overrides).toMatchObject([{ condition: "clientVersion>=1.4", value: "s4", rowPos: 3 }]);
     expect(f).not.toHaveProperty("where");
-    expect(formAt(p, sheet.id, sheet.rows.idAt(5))).toMatchObject({ id: "s4", rowPos: 4, where: ["clientVersion>=1.4"] });
+    expect(s.formAt(sheet, rows[4]!)).toMatchObject({ id: "s4", rowPos: 4, where: ["clientVersion>=1.4"] });
   });
 
   it("are listed once on the entity page, with their rows' issues", () => {
@@ -133,7 +124,7 @@ describe("override rows elsewhere", () => {
 
   it("are exported per variant, as their entity where each holds", () => {
     const s = load([...base, ["Step", "s1@switch", "", "", 9]]);
-    const files = new Map(exportJson(s.project).map((f) => [f.path, JSON.parse(f.parts.join(""))]));
+    const files = new Map(s.export().map((f) => [f.path, JSON.parse(f.parts.join(""))]));
     const manifest = files.get("manifest.json");
     expect(manifest.dimensions).toEqual([{ name: "platform", values: ["ios", "android", "switch"] }, { name: "clientVersion", values: ["1.0", "1.4", "2.0"], ordered: true }]);
     expect(manifest.variants.map((x: { name: string }) => x.name)).toEqual(["ios+1.0", "ios+1.4", "ios+2.0", "android+1.0", "android+1.4", "android+2.0", "switch+1.0", "switch+1.4", "switch+2.0"]);
@@ -156,24 +147,19 @@ describe("override rows elsewhere", () => {
     expect([...files.keys()].join(" ")).not.toContain("@");
   });
 
-  it("are checked the same kept, after edits, and restored from saved checks", () => {
+  it("are checked the same kept, after edits, as from scratch", () => {
     const s = load(base);
-    const said = (p: Project) => validate(p).issues.map((i) => `${i.code} ${i.message} ${JSON.stringify(i.at ?? null)}`).sort();
-    const fresh = (p: Project) => Project.fromDoc(cloneDoc(p.doc));
-    said(s.project);
+    const fresh = (x: Sapwood) => Sapwood.fromDoc(x.state).said();
+    s.said();
     s.set("s3", { "next@ios": "s1" }); // a column, overlapping the clientVersion>=1.4 row
-    expect(said(s.project)).toHaveLength(2);
-    expect(said(s.project)).toEqual(said(fresh(s.project)));
+    expect(s.said()).toHaveLength(2);
+    expect(s.said()).toEqual(fresh(s));
     s.set("s3", { "next@ios clientVersion>=1.4": "s4" });
-    expect(said(s.project)).toEqual([]);
-    const again = fresh(s.project);
-    restoreChecks(again, (sheet) => savedChecks(s.project, sheet));
-    expect(said(again)).toEqual([]);
+    expect(s.said()).toEqual([]);
+    expect(fresh(s)).toEqual([]);
     s.undo();
-    const back = fresh(s.project);
-    restoreChecks(back, (sheet) => savedChecks(s.project, sheet));
-    expect(said(back)).toEqual(said(fresh(s.project)));
-    expect(said(back)).toHaveLength(2);
+    expect(s.said()).toEqual(fresh(s));
+    expect(s.said()).toHaveLength(2);
   });
 });
 
@@ -203,12 +189,12 @@ describe("setting $where", () => {
 
   it("is unchanged when what a get says is set back, whatever the rows say", () => {
     const s = load([...base, ["Step", "s5@ios", "Five", "", 5], ["Step", "s5@clientVersion>=1.4", "", "", 6], ["Step", "s5@ios clientVersion>=1.4", "", "", 7]]);
-    const before = s.project.changes;
+    const before = s.state.lines().join("\n");
     expect(s.get("s5")).toMatchObject({ $where: ["ios", "clientVersion>=1.4"] });
     s.set("s5", { $where: s.get("s5").$where! });
     s.set("s4", { $where: s.get("s4").$where! });
     s.set("s3", { $where: null });
-    expect(s.project.changes).toBe(before);
+    expect(s.state.lines().join("\n")).toBe(before);
   });
 
   it("refuses what would lose or muddle a row, and what isn't one condition", () => {
@@ -244,14 +230,10 @@ describe("setting $where", () => {
 });
 
 describe("a ref to an entity that exists only somewhere", () => {
-  const said = (p: Project) => validate(p).issues.map((i) => `${i.code} ${i.message} ${JSON.stringify(i.at ?? null)}`).sort();
-  const fresh = (p: Project) => Project.fromDoc(cloneDoc(p.doc));
+  /** Its issues, the same kept as checked from scratch. */
   const same = (s: Sapwood) => {
-    const now = said(s.project);
-    expect(now).toEqual(said(fresh(s.project)));
-    const back = fresh(s.project);
-    restoreChecks(back, (sheet) => savedChecks(s.project, sheet));
-    expect(said(back)).toEqual(now);
+    const now = s.said();
+    expect(now).toEqual(Sapwood.fromDoc(s.state).said());
     return now;
   };
 
@@ -305,8 +287,8 @@ describe("a ref to an entity that exists only somewhere", () => {
 describe("the grid's new-in mark", () => {
   it("is on the main row of an entity with no plain row, with where it exists", () => {
     const s = load([...base, ["Step", "s33@clientVersion>=1.4", "", "s1", ""], ["Step", "s6@ios", "Six", "", ""], ["Step", "s6@android", "Six", "", ""], ["Step", "s6@ios clientVersion>=1.4", "", "", 9]]);
-    const sheet = [...s.project.wb.sheets.values()].find((x) => x.name === "Steps")!;
-    const marks = () => (s.validate(), sheetRows(s.project, sheet.id, 0, 20)).rows.map((r) => r.newIn ?? null);
+    const sheet = s.sheetId("Steps");
+    const marks = () => s.rows(sheet, 0, 20).rows.map((r) => r.newIn ?? null);
     expect(marks()).toEqual([null, null, null, null, ["clientVersion>=1.4"], ["clientVersion>=1.4"], ["ios", "android"], null, null]);
     s.set("s4", { $where: null });
     expect(marks()[4]).toBeNull();
@@ -316,13 +298,13 @@ describe("the grid's new-in mark", () => {
 describe("search and suggestions", () => {
   it("list an entity with no plain row once, by its main row", () => {
     const s = load([...base, ["Step", "s6@ios", "Six", "", ""], ["Step", "s6@android", "Six", "", ""]]);
-    const sheet = [...s.project.wb.sheets.values()][0]!;
+    const sheet = s.book.sheets[0]!;
     const search = (q: string) => ("hits" in (s.validate(), s.search(q)) ? (s.search(q) as { hits: { kind: string }[] }).hits : []).filter((h) => h.kind === "entity") as unknown as { id: string; rowPos: number }[];
     expect(search("s").map((h) => [h.id, h.rowPos])).toEqual([["s1", 0], ["s2", 1], ["s3", 2], ["s4", 4], ["s6", 5]]);
     const suggest = (p: string) => (s.idSuggestions({ targets: ["Step"], from: sheet.pack }, p) as { items: { id: string }[] }).items.map((x) => x.id);
     expect(suggest("")).toEqual(["s1", "s2", "s3", "s4", "s6"]);
     expect(suggest("S")).toEqual(["s1", "s2", "s3", "s4", "s6"]);
-    s.project.apply([{ kind: "delete", sheet: sheet.id, axis: "row", ids: [sheet.rows.idAt(6)] }]); // s6@ios: its other row stands for it now
+    s.advance([{ kind: "delete", sheet: sheet.id, axis: "row", ids: [s.book.rows(sheet.id)[5]!] }]); // s6@ios: its other row stands for it now
     expect(search("s6").map((h) => [h.id, h.rowPos])).toEqual([["s6", 5]]);
     expect(suggest("s6")).toEqual([]);
     expect(suggest("S6")).toEqual(["s6"]);
@@ -331,7 +313,7 @@ describe("search and suggestions", () => {
   it("suggest an entity on a sheet with only override rows of its type", () => {
     const s = load([["Step", "s6@ios", "Six", "", ""], ["Step", "s6@android", "Six", "", ""]]);
     s.validate();
-    const from = [...s.project.wb.sheets.values()][0]!.pack;
+    const from = s.book.sheets[0]!.pack;
     for (const p of ["", "s"]) expect((s.idSuggestions({ targets: ["Step"], from }, p) as { items: { id: string }[] }).items.map((x) => x.id)).toEqual(["s6"]);
   });
 });

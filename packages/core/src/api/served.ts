@@ -21,7 +21,10 @@ import type { ProjectDef } from "../project/load.ts";
 import { isRefusal, returnedFor, type Refusal, type RustCore, type RustDoc, type RustVersion, type RustWriter } from "../rust.ts";
 import { linesToCsv, linesToXliff, type TranslationLinesOptions, type TranslatorFormat } from "./translators.ts";
 import { NO_PREVIEW, type SchemaPreview } from "./schemaPreview.ts";
-import { ApiError, Sapwood, type ApiErrorCode, type Change, type JsonValue, type Patch, type Placement, type QueryOptions } from "./sapwood.ts";
+import { ApiError, Sapwood, type ApiErrorCode, type Change, type EntityName, type JsonValue, type MoveReport, type Patch, type Placement, type PromotedMove, type QueryOptions, type RetireReport, type WizardCursor, type WizardReport } from "./sapwood.ts";
+import type { FieldColumns } from "../project/layout.ts";
+import type { IdTarget } from "./form.ts";
+import type { SheetEdit } from "./sheetedit.ts";
 
 /** An exported file to send: its text in parts, as UTF-8, whichever core made it. */
 export interface SentFile {
@@ -106,6 +109,9 @@ function newSchema(yaml: string, checked: boolean): Schema {
   if (schema instanceof ApiError) throw schema;
   return schema;
 }
+
+/** A read's answer: the Rust core works out what's asked before it answers, never "still validating". */
+type Done<T> = Exclude<T, { validating: unknown }>;
 
 /**
  * A new project's document, by the Rust core, from schema YAML and a project definition, as
@@ -391,6 +397,160 @@ export class RustSapwood implements Served {
   }
   redo(): boolean {
     return this.call<boolean>("redo");
+  }
+
+  // ------------------------------------------------------------ the rest of Sapwood's
+
+  /** A single patch, with what it reports. */
+  private one<T = Change>(p: Patch): T {
+    return this.apply([p]) as T;
+  }
+  commentOut(id: string, opts: { type?: string } = {}): Change {
+    return this.one({ op: "commentOut", id, ...opts });
+  }
+  uncomment(id: string, opts: { type?: string } = {}): Change {
+    return this.one({ op: "uncomment", id, ...opts });
+  }
+  createPack(name: string, parent?: string): Change {
+    return this.one({ op: "createPack", name, ...(parent === undefined ? {} : { parent }) });
+  }
+  renamePack(name: string, to: string): Change {
+    return this.one({ op: "renamePack", name, to });
+  }
+  movePack(name: string, parent: string): Change {
+    return this.one({ op: "movePack", name, parent });
+  }
+  deletePack(name: string): Change {
+    return this.one({ op: "deletePack", name });
+  }
+  orderPack(name: string, after: string | null): Change {
+    return this.one({ op: "orderPack", name, after });
+  }
+  renameSheet(name: string, to: string, where: { pack?: string } = {}): Change {
+    return this.one({ op: "renameSheet", name, to, ...where });
+  }
+  moveSheet(name: string, to: string, where: { pack?: string } = {}): Change {
+    return this.one({ op: "moveSheet", name, to, ...where });
+  }
+  deleteSheet(name: string, where: { pack?: string } = {}): Change {
+    return this.one({ op: "deleteSheet", name, ...where });
+  }
+  orderSheet(name: string, after: string | null, where: { pack?: string } = {}): Change {
+    return this.one({ op: "orderSheet", name, after, ...where });
+  }
+  editSheet(sheet: string, edit: SheetEdit, where: { pack?: string } = {}): Change {
+    return this.one({ op: "sheet", sheet, edit, ...where });
+  }
+  setColumns(sheet: string, type: string, field: string, to: FieldColumns, where: { pack?: string } = {}): Change {
+    return this.editSheet(sheet, { kind: "columns", type, field, to }, where);
+  }
+  addVariantColumn(sheet: string, type: string, spec: string, where: { pack?: string } = {}): Change {
+    return this.editSheet(sheet, { kind: "addColumn", type, spec }, where);
+  }
+  moveEntities(ids: readonly EntityName[], pack: string, opts: { sheet?: string } = {}): Change & { report: MoveReport } {
+    return this.one({ op: "moveEntities", ids: [...ids], pack, ...opts });
+  }
+  runWizard(wizard: string, params: Record<string, unknown>, opts: { cursor?: WizardCursor } = {}): Change & { report: WizardReport } {
+    return this.one({ op: "runWizard", wizard, params: params as Record<string, JsonValue>, ...opts });
+  }
+  addVariantValue(dimension: string, value: string): Change {
+    return this.one({ op: "addVariantValue", dimension, value });
+  }
+  setVariantState(dimension: string, value: string, state: "active" | "deprecated", opts: { retireAfter?: string | null } = {}): Change {
+    return this.one({ op: "setVariantState", dimension, value, state, ...opts });
+  }
+  retireVariantValue(dimension: string, value: string): Change & { report: RetireReport } {
+    return this.one({ op: "retireVariantValue", dimension, value });
+  }
+  createExperiment(name: string, arms: string[]): Change {
+    return this.one({ op: "createExperiment", name, arms });
+  }
+  setExperiment(experiment: string, opts: { state?: "draft" | "live"; name?: string; arms?: string[] }): Change {
+    return this.one({ op: "setExperiment", experiment, ...opts });
+  }
+  promoteArm(experiment: string, arm: string): Change & { moved: PromotedMove[] } {
+    return this.one({ op: "promoteArm", experiment, arm });
+  }
+  discardExperiment(experiment: string): Change {
+    return this.one({ op: "discardExperiment", experiment });
+  }
+  archiveExperiment(experiment: string, winner: string): Change & { moved: PromotedMove[] } {
+    return this.one({ op: "archiveExperiment", experiment, winner });
+  }
+  setInArm(arm: string, id: string, fields: Record<string, JsonValue>, opts: { force?: boolean; type?: string } = {}): Change {
+    return this.one({ op: "set", arm, id, fields, ...opts });
+  }
+  createInArm(arm: string, type: string, fields: Record<string, JsonValue>): Change {
+    return this.one({ op: "create", arm, type, fields });
+  }
+  removeInArm(arm: string, id: string, opts: { type?: string } = {}): Change {
+    return this.one({ op: "delete", arm, id, ...opts });
+  }
+  copyToArm(arm: string, id: string, field: string, opts: { type?: string } = {}): Change {
+    return this.one({ op: "copyToArm", arm, id, field, ...opts });
+  }
+  restoreInArm(arm: string, id: string, opts: { type?: string } = {}): Change {
+    return this.one({ op: "restoreInArm", arm, id, ...opts });
+  }
+
+  rows(sheet: string, from: number, count: number) {
+    return this.read<ReturnType<Sapwood["rows"]>>("rows", { sheet, from, count });
+  }
+  issueRows(q: Parameters<Sapwood["issueRows"]>[0]) {
+    return this.read<ReturnType<Sapwood["issueRows"]>>("issueRows", { ...q });
+  }
+  idsAt(sheet: string, row: number, col: number) {
+    return this.read<ReturnType<Sapwood["idsAt"]>>("idsAt", { sheet, row, col });
+  }
+  search(query: string, limits: { types?: number; sheets?: number; entities?: number } = {}) {
+    return this.read<ReturnType<Sapwood["search"]>>("search", { query, ...limits });
+  }
+  searchCells(query: string, limit?: number) {
+    return this.read<ReturnType<Sapwood["searchCells"]>>("searchCells", { query, limit });
+  }
+  form(id: string, type?: string) {
+    return this.read<ReturnType<Sapwood["form"]>>("form", { id, type });
+  }
+  formAt(sheet: string, row: string) {
+    return this.read<ReturnType<Sapwood["formAt"]>>("formAt", { sheet, row });
+  }
+  formsAt(rows: readonly { sheet: string; row: string }[]) {
+    return this.read<ReturnType<Sapwood["formsAt"]>>("formsAt", { rows });
+  }
+  idSuggestions(target: IdTarget, prefix: string, limit?: number) {
+    return this.read<Done<ReturnType<Sapwood["idSuggestions"]>>>("idSuggestions", { targets: target.targets, from: target.from, reach: target.reach ? "yes" : undefined, prefix, limit });
+  }
+  entityList(type: string, q: { search?: string; offset?: number; limit?: number } = {}) {
+    return this.read<Done<ReturnType<Sapwood["entityList"]>>>("entityList", { type, ...q });
+  }
+  typeView(type: string) {
+    return this.read<Done<ReturnType<Sapwood["typeView"]>>>("typeView", { type });
+  }
+  typeRows(type: string, from: number, count: number) {
+    return this.read<Done<ReturnType<Sapwood["typeRows"]>>>("typeRows", { type, from, count });
+  }
+  placing(type: string, pack: string) {
+    return this.read<Done<ReturnType<Sapwood["placing"]>>>("placing", { type, pack });
+  }
+  translationLines(locale: string, opts: TranslationLinesOptions = {}) {
+    return this.read<ReturnType<Sapwood["translationLines"]>>("translationLines", { locale, todo: opts.todo });
+  }
+  /** Its export, the schema's plugins run with `load`: as Sapwood's exportWith. */
+  async exportWith(load: TransformLoader, opts: ExportOptions = {}): Promise<ExportFile[]> {
+    const dec = new TextDecoder();
+    return (await this.exportFiles(opts, load)).map((f) => ({ path: f.path, bytes: f.bytes, sha256: f.sha256, parts: Array.from({ length: f.parts }, (_, k) => dec.decode(f.part(k), { stream: k < f.parts - 1 })) }));
+  }
+  /** Its export, its files' text whole; refused as Sapwood refuses it. */
+  export(opts: ExportOptions = {}): ExportFile[] {
+    const plugins = exportsOf(this.schema);
+    if (plugins.length && !opts.skipPlugins) throw new ExportNeedsPlugins(plugins.map((p) => p.name));
+    const r = this.version().read("export", JSON.stringify({ ...opts, skipPlugins: true, text: true }));
+    if (typeof r !== "string") {
+      if (r.code !== "invalid") throw thrown(r);
+      const [errors, warnings] = this.version().count();
+      throw new ExportRefused({ errors, warnings } as Validation);
+    }
+    return (JSON.parse(r) as (Omit<ExportFile, "parts"> & { text: string })[]).map(({ text, ...f }) => ({ ...f, parts: [text] }));
   }
 }
 

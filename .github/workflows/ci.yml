@@ -25,9 +25,10 @@ jobs:
           check-latest: true
           cache: npm
       - run: npm ci --no-audit --no-fund
-      # The core as WebAssembly: the web app runs on it, and its tests and build need it.
+      # The Rust core, as a Node binding and as WebAssembly: core's tests run on the binding, and
+      # the web app, its tests and its build on the WebAssembly.
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
-      - run: npm run rust:web
+      - run: npm run rust
       - run: npm run typecheck
       - run: npm test
       - run: node packages/sapwood/check.ts

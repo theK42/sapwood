@@ -6,7 +6,7 @@
 // edges). SHOW=n for more examples. A function that's wrong for valid input is one to fix.
 
 import { createRequire } from "node:module";
-import { disputed, KINDS, runOracle, type Kind } from "../src/formula/oracle.ts";
+import { disputed, KINDS, runOracle, type Kind } from "../src/testing/oracle.ts";
 
 const { Model } = createRequire(import.meta.url)("@ironcalc/nodejs") as typeof import("@ironcalc/nodejs");
 

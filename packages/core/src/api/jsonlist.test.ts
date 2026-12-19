@@ -2,7 +2,7 @@
 // back-reference, read, checked and exported as the list it makes.
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 types:

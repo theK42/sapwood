@@ -1,7 +1,7 @@
 // The variants page (DESIGN §15.8): values' states, what depends on each, adding and deprecating.
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:

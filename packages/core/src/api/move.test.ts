@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc, docToJson } from "../ops/doc.ts";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 structs:
@@ -31,7 +31,8 @@ const load = () =>
       { name: "Dlc", pack: "dlc", rows: [["Weapon", "w9", 7, "", '["a2"]'], ["Weapon", "w8", "=C1*3"]] },
     ],
   });
-const value = (s: Sapwood, sheet: string, a1: string, pack = "root") => s.project.engine.get(s.project.sheetId(sheet, [...s.project.wb.packs.values()].find((p) => p.name === pack)!.id), a1);
+/** A cell as shown, by its address on a sheet of a pack; null if empty. */
+const value = (s: Sapwood, sheet: string, a1: string, pack = "root") => s.at(sheet, a1, pack)?.shown || null;
 
 for (const first of ["as loaded", "validated first"])
   describe(`moving entities to another pack (DESIGN §7.4), ${first}`, () => {
@@ -75,7 +76,7 @@ for (const first of ["as loaded", "validated first"])
       expect(report.moved.map((m) => m.id)).toEqual(["w9", "w8"]);
       expect(s.get("w8").damage).toEqual({ $value: 21, $formula: "=C4*3" }); // on the same sheet now
       expect(report.formulas).toEqual([]);
-      expect(s.project.wb.sheet(s.project.sheetId("Dlc", [...s.project.wb.packs.values()].find((p) => p.name === "dlc")!.id)).rows.length).toBe(0);
+      expect(s.book.rows(s.sheetId("Dlc", "dlc")).length).toBe(0);
     });
 
     it("refs out of reach, both ways, and a commented-out entity", () => {
@@ -135,17 +136,17 @@ describe("a sheet removed by an undo, with entities on it", () => {
   // of rows by type, and the next rebuild looked the sheet up.
   it("after a move that made a sheet, undone by its inverse", () => {
     const s = project();
-    s.project.wb.idSalt = "4_";
-    const c = new Sapwood(s.project).moveEntities(["w1", "w2", "a1"], "other"); // onto new Weapon and Ammo sheets there
-    s.project.apply(c.inverse);
-    expect(new Sapwood(s.project).previewMove(["w1", "w2", "a1"], "other").moved.map((m) => m.sheet)).toEqual(["Weapon", "Weapon", "Ammo"]);
+    s.idSalt = "4_";
+    const c = s.moveEntities(["w1", "w2", "a1"], "other"); // onto new Weapon and Ammo sheets there
+    s.advance(c.inverse);
+    expect(s.previewMove(["w1", "w2", "a1"], "other").moved.map((m) => m.sheet)).toEqual(["Weapon", "Weapon", "Ammo"]);
     expect(s.get("a1").$pack).toBe("root");
   });
 
   it("after an entity made on a new sheet, undone by its inverse", () => {
     const s = project();
     const c = s.create("Ammo", { $id: "a9" }, { pack: "other" });
-    s.project.apply(c.inverse);
+    s.advance(c.inverse);
     s.create("Ammo", { $id: "a8" }, { pack: "other" });
     expect(s.query("Ammo", { pack: "other" }).map((e) => e.$id)).toEqual(["a8"]);
   });
