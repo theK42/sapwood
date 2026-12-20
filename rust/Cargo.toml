@@ -1,0 +1,20 @@
+[workspace]
+members = ["core", "node", "cli", "wasm"]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"
+
+# The web's: no debug information, smaller.
+[profile.web]
+inherits = "release"
+debug = false
+strip = true
+opt-level = "s"

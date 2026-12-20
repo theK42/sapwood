@@ -1,23 +1,26 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { idSuggestions, loadProject, validate, type IdTarget, type Project } from "@thek42/sapwood-core";
-import { SheetGrid } from "./grid.ts";
+import type { IdTarget } from "@thek42/sapwood-core";
+import type { RustSapwood } from "@thek42/sapwood-core/wasm";
+import { held, load } from "./testing.ts";
+
+const idSuggestions = (p: RustSapwood, t: IdTarget, prefix: string, limit?: number) => p.idSuggestions(t, prefix, limit);
 import { complete, tokenAt } from "./suggest.ts";
 
 /** Every ID a ref may be, as a picker lists them to browse. */
-const candidates = (p: Project, t: IdTarget) => (validate(p), idSuggestions(p, t, "", 500)!).items;
+const candidates = (p: RustSapwood, t: IdTarget) => idSuggestions(p, t, "", 500)!.items;
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
-const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
+const krbsg = () => load(fixture("schema.yaml"), fixture("project.yaml"));
 
 describe("what a cell accepts", () => {
   it("a ref, a list of refs, or nothing", () => {
     const p = krbsg();
-    const w = new SheetGrid(p, p.sheetId("Weapons"));
+    const w = held(p).grid("Weapons");
     expect(w.refAt(1, 2)).toMatchObject({ targets: ["Projectile"], list: true }); // projectiles
     expect(w.refAt(1, 4)).toBeNull(); // cooldown
     expect(w.refAt(1, 1)).toBeNull(); // the ID itself
-    const e = new SheetGrid(p, p.sheetId("Enemies"));
+    const e = held(p).grid("Enemies");
     expect(e.refAt(1, 2)).toMatchObject({ targets: ["Sprite"], list: false });
   });
 
@@ -28,10 +31,10 @@ types:
   Coin: { fields: {} }
   Item: { fields: { tags: { type: "list<ref<Coin>>" }, price: { type: "struct<Cost>" } } }
 `;
-    const p = loadProject(schema, {
+    const p = load(schema, {
       sheets: [{ name: "Items", layouts: { Item: ["tags[0]", "tags[1]", "price.currency", "price.amount"] }, rows: [["Coin", "gold"], ["Item", "sword", "gold", "", "gold", 3]] }],
-    }).project;
-    const g = new SheetGrid(p, p.sheetId("Items"));
+    });
+    const g = held(p).grid("Items");
     expect([2, 3, 4, 5].map((c) => g.refAt(1, c)?.list ?? null)).toEqual([false, false, false, null]);
   });
 });
@@ -42,13 +45,13 @@ describe("the IDs a ref may point at", () => {
   Sprite: { fields: {} }
   Enemy: { fields: { sprite: { type: "ref<Sprite>" }, any: { type: "ref<Sprite>", reach: descendants } } }
 `;
-    const p = loadProject(schema, {
+    const p = load(schema, {
       packs: [{ name: "level1" }],
       sheets: [
         { name: "Sprites", rows: [["Sprite", "spr_a"], ["#Sprite", "spr_off"], ["Sprite", "spr_a"], ["Enemy", "e0"]] },
         { name: "More", pack: "level1", rows: [["Sprite", "spr_l1"], ["Enemy", "e1"]] },
       ],
-    }).project;
+    });
     const ids = (from: string, reach = false) => candidates(p, { targets: ["Sprite"], from, list: false, ...(reach ? { reach: "descendants" as const } : {}) }).map((c) => `${c.id} @${c.where}`);
     expect(ids("root")).toEqual(["spr_a @Sprites"]);
     expect(ids("level1")).toEqual(["spr_a @Sprites", "spr_l1 @level1 / More"]);
@@ -57,7 +60,7 @@ describe("the IDs a ref may point at", () => {
 
   it("from KRBSG: a weapon's projectiles", () => {
     const p = krbsg();
-    const t = new SheetGrid(p, p.sheetId("Weapons")).refAt(1, 2)!;
+    const t = held(p).grid("Weapons").refAt(1, 2)!;
     expect(candidates(p, t).map((c) => c.id)).toContain("BlasterBolt");
     expect(candidates(p, t).every((c) => c.type === "Projectile")).toBe(true);
   });
@@ -65,9 +68,8 @@ describe("the IDs a ref may point at", () => {
 
 describe("typing an ID", () => {
   it("offers those it starts first, then at a word break, then anywhere", () => {
-    const p = loadProject("types:\n  T: { fields: {} }\n", { sheets: [{ name: "S", rows: ["BlasterBolt", "HeavyBolt", "bolt_small", "Laser", "aboltz"].map((id) => ["T", id]) }] }).project;
-    validate(p);
-    const t: IdTarget = { targets: ["T"], from: p.wb.root };
+    const p = load("types:\n  T: { fields: {} }\n", { sheets: [{ name: "S", rows: ["BlasterBolt", "HeavyBolt", "bolt_small", "Laser", "aboltz"].map((id) => ["T", id]) }] });
+    const t: IdTarget = { targets: ["T"], from: "root" };
     expect(idSuggestions(p, t, "bol")!.items.map((x) => x.id)).toEqual(["bolt_small", "BlasterBolt", "HeavyBolt", "aboltz"]);
     expect(idSuggestions(p, t, "")!.items.length).toBe(5);
     expect(idSuggestions(p, t, "Laser")).toEqual({ items: [], exact: true }); // already typed

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadProject } from "../project/load.ts";
+import { Project } from "../testing/project.ts";
 import { checkOps } from "./check.ts";
 import { OpError } from "./doc.ts";
 
@@ -10,7 +10,7 @@ const refused = (x: unknown, message: RegExp) => {
 
 describe("checkOps", () => {
   it("takes the ops an edit makes, formulas included", () => {
-    const { project: p } = loadProject("types:\n  Weapon: { fields: { damage: float, dps: float } }\n", { sheets: [{ name: "S", rows: [["Weapon", "w1", 2]] }] });
+    const p = Project.load("types:\n  Weapon: { fields: { damage: float, dps: float } }\n", { sheets: [{ name: "S", rows: [["Weapon", "w1", 2]] }] });
     const s = p.sheetId("S");
     const ops = [...p.set(s, "D1", '=C1*2+SUM(C:C)-ENTITY("w1").damage%').ops, ...p.setFormat(s, "C1", { bold: true, fill: "#f00" }).ops, ...p.insert(s, "row", 1, 2).ops];
     expect(checkOps(JSON.parse(JSON.stringify(ops)))).toEqual(ops);

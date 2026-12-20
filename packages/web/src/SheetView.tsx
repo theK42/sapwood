@@ -15,7 +15,7 @@ import {
   type DataEditorRef, type DrawCellCallback, type ProvideEditorCallback, type ProvideEditorCallbackResult, type DrawHeaderCallback, type EditListItem, type GridCell, type GridColumn, type GridSelection, type Highlight, type Item, type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import type { ArmMarkJson, EntityName, FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Project, RowId, SheetEdit, SheetId, WizardCursor } from "@thek42/sapwood-core";
+import type { ArmMarkJson, EntityName, FieldColumns, Format, IdsAtJson, Issue, PackId, Patch, Shape, RowId, SheetEdit, SheetId, WizardCursor } from "@thek42/sapwood-core";
 import { isTranslatable, numberToCol } from "@thek42/sapwood-core";
 import { copyPayload, parsePaste } from "./clipboard.ts";
 import { SheetGrid, typeColor, type Axis, type CellEdit, type CellView, type Rect } from "./grid.ts";
@@ -88,7 +88,7 @@ export function SheetView(p: SheetProps) {
   const exists = outline.project.wb.sheets.has(p.sheet);
   // The rows come through the source: worked out here from the whole project, or read from the server.
   const g = useMemo(
-    () => (exists ? new SheetGrid(outline.project, p.sheet, { rows: p.source.sheetRows(p.sheet), counts: outline.counts ? (outline.counts.sheets[p.sheet] ?? [0, 0]) : null, whole: p.source.project }) : null),
+    () => (exists ? new SheetGrid(outline.project, p.sheet, { rows: p.source.sheetRows(p.sheet), counts: outline.counts ? (outline.counts.sheets[p.sheet] ?? [0, 0]) : null, whole: p.source.held }) : null),
     [p.source, outline, p.sheet, tick, exists],
   );
   const ref = useRef<DataEditorRef>(null);
@@ -1031,7 +1031,7 @@ function ExperimentsSubmenu(p: { groups: { experiment: string; state: string; it
 }
 
 /** An experiment arm's name for one of its sheets: `priceTest / cheap`. */
-function armOfSheet(project: Project, sheet: SheetId): string | null {
+function armOfSheet(project: Shape, sheet: SheetId): string | null {
   const pack = project.doc.sheets.get(sheet)?.pack;
   for (const x of project.doc.experiments.values()) for (const a of x.arms) if (a.id === pack) return `${x.name} / ${a.name}`;
   return null;

@@ -10,7 +10,8 @@
 // (`exclusive`), one such at a time, with everything else that reads or changes a project held
 // at the gate (`free`) meanwhile; the server goes on answering what doesn't.
 
-import type { Sapwood, ValidationProgress } from "@thek42/sapwood-core";
+import type { ValidationProgress } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 
 export interface Waiter {
   /** How far it has got, at most every `progressEvery` ms. */
@@ -27,7 +28,7 @@ export interface BackgroundOptions {
 }
 
 export class Background {
-  private readonly running = new Map<Sapwood, { waiters: Waiter[]; told: number }>();
+  private readonly running = new Map<Served, { waiters: Waiter[]; told: number }>();
   private scheduled = false;
   private readonly sliceMs: number;
   private readonly progressEvery: number;
@@ -41,7 +42,7 @@ export class Background {
   }
 
   /** Validate a project in the background, if a long validation is due; `w` hears how it goes (done at once if none is due). */
-  want(s: Sapwood, w: Waiter = {}): void {
+  want(s: Served, w: Waiter = {}): void {
     if (!s.validationDue()) {
       w.done?.();
       return;
@@ -94,7 +95,7 @@ export class Background {
   }
 
   /** Whether a project is being validated. */
-  has(s: Sapwood): boolean {
+  has(s: Served): boolean {
     return this.running.has(s);
   }
 

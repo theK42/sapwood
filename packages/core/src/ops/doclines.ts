@@ -19,6 +19,7 @@ import type { Content } from "../formula/content.ts";
 import type { RowId, SheetId, SheetKind } from "../formula/model.ts";
 import type { Layout } from "../project/layout.ts";
 import { emptySchema, type Schema } from "../schema/model.ts";
+import { readJson } from "../text.ts";
 import { CellStore } from "./cellstore.ts";
 import { type AxisDoc, copyExperiment, type Doc, DOC_VERSION, docFromJson, type ExperimentDoc, type Format, formatInterner, type PackDoc, type RowFlag, type SheetDoc, splitCellKey, upgradeDocJson } from "./doc.ts";
 
@@ -158,7 +159,7 @@ export function docFromLines(lines: Iterable<string>): Doc {
     if (!text) continue;
     let j: Record<string, unknown>;
     try {
-      j = JSON.parse(text) as Record<string, unknown>;
+      j = readJson(text) as Record<string, unknown>;
     } catch (e) {
       throw new Error(`Line ${n}: ${(e as Error).message}`);
     }
@@ -203,7 +204,7 @@ export function docFromAnyLines(lines: Iterable<string>): Doc {
   if (isDocHeaderLine(first.value)) return docFromLines(chain(first.value, rest));
   const parts = [first.value];
   for (const l of rest) parts.push(l);
-  return docFromJson(JSON.parse(parts.join("\n")));
+  return docFromJson(readJson(parts.join("\n")));
 }
 
 function* chain(first: string, rest: Iterable<string>): Generator<string> {

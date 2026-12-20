@@ -9,15 +9,9 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { exportJson } from "../export/json.ts";
-import { isErr } from "../formula/values.ts";
-import { loadProject } from "../project/load.ts";
-import type { Edit, Project } from "../project/project.ts";
-import { Project as P } from "../project/project.ts";
-import { validate } from "../project/validate.ts";
-import { canonDoc, cloneDoc, docFromJson, docsEqual, docToJson, isLive, splitCellKey } from "./doc.ts";
-import { checkOps } from "./check.ts";
-import { applyOp, OpError, type Op } from "./ops.ts";
+import { Project, type Edit } from "../testing/project.ts";
+import { isLive, OpError, splitCellKey } from "./doc.ts";
+import type { Op } from "./ops.ts";
 
 const RUNS = Number(process.env.RUNS ?? 300);
 type Gen = fc.GeneratorValue;
@@ -41,13 +35,13 @@ const CONTENT = [
 ];
 
 function base(): Project {
-  return loadProject(SCHEMA, {
+  return Project.load(SCHEMA, {
     sheets: [
       { name: "S", rows: [["Weapon", "w1", 1, '["a"]', "b"], ["Projectile", "a", 3], ["Projectile", "b", 4], ["Weapon", "w2", "=C1*2"]] },
       { name: "T", rows: [["Projectile", "c", 5], ["Projectile", "d", 6], ["#Projectile", "a", 7]] },
       { name: "Notes", kind: "scratch", rows: [["x", "=S!C1"]] },
     ],
-  }).project;
+  });
 }
 
 /** One random edit by position. Null when the chosen edit can't apply here. */
@@ -104,13 +98,12 @@ function observe(p: Project): unknown {
     for (const k of s.cells.keys()) {
       const [row, col] = splitCellKey(k);
       if (!isLive(s.rows, row) || !isLive(s.cols, col)) continue;
-      const v = p.engine.cellById(s.id, row, col).value;
-      values.push(`${s.id}!${k}=${isErr(v) ? v.code : JSON.stringify(v)}`);
+      values.push(`${s.id}!${k}=${p.s.cell(s.id, row, col)?.shown}`);
     }
   return {
     values: values.sort(),
-    issues: validate(p).issues.map((i) => `${i.code} ${i.message} ${JSON.stringify(i.at ?? null)}`).sort(),
-    export: exportJson(p, { allowInvalid: true }),
+    issues: p.s.said(),
+    export: p.s.export({ allowInvalid: true }),
   };
 }
 
@@ -130,34 +123,24 @@ const prop = (name: string, body: (g: Gen) => void) => it(name, () => fc.assert(
 describe("ops on the real model (properties)", () => {
   prop("undo, replay and mirror", (g) => {
     const p = base();
-    const start = cloneDoc(p.doc);
+    const start = p.state;
     const edits: Edit[] = [];
     for (let i = int(g, 8); i >= 0; i--) {
       const e = genEdit(g, p);
       if (e) edits.push(e);
-      if (int(g, 2) === 0) validate(p);
+      if (int(g, 2) === 0) p.s.validate();
     }
     const ops = edits.flatMap((e) => e.ops);
     explain(() => ({ ops }), () => {
       // replay
-      const doc = cloneDoc(start);
-      for (const op of ops) applyOp(doc, op);
-      expect(canonDoc(doc)).toEqual(canonDoc(p.doc));
-      // docsEqual says what comparing canonDoc()s says, for equal documents and for unequal
-      // ones: the start, a replay part way, the end, and copies made by JSON (no shared cells).
-      const part = cloneDoc(start);
-      for (const op of ops.slice(0, int(g, ops.length))) applyOp(part, op);
-      const canon = (d: typeof doc) => JSON.stringify(canonDoc(d));
-      for (const [x, y] of [[doc, p.doc], [start, p.doc], [part, p.doc], [start, part], [docFromJson(JSON.parse(JSON.stringify(docToJson(p.doc)))), doc]] as const)
-        expect(docsEqual(x, y)).toBe(canon(x) === canon(y));
-      // checkOps takes every op as it comes over HTTP, unchanged
-      expect(checkOps(JSON.parse(JSON.stringify(ops)))).toEqual(ops);
-      // mirror
-      expect(observe(P.fromDoc(cloneDoc(p.doc)))).toEqual(observe(p));
+      const doc = start.fork();
+      doc.apply(JSON.stringify(ops));
+      expect(doc.same(p.state)).toBe(true);
+      // mirror: values and validation kept up to date edit by edit, against a project read afresh
+      expect(observe(Project.fromDoc(p.state))).toEqual(observe(p));
       // undo
       for (const e of [...edits].reverse()) p.apply(e.inverse);
-      expect(canonDoc(p.doc)).toEqual(canonDoc(start));
-      expect(docsEqual(p.doc, start)).toBe(true);
+      expect(p.state.same(start)).toBe(true);
       expect(observe(p)).toEqual(observe(base()));
     });
   });

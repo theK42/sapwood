@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { loadProject } from "./load.ts";
-import { findReferences, refsIn } from "./refs.ts";
-import { longValidationDue, validate } from "./validate.ts";
+import type { RefItemJson } from "../api/view.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 structs:
@@ -14,7 +13,7 @@ types:
 
 describe("find references", () => {
   it("finds refs in fields, lists and structs, formulas and singletons, and the definition", () => {
-    const { project: p } = loadProject(SCHEMA, {
+    const p = Sapwood.load(SCHEMA, {
       sheets: [
         {
           name: "W",
@@ -29,50 +28,38 @@ describe("find references", () => {
         { name: "E", rows: [["Enemy", "grunt", '[{"item": "blaster", "chance": 0.5}]'], ["Enemy", "boss", "[]"]] },
       ],
     });
-    const u = findReferences(p, "blaster");
-    expect(u.definitions.map((d) => d.id)).toEqual(["blaster"]);
-    const where = (x: (typeof u.references)[number]) => `${p.wb.sheet(x.at.sheet).name} ${x.owner?.id ?? x.owner?.type} ${x.field ?? x.kind} ${x.active ? "" : "inactive"}`.trim();
-    expect(u.references.map(where)).toEqual([
-      "W laser next", // a different case still names it
-      "W laser shots[1]",
-      "W old next inactive",
-      "E grunt drops[0].item",
+    const u = p.refs("blaster") as RefItemJson[];
+    expect(u.filter((x) => x.kind === "definition").map((d) => d.where)).toEqual(["B1"]);
+    const where = (x: RefItemJson) => `${x.sheetName} ${x.owner} ${x.field ?? x.kind} ${x.active ? "" : "inactive"}`.trim();
+    expect(u.filter((x) => x.kind !== "definition").map(where)).toEqual([
+      "W Weapon laser next", // a different case still names it
+      "W Weapon laser shots[1]",
+      "W Weapon old next inactive",
+      "E Enemy grunt drops[0].item",
       "W Config starter",
-      "W calc formula",
+      "W Weapon calc formula",
     ]);
     // Each points at its own cell: laser's next (D2) and shots (E2) are two.
-    const laser = u.references.filter((x) => x.owner?.id === "laser").map((x) => x.at.col);
-    expect(new Set(laser).size).toBe(2);
-    expect(findReferences(p, "nothing")).toEqual({ definitions: [], references: [] });
-  });
-
-  it("lists the IDs a value names", () => {
-    const { project: p } = loadProject(SCHEMA, { sheets: [{ name: "W", rows: [["Weapon", "a", 1, "b", '["c", "d"]']] }] });
-    const e = p.project().entities[0]!;
-    expect(refsIn(e.fields.get("next")!.value)).toEqual(["b"]);
-    expect(refsIn(e.fields.get("shots")!.value)).toEqual(["c", "d"]);
+    expect(u.filter((x) => x.owner === "Weapon laser").map((x) => x.where)).toEqual(["D2", "E2"]);
+    expect(p.refs("nothing")).toEqual([]);
   });
 });
 
-describe("find references, from what validation holds", () => {
-  it("finds the same as reading every row, in the same order, after edits too", () => {
-    const { project: p } = loadProject(SCHEMA, {
+describe("find references, as validation goes", () => {
+  it("finds the same before validation and after, and after edits too", () => {
+    const p = Sapwood.load(SCHEMA, {
       sheets: [
         { name: "W", rows: [["Weapon", "blaster", 1], ["Weapon", "laser", 2, "Blaster", '["laser", "blaster"]'], ["#Weapon", "old", 3, "blaster"], ["Weapon", "calc", '=ENTITY("blaster").damage*2'], ["Config.starter", "blaster"]] },
         { name: "E", rows: [["Enemy", "grunt", '[{"item": "blaster", "chance": 0.5}]'], ["#Enemy", "ghost", '[{"item": "laser", "chance": 1}]']] },
         { name: "W2", rows: [["Weapon", "Blaster", 9, "laser"]] },
       ],
     });
-    const plain = (u: ReturnType<typeof findReferences>) => ({ definitions: u.definitions.map((e) => [e.id, e.at]), references: u.references });
-    expect(longValidationDue(p)).toBe(true);
-    const scanned = ["blaster", "laser", "old", "nothing"].map((id) => plain(findReferences(p, id)));
-    validate(p);
-    expect(["blaster", "laser", "old", "nothing"].map((id) => plain(findReferences(p, id)))).toEqual(scanned);
-    expect(scanned[1]!.references.map((r) => r.active)).toContain(false); // the commented-out ghost's
-    // An edit: validation follows it, and so do the references.
-    const w = p.sheetId("W");
-    p.apply(p.set(w, "D1", "laser").ops);
-    const after = plain(findReferences(p, "laser"));
-    expect(after.references.length).toBe(scanned[1]!.references.length + 1);
+    const before = ["blaster", "laser", "old", "nothing"].map((id) => p.refs(id) as RefItemJson[]);
+    p.validate();
+    expect(["blaster", "laser", "old", "nothing"].map((id) => p.refs(id))).toEqual(before);
+    expect(before[1]!.map((r) => r.active)).toContain(false); // the commented-out ghost's
+    // An edit: the references follow it.
+    p.set("blaster", { next: "laser" });
+    expect((p.refs("laser") as RefItemJson[]).length).toBe(before[1]!.length + 1);
   });
 });

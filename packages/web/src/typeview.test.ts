@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Sapwood, type Patch } from "@thek42/sapwood-core";
+import type { Patch } from "@thek42/sapwood-core";
 import { TypeGrid } from "./typeview.ts";
-import { LocalReads } from "./view.ts";
+import { held, load, type Held } from "./testing.ts";
 
 const SCHEMA = `
 types:
@@ -9,23 +9,23 @@ types:
   Enemy: { fields: { hp: int } }
 `;
 
-const load = () =>
-  Sapwood.load(SCHEMA, {
+const sample = () =>
+  held(load(SCHEMA, {
     sheets: [
       { name: "Main", rows: [["Weapon", "a", 1, "b"], ["Enemy", "e", 5], ["# notes"], ["Weapon", "b", 2, "zz"]] },
       // Another order, and the list split over two columns.
       { name: "DLC", layouts: { Weapon: ["shots[0]", "shots[1]", "damage"] }, rows: [["#Weapon", "c", "x", "y", 3]] },
     ],
-  });
+  }));
 
 /** A type view read through a local source, its first rows read. */
-async function grid(s: Sapwood, type: string) {
-  const reads = new LocalReads(() => s.project);
+async function grid(s: Held, type: string) {
+  const reads = s.reads;
   const view = await reads.typeView(type);
   if ("validating" in view) throw new Error("validating");
   let came!: () => void;
   const rows = new Promise<void>((r) => (came = r));
-  const t = new TypeGrid(s.project, view, reads, () => came());
+  const t = new TypeGrid(s.outline.project, view, reads, () => came());
   expect(t.pending(0)).toBe(true); // asked for, on its way
   await rows;
   return t;
@@ -33,7 +33,7 @@ async function grid(s: Sapwood, type: string) {
 
 describe("a type view", () => {
   it("has every entity of the type, from every sheet, at its home cells", async () => {
-    const t = await grid(load(), "Weapon");
+    const t = await grid(sample(), "Weapon");
     expect([0, 1, 2].map((i) => t.rowAt(i)).map((r) => [r?.sheetName, r?.row, r?.active])).toEqual([
       ["Main", 0, true],
       ["Main", 3, true],
@@ -55,12 +55,12 @@ describe("a type view", () => {
   });
 
   it("writes edits to the home sheets, in one change", async () => {
-    const s = Sapwood.load(SCHEMA, {
+    const s = held(load(SCHEMA, {
       sheets: [
         { name: "Main", rows: [["Weapon", "a", 1]] },
         { name: "DLC", layouts: { Weapon: ["shots[0]", "shots[1]", "damage"] }, rows: [["Weapon", "c", "x", "y", 3]] },
       ],
-    });
+    }));
     const t = await grid(s, "Weapon");
     const patches: Patch[] = t.patches([
       { row: 0, col: 2, input: "10" },
@@ -69,8 +69,8 @@ describe("a type view", () => {
     ]);
     expect(patches).toHaveLength(2);
     s.apply(patches);
-    expect(s.get("a").damage).toBe(10);
-    expect(s.get("c").damage).toEqual({ $formula: "=LEN(C1)*7", $value: 7 });
+    expect(s.held.get("a").damage).toBe(10);
+    expect(s.held.get("c").damage).toEqual({ $formula: "=LEN(C1)*7", $value: 7 });
     expect((await grid(s, "Weapon")).cell(1, 2)).toMatchObject({ input: "=LEN(C1)*7", formula: true, text: "7" });
   });
 });

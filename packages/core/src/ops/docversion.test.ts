@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "../api/sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 import { DOC_VERSION, docFromJson, docToJson, upgradeDocJson } from "./doc.ts";
 
 const json = () => docToJson(Sapwood.load("types:\n  Item:\n    fields: { name: string }\n", { sheets: [] }).doc) as unknown as Record<string, unknown>;

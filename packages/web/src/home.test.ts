@@ -1,20 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { loadProject, Sapwood, validate, type Patch } from "@thek42/sapwood-core";
-import { dropPatches, packTree, type PackNode } from "./home.ts";
+import { Shape, type Patch } from "@thek42/sapwood-core";
+import type { RustSapwood } from "@thek42/sapwood-core/wasm";
+import { dropPatches, outlineTree, type PackNode } from "./home.ts";
+import { held, load } from "./testing.ts";
 
 describe("the pack tree", () => {
   it("nests packs, lists sheets, and counts issues per sheet and per pack", () => {
-    const { project: p } = loadProject("types:\n  Weapon: { fields: { damage: float } }\n", {
+    const p = load("types:\n  Weapon: { fields: { damage: float } }\n", {
+      packs: [{ name: "dlc" }, { name: "dlc2", parent: "dlc" }],
       sheets: [
         { name: "Weapons", rows: [["Weapon", "w1", 1], ["Weapn", "w2", 2]] },
         { name: "Notes", kind: "scratch", rows: [["anything"]] },
+        { name: "More", pack: "dlc2", rows: [["Weapon", "w3", "lots"]] },
       ],
     });
-    const dlc = p.addPack("dlc");
-    const dlc2 = p.addPack("dlc2", dlc);
-    p.setRows(p.addSheet("More", dlc2), [["Weapon", "w3", "lots"]]);
-    const issues = validate(p).issues;
-    const t = packTree(p.doc, issues);
+    const issues = p.validate().issues;
+    const t = outlineTree(held(p).outline);
 
     expect(t.root.name).toBe("root");
     expect(t.root.sheets.map((s) => [s.name, s.kind, s.rows, s.errors])).toEqual([
@@ -33,22 +34,22 @@ describe("the pack tree", () => {
 
 describe("dragging in the pack tree", () => {
   const make = () =>
-    Sapwood.load("types:\n  T: { fields: {} }\n", {
+    load("types:\n  T: { fields: {} }\n", {
       packs: [{ name: "dlc" }, { name: "season" }, { name: "inner", parent: "dlc" }],
       sheets: [{ name: "A", rows: [] }, { name: "B", rows: [] }, { name: "C", rows: [] }, { name: "D", pack: "dlc", rows: [] }],
     });
-  const tree = (s: Sapwood) => packTree(s.project.doc, []).root;
+  const tree = (s: RustSapwood) => outlineTree(held(s).outline).root;
   const find = (n: PackNode, name: string): PackNode => (n.name === name ? n : n.packs.map((q) => find(q, name)).find((x) => x !== undefined)!) ?? undefined!;
-  const sheet = (s: Sapwood, name: string) => [...s.project.wb.sheets.values()].find((x) => x.name === name)!;
+  const sheet = (s: RustSapwood, name: string) => [...Shape.of(s.doc).wb.sheets.values()].find((x) => x.name === name)!;
   /** Drop and apply; the sheets per pack and the packs per parent after. */
-  const drop = (s: Sapwood, d: Parameters<typeof dropPatches>[1], at: Parameters<typeof dropPatches>[2]) => {
+  const drop = (s: RustSapwood, d: Parameters<typeof dropPatches>[1], at: Parameters<typeof dropPatches>[2]) => {
     const ps = dropPatches(tree(s), d, at);
     if (ps && ps.length) s.apply(ps as Patch[]);
     const show = (n: PackNode): string => `${n.name}[${n.sheets.map((x) => x.name).join(",")}${n.packs.length ? `|${n.packs.map(show).join(",")}` : ""}]`;
     return { ps, tree: show(tree(s)) };
   };
-  const S = (s: Sapwood, name: string) => ({ kind: "sheet" as const, id: sheet(s, name).id, pack: sheet(s, name).pack });
-  const P = (s: Sapwood, name: string) => ({ kind: "pack" as const, id: find(tree(s), name).id });
+  const S = (s: RustSapwood, name: string) => ({ kind: "sheet" as const, id: sheet(s, name).id, pack: sheet(s, name).pack });
+  const P = (s: RustSapwood, name: string) => ({ kind: "pack" as const, id: find(tree(s), name).id });
 
   it("reorders sheets, before or after another", () => {
     const s = make();

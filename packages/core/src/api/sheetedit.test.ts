@@ -3,7 +3,7 @@
 // depth (grid.test.ts runs this code); these cover the patch.
 import { describe, expect, it } from "vitest";
 import { docToJson } from "../ops/doc.ts";
-import { ApiError, Sapwood, type Patch } from "./sapwood.ts";
+import { ApiError, Sapwood, type Patch } from "../testing/sapwood.ts";
 import type { SheetEdit } from "./sheetedit.ts";
 
 const SCHEMA = `
@@ -18,18 +18,13 @@ const project = () =>
     ],
   });
 const sheet = (edit: SheetEdit, name = "Weapons"): Patch => ({ op: "sheet", sheet: name, edit });
-const rows = (s: Sapwood, name = "Weapons") => {
-  const id = [...s.project.wb.sheets.values()].find((x) => x.name === name)!.id;
-  const sh = s.project.wb.sheet(id);
-  return sh.rows.liveIds().map((r) => sh.cols.liveIds().map((c) => s.project.inputAt(id, r, c)));
-};
+const rows = (s: Sapwood, name = "Weapons") => s.sheetCells(name);
 
 describe("a sheet patch", () => {
   it("types one cell by its row's and column's IDs, wherever it is now; refused if it's gone", () => {
     const s = project();
-    const id = s.project.sheetId("Weapons");
-    const sh = s.project.wb.sheet(id);
-    const [row, col] = [sh.rows.idAt(2), sh.cols.idAt(3)]; // w2's damage
+    const id = s.sheetId("Weapons");
+    const [row, col] = [s.book.rows(id)[1]!, s.book.cols(id)[2]!]; // w2's damage
     s.apply([sheet({ kind: "cells", cells: [] }), sheet({ kind: "insert", axis: "row", at: 0, count: 1 })]);
     s.apply([sheet({ kind: "cell", row, col, input: "25" })]);
     expect(s.get("w2").damage).toBe(25);
@@ -50,7 +45,7 @@ describe("a sheet patch", () => {
 
   it("inserts, moves, fills and formats, each one change undone whole", () => {
     const s = project();
-    const before = JSON.stringify(docToJson(s.project.doc));
+    const before = s.state.lines().join("\n");
     const edits: SheetEdit[] = [
       { kind: "insert", axis: "row", at: 1, count: 2 },
       { kind: "moveTo", axis: "row", indices: [0], before: 4 },
@@ -62,7 +57,7 @@ describe("a sheet patch", () => {
     expect(rows(s, "Notes")).toEqual([["1"], ["2"], ["3"], ["4"]]);
     expect(rows(s)).toEqual([["", ""], ["", ""], ["Weapon", "w2"], ["Weapon", "w1"]]);
     for (let i = 0; i < edits.length; i++) expect(s.undo()).toBe(true);
-    expect(JSON.stringify(docToJson(s.project.doc))).toBe(before);
+    expect(s.state.lines().join("\n")).toBe(before);
   });
 
   it("sets how a field sits in the columns", () => {
@@ -74,9 +69,9 @@ describe("a sheet patch", () => {
 
   it("is refused for a sheet that isn't there, or a cell that can't be, changing nothing", () => {
     const s = project();
-    const before = JSON.stringify(docToJson(s.project.doc));
+    const before = s.state.lines().join("\n");
     expect(() => s.apply([sheet({ kind: "cells", cells: [{ row: 0, col: 2, input: "1" }] }, "Nope")])).toThrow(ApiError);
     expect(() => s.apply([sheet({ kind: "cells", cells: [{ row: 0, col: 2, input: "5" }, { row: -1, col: 0, input: "x" }] })])).toThrow(/No cell/);
-    expect(JSON.stringify(docToJson(s.project.doc))).toBe(before);
+    expect(s.state.lines().join("\n")).toBe(before);
   });
 });

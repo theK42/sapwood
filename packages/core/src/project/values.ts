@@ -7,9 +7,10 @@
 // Parsing checks the shape only: "is this an int?". Constraints such as min, max and
 // whether a ref's target exists are validation's job.
 
-import { durationSeconds, isoMs, isoText, serialMs } from "../formula/time.ts";
-import { FError, formatNumber, isErr, type Scalar } from "../formula/values.ts";
+import { durationSeconds, isoMs, isoText } from "../formula/time.ts";
+import { formatNumber, type Scalar } from "../formula/values.ts";
 import type { FieldDef, FieldType } from "../schema/model.ts";
+
 import type { ResolvedSchema } from "../schema/resolve.ts";
 
 /** A reference to an entity by ID. Kept distinct from text so export can shape it (§10.2). */
@@ -34,50 +35,6 @@ export type Parsed = { ok: true; value: FieldValue } | { ok: false; message: str
 
 const ok = (value: FieldValue): Parsed => ({ ok: true, value });
 const fail = (message: string): Parsed => ({ ok: false, message });
-
-/**
- * Parse one bound cell. Returns undefined for a blank cell, which presence rules
- * (required / optional / default) deal with.
- */
-export function parseCell(schema: ResolvedSchema, type: FieldType, v: Scalar, isFormula: boolean): Parsed | undefined {
-  if (v === null || v === "") return undefined;
-  if (isErr(v)) return fail(errorText(v));
-  switch (type.kind) {
-    case "string":
-      return ok(typeof v === "string" ? v : typeof v === "number" ? formatNumber(v) : v ? "TRUE" : "FALSE");
-    case "int":
-    case "float":
-      return number(type.kind, v);
-    case "bool":
-      return bool(v);
-    case "enum":
-      return enumMember(schema, type.name, v);
-    case "ref":
-      return typeof v === "string" ? ok(new Ref(v)) : fail(`Expected an ID, got ${show(v)}`);
-    case "datetime":
-      if (typeof v === "number") return isFormula ? ok(serialToIso(v)) : fail("Write a date as 2026-11-14 or 2026-11-14 18:00 (UTC)");
-      return typeof v === "string" ? datetime(v) : fail(`Expected a date, got ${show(v)}`);
-    case "duration":
-      if (typeof v === "number") return isFormula ? ok(round(v * 86400)) : fail("Add a unit: 90s, 5m, 1d 2h 30m or PT1H30M");
-      return typeof v === "string" ? duration(v) : fail(`Expected a duration, got ${show(v)}`);
-    case "list":
-    case "struct":
-    case "union":
-    case "json": {
-      // One cell holds JSON (§6.4, §5.6): a list is `["BlasterBolt"]`, never a bare ID.
-      const hint = type.kind === "list" ? ', such as ["a", "b"]' : "";
-      if (typeof v !== "string") return type.kind === "json" ? ok(new Json(v)) : fail(`Expected JSON${hint}, got ${show(v)}`);
-      const t = v.trim();
-      let json: unknown;
-      try {
-        json = JSON.parse(t);
-      } catch {
-        return fail(`Not valid JSON${hint}: ${t.length > 40 ? t.slice(0, 40) + "…" : t}`);
-      }
-      return parseJson(schema, type, json);
-    }
-  }
-}
 
 /** Parse a JSON value as a field type: list elements, struct fields, union variants. */
 export function parseJson(schema: ResolvedSchema, type: FieldType, j: unknown, path = ""): Parsed {
@@ -170,20 +127,6 @@ function number(kind: "int" | "float", v: Scalar | number): Parsed {
   return ok(v);
 }
 
-const TRUE_WORDS = new Set(["true", "1", "yes"]);
-const FALSE_WORDS = new Set(["false", "0", "no"]);
-
-function bool(v: Scalar): Parsed {
-  if (typeof v === "boolean") return ok(v);
-  if (typeof v === "number" && (v === 0 || v === 1)) return ok(v === 1);
-  if (typeof v === "string") {
-    const t = v.trim().toLowerCase();
-    if (TRUE_WORDS.has(t)) return ok(true);
-    if (FALSE_WORDS.has(t)) return ok(false);
-  }
-  return fail(`Expected TRUE or FALSE, got ${show(v)}`);
-}
-
 function enumMember(schema: ResolvedSchema, name: string, v: Scalar): Parsed {
   const e = schema.enums.get(name);
   if (!e) return fail(`Unknown enum ${name}`);
@@ -204,20 +147,11 @@ export function datetime(text: string): Parsed {
   return ok(isoText(isoMs(text)!));
 }
 
-/** A spreadsheet serial number (days since 1899-12-30) as a UTC ISO string. */
-export function serialToIso(days: number): string {
-  return isoText(serialMs(days));
-}
-
 /** Parse `1d 2h 30m`, `90s`, `1.5h`, `250ms` or ISO 8601 `PT1H30M` into seconds. */
 export function duration(text: string): Parsed {
   const s = durationSeconds(text);
   return s === null ? fail(`"${text}" isn't a duration: write 90s, 5m, 1d 2h 30m or PT1H30M`) : ok(s);
 }
-
-// ------------------------------------------------------------ helpers
-
-const round = (x: number) => Math.round(x * 1e6) / 1e6;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function show(v: Scalar): string {
@@ -230,8 +164,4 @@ function show(v: Scalar): string {
 function showJson(j: unknown): string {
   const s = JSON.stringify(j);
   return s === undefined ? String(j) : s.length > 40 ? s.slice(0, 40) + "…" : s;
-}
-
-export function errorText(e: FError): string {
-  return e.detail ? `${e.code} ${e.detail}` : e.code;
 }

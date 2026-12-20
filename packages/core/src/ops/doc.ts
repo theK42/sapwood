@@ -11,6 +11,7 @@ import { spliceIn, type ColId, type PackId, type RowId, type SheetId, type Sheet
 import { emptySchema, type Schema } from "../schema/model.ts";
 import { resolveSchema, type ResolvedSchema } from "../schema/resolve.ts";
 import type { Layout } from "../project/layout.ts";
+import { wellFormed } from "../text.ts";
 import { CellStore } from "./cellstore.ts";
 import { forkMap } from "./cowmap.ts";
 
@@ -476,7 +477,7 @@ export function upgradeDocJson(json: unknown, steps: Record<number, (json: Recor
 }
 
 export function docFromJson(json: unknown): Doc {
-  const j: Partial<DocJson> = upgradeDocJson(json);
+  const j: Partial<DocJson> = upgradeDocJson(wellFormed(json));
   const axis = (a: { order: string[]; dead: string[] }): AxisDoc => ({ order: [...a.order], dead: new Set(a.dead) });
   return {
     // Sections added since (wizards) are missing from older documents: empty, then.

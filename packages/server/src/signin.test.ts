@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import type { Sapwood } from "@thek42/sapwood-core";
 import { Auth } from "./auth.ts";
 import { Db } from "./db.ts";
 import { FakeGitHub } from "./fakegithub.ts";
 import { createApp } from "./http.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, SCHEMA } from "./fixtures.ts";
 import { Repo } from "./repo.ts";
 
 const ADA = { login: "Ada", id: 101 };
@@ -16,7 +16,7 @@ function setup(opts: { github?: boolean; publicUrl?: string; signupRole?: "viewe
   const auth = new Auth(db, { signupRole: opts.signupRole ?? null });
   auth.addUser("ada", "admin", "test");
   auth.addUser("bob", "editor", "test");
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   const gh = new FakeGitHub({ clientSecret: "shh" });
   const app = createApp(repo, auth, { ...(opts.github === false ? {} : { github: gh.github }), ...(opts.publicUrl ? { publicUrl: opts.publicUrl } : {}) });
   const post = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {

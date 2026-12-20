@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { docsEqual, docToJson, Sapwood } from "@thek42/sapwood-core";
 import { Db, DB_VERSION, DbVersionError, MIGRATIONS, type Migration } from "./db.ts";
-import { readSnapshot } from "./snapshots.ts";
+import { load, sameDoc } from "./fixtures.ts";
+import { readState } from "./snapshots.ts";
+import { defaultCore } from "./core.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -116,13 +117,13 @@ describe("database versions", () => {
   it("2: whole-document snapshots become pieces", () => {
     const path = file();
     const v1 = new Db(path, MIGRATIONS.slice(0, 1));
-    const doc = Sapwood.load("types:\n  Item:\n    fields: { name: string }\n", { sheets: [{ name: "Items", rows: [["Item", "a", "Apple"], ["Item", "b", "=C1&\"!\""]] }] }).doc;
-    v1.run("INSERT INTO snapshots (commit_id, doc) VALUES (?, ?)", "c1", JSON.stringify({ ...docToJson(doc), version: 1 }));
+    const doc = load("types:\n  Item:\n    fields: { name: string }\n", { sheets: [{ name: "Items", rows: [["Item", "a", "Apple"], ["Item", "b", "=C1&\"!\""]] }] }).state;
+    v1.run("INSERT INTO snapshots (commit_id, doc) VALUES (?, ?)", "c1", JSON.stringify({ ...JSON.parse(doc.json()), version: 1 }));
     v1.close();
     const db = new Db(path);
     expect(db.migrated).toMatchObject({ from: 1, to: DB_VERSION });
-    expect(docsEqual(readSnapshot(db, "c1")!, doc)).toBe(true);
-    expect(readSnapshot(db, "c2")).toBeUndefined();
+    expect(sameDoc(readState(db, "c1", defaultCore())!, doc)).toBe(true);
+    expect(readState(db, "c2", defaultCore())).toBeUndefined();
     expect(db.one("SELECT 1 FROM sqlite_master WHERE name = 'snapshots'")).toBeUndefined();
     db.close();
   });

@@ -1,0 +1,12 @@
+[package]
+name = "sapwood-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sapwood-rust"
+path = "src/main.rs"
+
+[dependencies]
+sapwood-core = { path = "../core" }

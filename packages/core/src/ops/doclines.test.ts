@@ -3,14 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { largeDoc } from "../testing/large.ts";
-import { loadProject } from "../project/load.ts";
+import { Project } from "../testing/project.ts";
+import { applyOps } from "../testing/docs.ts";
 import { readLinesSync, writeLinesSync } from "../node.ts";
 import { cloneDoc, DOC_VERSION, docsEqual, docToJson, type Doc } from "./doc.ts";
 import { docFromAnyLines, docFromLines, docLines, PIECE_ROWS } from "./doclines.ts";
-import { applyOps } from "./ops.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
-const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project.doc;
+const krbsg = () => Project.load(fixture("schema.yaml"), fixture("project.yaml")).doc;
 const roundTrip = (doc: Doc) => docFromLines(docLines(doc));
 
 const dir = mkdtempSync(join(tmpdir(), "sapwood-lines-"));

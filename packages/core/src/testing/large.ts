@@ -8,15 +8,14 @@
 // row, text built from the row, and ENTITY() lookups through its references. Which cells are
 // formulas is fixed by a hash of where they are, so a project is the same every time it's made.
 //
-// The document is built directly: a light project gives the sheets' row and column IDs and binds
-// the formulas, and the cells go straight into the document, never into a formula engine (which
-// is what doesn't fit at this size).
+// It's made in the rows form (largeRowLines), and loaded as `init --from` loads one.
 
-import { Project } from "../project/project.ts";
-import { cellKey, cloneDoc, type Doc } from "../ops/doc.ts";
-import type { Content } from "../formula/content.ts";
-import { resolveSchema } from "../schema/resolve.ts";
+import { rustRowsDoc } from "../api/served.ts";
+import type { Doc } from "../ops/doc.ts";
+import type { RustDoc } from "../rust.ts";
 import { parseSchema } from "../schema/yaml.ts";
+import { fromRust } from "./docs.ts";
+import { rust } from "./sapwood.ts";
 
 export interface LargeOptions {
   /** Rows in all, across every sheet. */
@@ -138,33 +137,14 @@ function* sheetsOf(o: LargeOptions): Generator<{ name: string; width: number; ro
   }
 }
 
-/** A generated large project's document. */
+/** A generated large project's document: its rows form, loaded. */
 export function largeDoc(o: LargeOptions): Doc {
-  const p = new Project(resolveSchema(parseSchema(SCHEMA).schema));
-  // Every sheet first, then the cells, written straight into the document (the engine isn't told:
-  // the document is what's returned), so no sheet's rows are read while the next is made.
-  const made: [string, (string | number | null)[][]][] = [];
-  for (const plan of sheetsOf(o)) {
-    const sheet = p.addSheet(plan.name);
-    const rows = [...plan.rows];
-    p.insert(sheet, "row", 1, rows.length);
-    p.insert(sheet, "col", 1, plan.width);
-    made.push([sheet, rows]);
-  }
-  for (const [sheet, rows] of made) {
-    const s = p.wb.sheet(sheet);
-    const rowIds = s.rows.order();
-    const colIds = s.cols.order();
-    const cells = p.doc.sheets.get(sheet)!.cells;
-    rows.forEach((row, r) =>
-      row.forEach((v, c) => {
-        if (v === null) return;
-        const content: Content = typeof v === "string" && v.startsWith("=") ? p.parseInput(sheet, v) : { v };
-        cells.set(cellKey(rowIds[r]!, colIds[c]!), content);
-      }),
-    );
-  }
-  return cloneDoc(p.doc);
+  return fromRust(largeRustDoc(o));
+}
+
+/** largeDoc, as the Rust core has it. */
+export function largeRustDoc(o: LargeOptions): RustDoc {
+  return rustRowsDoc(rust(), SCHEMA, largeRowLines(o));
 }
 
 /** A generated large project as the rows form of `init --from` (docFromRowLines), a line at a time. */

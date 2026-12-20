@@ -1,15 +1,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { formatSchema, loadProject, parseSchema, Sapwood, type Schema } from "@thek42/sapwood-core";
+import { formatSchema, parseSchema, type Schema } from "@thek42/sapwood-core";
+import { load } from "./testing.ts";
 import { addDef, addField, addRule, constraintsFor, defOf, moveDef, moveField, removeField, removeRule, renameDef, renameMember, setDef, setField, setRule } from "./schemaEdit.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../core/fixtures/krbsg/${f}`, import.meta.url), "utf8");
-const krbsg = () => loadProject(fixture("schema.yaml"), fixture("project.yaml")).project;
+const krbsg = () => load(fixture("schema.yaml"), fixture("project.yaml"));
 /** As the page does: write it, read it back (new items get IDs), and preview it. */
 const through = (p: ReturnType<typeof krbsg>, s: Schema) => {
   const text = formatSchema(s);
   const back = parseSchema(text, { existing: p.doc.schema });
-  return { text, schema: back.schema, issues: back.issues, preview: new Sapwood(p).previewSchema(text) };
+  return { text, schema: back.schema, issues: back.issues, preview: p.previewSchema(text) };
 };
 
 describe("the schema editor's forms", () => {
@@ -84,7 +85,7 @@ describe("the schema editor's forms", () => {
   });
 
   it("an enum member renamed, with defaults that name it", () => {
-    const p = loadProject("enums:\n  Element: { members: [fire, ice] }\ntypes:\n  W: { fields: { e: { type: \"enum<Element>\", default: fire } } }\n", { sheets: [{ name: "W", rows: [["W", "w1", "fire"]] }] }).project;
+    const p = load("enums:\n  Element: { members: [fire, ice] }\ntypes:\n  W: { fields: { e: { type: \"enum<Element>\", default: fire } } }\n", { sheets: [{ name: "W", rows: [["W", "w1", "fire"]] }] });
     const e = p.doc.schema.enums[0]!;
     const r = through(p, renameMember(p.doc.schema, e.id, "fire", "flame"));
     expect(r.preview.changes).toEqual(["enum Element: member fire renamed to flame"]); // the rename rewrites the cells itself

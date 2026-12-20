@@ -1,16 +1,18 @@
 // For Node only (`@thek42/sapwood-core/node`; the web app never imports it): files read and
 // written a line at a time, so a file too large to be one string (V8 caps strings at about
 // 512 MB) can still be read and written (DESIGN §12.4). And export plugins' code found and
-// loaded (§10.4).
+// loaded (§10.4), and the Rust core's.
 
-import { closeSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Sapwood } from "./api/sapwood.ts";
 import { ExportPluginError, transformOf, type TransformLoader } from "./export/plugins.ts";
-import type { Doc } from "./ops/doc.ts";
 import { isRowsHeaderLine } from "./project/load.ts";
+import type { RustCore, RustDoc } from "./rust.ts";
+import { rustProjectDoc, rustRowsDoc } from "./api/served.ts";
+
+export * from "./rust.ts";
 
 const CHUNK = 1 << 20;
 
@@ -106,6 +108,23 @@ export function writeTextSync(file: string, parts: Iterable<string>): void {
     throw e;
   }
   closeSync(fd);
+  replaceWith(tmp, file);
+}
+
+/** A document of the Rust core's, written to a file in lines, replacing it in one step as writeTextSync does. */
+export function writeRustDocSync(file: string, doc: RustDoc): void {
+  const tmp = `${file}.tmp`;
+  try {
+    doc.writeSync(tmp);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  replaceWith(tmp, file);
+}
+
+/** A file renamed over another: tried again for up to about two seconds while Windows refuses it for a moment. */
+function replaceWith(tmp: string, file: string): void {
   for (let wait = 10; ; wait *= 2) {
     try {
       renameSync(tmp, file);
@@ -121,22 +140,13 @@ export function writeTextSync(file: string, parts: Iterable<string>): void {
 }
 
 /**
- * A new project from a schema and a project definition file, as `init --from` reads it: the rows
- * form (docFromRowLines), read a line at a time, or project.yaml, read whole. A schema with
- * problems is refused (Sapwood.loadChecked).
+ * The document of a project definition file, as `init --from` reads it, by the Rust core: the
+ * rows form (docFromRowLines), read a line at a time, or project.yaml, read whole. A schema with
+ * problems is refused.
  */
-export function loadDefinitionFile(schemaYaml: string, file: string): Sapwood {
-  if (isRowsFile(file)) return Sapwood.loadRowsChecked(schemaYaml, readLinesSync(file));
-  return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8"));
-}
-
-/**
- * The document of a project definition file, as loadDefinitionFile reads it, for when only the
- * document is wanted (the server's `init` stores it): the rows form's project isn't built.
- */
-export function definitionFileDoc(schemaYaml: string, file: string): Doc {
-  if (isRowsFile(file)) return Sapwood.rowsDocChecked(schemaYaml, readLinesSync(file));
-  return Sapwood.loadChecked(schemaYaml, readFileSync(file, "utf8")).doc;
+export function rustDefinitionFileDoc(core: RustCore, schemaYaml: string, file: string): RustDoc {
+  if (isRowsFile(file)) return rustRowsDoc(core, schemaYaml, readLinesSync(file), { checked: true });
+  return rustProjectDoc(core, schemaYaml, readFileSync(file, "utf8"), { checked: true });
 }
 
 function isRowsFile(file: string): boolean {
@@ -193,3 +203,55 @@ export function transformLoader(dir: string, opts: { confined?: boolean } = {}):
     }
   };
 }
+
+/**
+ * The npm package holding the Rust core's Node binding for a platform (docs/rust-core.md,
+ * shipping): `@thek42/sapwood-linux-x64-gnu` and the like, one of @thek42/sapwood's optional
+ * dependencies, of which npm installs the one for the machine it's on. Linux's are for glibc;
+ * there's none yet for musl (Alpine).
+ */
+export function nativePackage(platform: string = process.platform, arch: string = process.arch, musl = isMusl()): string {
+  return `@thek42/sapwood-${platform}-${arch}${platform === "linux" ? (musl ? "-musl" : "-gnu") : ""}`;
+}
+function isMusl(): boolean {
+  if (process.platform !== "linux") return false;
+  const header = (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header;
+  return !header?.glibcVersionRuntime;
+}
+
+/**
+ * Where the Rust core is, in the order looked for: beside a bundle (from it or its chunks), where
+ * `npm run rust` builds it in a checkout, and in the platform's package, as installed with
+ * @thek42/sapwood.
+ */
+function builtCore(): string | undefined {
+  const beside = [join(import.meta.dirname, "sapwood.node"), join(import.meta.dirname, "../sapwood.node"), join(import.meta.dirname, "../../../rust/sapwood.node")];
+  const found = beside.find((f) => existsSync(f));
+  if (found) return found;
+  try {
+    return createRequire(import.meta.url).resolve(`${nativePackage()}/sapwood.node`);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why there's no Rust core, and what to do: in a checkout, build it; installed, its platform's package is missing. */
+export function noRustCore(): string {
+  if (existsSync(join(import.meta.dirname, "../../../rust/Cargo.toml"))) return "The Rust core isn't built: npm run rust in the Sapwood folder";
+  return `The Rust core for this platform (${nativePackage()}) isn't installed. npm installs it with @thek42/sapwood on Windows, macOS and Linux (glibc), x64 and ARM; if it was left out, reinstall without --omit=optional`;
+}
+
+/** The Rust core from a file (by default, where it's installed or built), or null if there's none. */
+export function loadRustCore(path = builtCore()): RustCore | null {
+  if (path === undefined) return null;
+  const had = loaded.get(path);
+  if (had) return had;
+  if (!existsSync(path)) return null;
+  const m = { exports: {} as RustCore };
+  process.dlopen(m, path);
+  loaded.set(path, m.exports);
+  return m.exports;
+}
+/** Each file loaded once: its documents are of its own classes, which others' don't take. */
+const loaded = new Map<string, RustCore>();
+export * from "./api/served.ts";

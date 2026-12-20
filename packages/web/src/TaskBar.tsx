@@ -3,11 +3,11 @@
 // new one, switch to another of yours, or abandon it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { validate, type ColId, type Project, type RowId } from "@thek42/sapwood-core";
+import type { ColId } from "@thek42/sapwood-core";
 import { ApiError, type Api, type ConflictJson, type Me, type Resolutions, type TaskInfo, type TaskStatus } from "./api.ts";
 import { SheetGrid } from "./grid.ts";
 import { plural, useSource } from "./hooks.ts";
-import { placeOf } from "./refs.ts";
+import type { LocalSource } from "./head.ts";
 import type { TaskSession } from "./session.ts";
 import type { ServerSource } from "./serverSource.ts";
 
@@ -62,7 +62,8 @@ export function TaskBar(p: Props) {
 function OpenTask(p: Props & { session: TaskSession }) {
   const s = p.session;
   const tick = useSource(s);
-  const v = useMemo(() => validate(s.project), [s, tick]);
+  // Held here, it's validated in full at once.
+  const v = useMemo(() => s.outline.counts ?? { errors: 0, warnings: 0 }, [s, tick]);
   const t = s.task;
   const [status, setStatus] = useState<TaskStatus | null>(null);
   const [landing, setLanding] = useState(false);
@@ -108,7 +109,7 @@ function OpenTask(p: Props & { session: TaskSession }) {
           {s.notice}
         </p>
       )}
-      {landing && <LandForm {...p} session={s} project={s.project} conflicts={conflicts} done={() => setLanding(false)} />}
+      {landing && <LandForm {...p} session={s} held={s} conflicts={conflicts} done={() => setLanding(false)} />}
     </div>
   );
 }
@@ -150,7 +151,7 @@ function RemoteTask(p: Props & { remote: ServerSource }) {
       <button className="button primary" disabled={landing || !here.editable || info.changes === 0 || (counts?.errors ?? 1) > 0} title={counts === null ? "Validating: wait for it to finish" : counts.errors > 0 ? "Fix the errors to land" : undefined} onClick={() => setLanding(true)}>
         Land
       </button>
-      {landing && <LandForm {...p} session={here} project={null} conflicts={[]} done={() => setLanding(false)} />}
+      {landing && <LandForm {...p} session={here} held={null} conflicts={[]} done={() => setLanding(false)} />}
     </div>
   );
 }
@@ -189,7 +190,7 @@ function TaskName({ api, session: s }: { api: Api; session: TaskHere }) {
 }
 
 /** Land, with a message, settling any conflicts with the head one by one. */
-function LandForm(p: Omit<Props, "session"> & { session: TaskHere; project?: Project | null; conflicts: ConflictJson[]; done(): void }) {
+function LandForm(p: Omit<Props, "session"> & { session: TaskHere; held: LocalSource | null; conflicts: ConflictJson[]; done(): void }) {
   const t = p.session.task;
   const [message, setMessage] = useState("");
   const [conflicts, setConflicts] = useState(p.conflicts);
@@ -229,7 +230,7 @@ function LandForm(p: Omit<Props, "session"> & { session: TaskHere; project?: Pro
           <ol>
             {conflicts.map((c) => (
               <li key={c.id}>
-                <span>{describe(c, p.project ?? undefined)}</span>
+                <span>{describe(c, p.held ?? undefined)}</span>
                 {(["mine", "theirs"] as const).map((side) => (
                   <label key={side} className="choice">
                     <input type="radio" name={c.id} checked={choice[c.id] === side} onChange={() => setChoice({ ...choice, [c.id]: side })} />
@@ -258,12 +259,12 @@ function LandForm(p: Omit<Props, "session"> & { session: TaskHere; project?: Pro
  * A conflict in words: a cell's two values, or what kind of clash it is. A cell of an entity
  * is named for it, as a designer thinks of it: Blaster's cooldown (Weapons!E2).
  */
-export function describe(c: ConflictJson, project?: Project): string {
+export function describe(c: ConflictJson, held?: LocalSource): string {
   const k = c.conflict;
   const shown = (x: unknown) => (x === null ? "blank" : typeof x === "object" && x && "v" in x ? JSON.stringify((x as { v: unknown }).v) : typeof x === "object" && x && "bad" in x ? String((x as { bad: unknown }).bad) : "a formula");
   switch (k.kind) {
     case "cell":
-      return `${cellName(c, project)}: yours ${shown(k.mine)}, the branch's ${shown(k.theirs)}`;
+      return `${cellName(c, held)}: yours ${shown(k.mine)}, the branch's ${shown(k.theirs)}`;
     case "deleted":
       return `A ${k.axis} you changed was deleted ${k.deletedBy === "mine" ? "by you" : "on the branch"}`;
     case "move":
@@ -283,16 +284,23 @@ export function describe(c: ConflictJson, project?: Project): string {
   }
 }
 
-function cellName(c: ConflictJson, project?: Project): string {
+/** A conflicting cell by what it holds, for a project held here: an entity's field. */
+function cellName(c: ConflictJson, held?: LocalSource): string {
   const address = c.where ? `${c.where.sheet}!${c.where.cell}` : null;
   const k = c.conflict;
-  const at = project && k.kind === "cell" ? placeOf(project, { sheet: k.sheet, row: k.row as RowId, col: k.col as ColId }) : null;
-  if (project && at && at.col !== null) {
-    const g = new SheetGrid(project, at.sheet);
-    const type = g.rowClass(at.row).kind === "entity" ? g.rowType(at.row) : null;
-    const id = type ? g.cell(at.row, 1).input : "";
-    const field = type && at.col >= 2 ? g.columnName(type, at.col) : "";
-    if (id && field) return address ? `${id}'s ${field} (${address})` : `${id}'s ${field}`;
+  if (held && k.kind === "cell") {
+    const shape = held.outline.project;
+    const s = shape.wb.sheets.get(k.sheet);
+    const row = s ? held.held.rowPos(k.sheet, k.row) : null;
+    const c = s && !s.cols.isDead(k.col as ColId) ? s.cols.posOf(k.col as ColId) : null;
+    if (row !== null && c != null) {
+      const col = c - 1;
+      const g = new SheetGrid(shape, k.sheet, { rows: held.sheetRows(k.sheet), counts: null, whole: held.held });
+      const type = g.rowClass(row).kind === "entity" ? g.rowType(row) : null;
+      const id = type ? g.cell(row, 1).input : "";
+      const field = type && col >= 2 ? g.columnName(type, col) : "";
+      if (id && field) return address ? `${id}'s ${field} (${address})` : `${id}'s ${field}`;
+    }
   }
   return address ?? "A cell";
 }

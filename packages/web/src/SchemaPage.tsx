@@ -38,7 +38,7 @@ export function SchemaPage(p: Props) {
   // Asked of the source, again as the project changes; the last stays meanwhile, and counts once it's for the text checked.
   // Held here, the issues it adds are worked out as it's typed; through the server (a large
   // project, where that takes seconds), the plan alone, and the issues when asked for.
-  const held = p.source.project !== null;
+  const held = p.source.held !== null;
   const [issuesFor, setIssuesFor] = useState<string | null>(null);
   const withIssues = held || issuesFor === checked;
   const [asked, setAsked] = useState<{ text: string; preview: SchemaPreview | null; waiting: string | null } | null>(null);

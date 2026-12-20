@@ -2,7 +2,7 @@
 // and a type's own `idPattern`, which replaces it (`any` for nothing more).
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 types:

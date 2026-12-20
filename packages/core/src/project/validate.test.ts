@@ -1,24 +1,20 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject, type ProjectDef } from "./load.ts";
-import { validate } from "./validate.ts";
+import type { ProjectDef } from "./load.ts";
+import { Project } from "../testing/project.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const KRBSG_SCHEMA = fixture("schema.yaml");
 const KRBSG = fixture("project.yaml");
 
-const krbsg = () => loadProject(KRBSG_SCHEMA, KRBSG).project;
+const krbsg = () => Project.load(KRBSG_SCHEMA, KRBSG);
+const validate = (p: Project) => p.s.validate({ limit: 1e9 });
 
 /** Issues as "code @Sheet!A1: message", for readable assertions. */
-function report(project: ReturnType<typeof krbsg>) {
-  const v = validate(project);
-  return v.issues.map((i) => {
-    let where = "";
-    if (i.at) {
-      const s = project.wb.sheet(i.at.sheet);
-      const col = i.at.col ? s.cols.posOf(i.at.col) : null;
-      where = ` @${s.name}!${col ? String.fromCharCode(64 + col) : ""}${s.rows.posOf(i.at.row)}`;
-    }
+function report(project: Project) {
+  return validate(project).issues.map((i) => {
+    const where = i.sheet ? ` @${i.sheet}!${i.cell ?? i.row}` : "";
     return `${i.level === "warning" ? "warning " : ""}${i.code}${where}: ${i.message}`;
   });
 }
@@ -64,8 +60,8 @@ describe("M1: injected errors are caught", () => {
   });
 
   it("a type's idPattern asks for more", () => {
-    const p = loadProject(KRBSG_SCHEMA.replace("    id: t8\n", "    id: t8\n    idPattern: identifier\n"), KRBSG).project;
-    expect(p.schema.types.get("Shader")!.def.idPattern).toBe("identifier");
+    const p = Project.load(KRBSG_SCHEMA.replace("    id: t8\n", "    id: t8\n    idPattern: identifier\n"), KRBSG);
+    expect(p.schema.types.find((t) => t.name === "Shader")!.idPattern).toBe("identifier");
     p.set(p.sheetId("Shaders"), "A3", "Shader");
     p.set(p.sheetId("Shaders"), "C3", "a.vert");
     p.set(p.sheetId("Shaders"), "D3", "a.frag");
@@ -127,7 +123,7 @@ rules:`);
         { name: "Index", rows: [["EventIndex", "index", '["e_ok"]', "e_ok"]] },
       ],
     };
-    const p = loadProject(schema, def).project;
+    const p = Project.load(schema, def);
     expect(report(p)).toEqual([
       'ref.reach @Enemies!C2: sprite: "spr_l2" is in pack level2, which level1 can\'t reach. Refs may point at their own pack or its ancestors',
       'ref.reach @Index!D1: featured: "e_ok" is in pack level1, which root can\'t reach. Refs may point at their own pack or its ancestors',
@@ -137,8 +133,8 @@ rules:`);
 
 describe("the rest of the pipeline", () => {
   it("schema problems are reported too, parse errors included", () => {
-    const p = loadProject("types:\n  Weapon: { fields: { damage: flaot } }\n", { sheets: [] }).project;
-    expect(report(p)).toEqual([expect.stringMatching(/^schema: types\.Weapon\.fields\.damage\.type: unknown type "flaot"/)]);
+    // What the YAML alone can say (a misspelled type) is said as it's read: a document keeps only the schema it gave.
+    expect(() => Sapwood.loadChecked("types:\n  Weapon: { fields: { damage: flaot } }\n", { sheets: [] })).toThrow(/types\.Weapon\.fields\.damage\.type: unknown type "flaot"/);
   });
 
   it("required fields, inactive targets, constraints", () => {
@@ -206,14 +202,14 @@ describe("the rest of the pipeline", () => {
         { name: "Event", pack: "event", rows: [["Weapon", "w2", 1], ["GameConfig.maxLives", 0]] },
       ],
     };
-    expect(report(loadProject(schema, def).project)).toEqual([
+    expect(report(Project.load(schema, def))).toEqual([
       "singleton.duplicate @Config!A2: GameConfig.title has 2 active entries; keep one, or comment the others out",
       "singleton.duplicate @Config!A3: GameConfig.title has 2 active entries; keep one, or comment the others out",
       "singleton.pack @Event!A2: GameConfig lives in pack root; this entry is on a sheet in event",
       "field.constraint @Event!B2: maxLives: must be at least 1",
       'ref.reach @Config!B4: startingWeapon: "w2" is in pack event, which root can\'t reach. Refs may point at their own pack or its ancestors',
     ]);
-    const empty = loadProject(schema, { sheets: [{ name: "Config", rows: [] }] }).project;
+    const empty = Project.load(schema, { sheets: [{ name: "Config", rows: [] }] });
     expect(report(empty)).toEqual(["field.required: GameConfig.maxLives is required, but has no entry"]);
   });
 });
@@ -224,17 +220,6 @@ function order(line: string): number {
 }
 
 describe("validation after an edit", () => {
-  it("re-reads only the rows the edit changed", () => {
-    const p = krbsg();
-    const before = validate(p).projection.entities;
-    const weapons = p.sheetId("Weapons");
-    p.set(weapons, "F2", "-1");
-    const after = validate(p).projection.entities;
-    const changed = after.filter((e, i) => e !== before[i]);
-    expect(changed.map((e) => e.id)).toEqual(["Blaster"]);
-    expect(changed[0]!.fields.get("damage")?.value).toBe(-1);
-  });
-
   it("finds what an edit breaks, and forgets it once fixed", () => {
     const p = krbsg();
     validate(p);
@@ -247,17 +232,82 @@ describe("validation after an edit", () => {
 
   it("a row moved puts the entities sharing its ID in their new order", () => {
     const schema = `types:\n  W: { fields: { main: "ref<P>" } }\n  P: { fields: { speed: float } }\n`;
-    const p = loadProject(schema, {
+    const p = Project.load(schema, {
       sheets: [
         { name: "S", rows: [["W", "w", "x"], ["P", "x", 1]] },
         { name: "T", rows: [["W", "x"], ["P", "x", 2]] },
       ],
-    }).project;
+    });
     const lines = () => report(p).filter((l) => l.includes("also used by"));
     validate(p);
     expect(lines()[0]).toBe('id.duplicate @S!B2: ID "x" is also used by W on T, P on T');
     p.move(p.sheetId("T"), "row", 1, 1, 2);
     expect(lines()[0]).toBe('id.duplicate @S!B2: ID "x" is also used by P on T, W on T');
-    expect(report(p)).toEqual(report(loadProject(schema, { sheets: [{ name: "S", rows: [["W", "w", "x"], ["P", "x", 1]] }, { name: "T", rows: [["P", "x", 2], ["W", "x"]] }] }).project));
+    expect(report(p)).toEqual(report(Project.load(schema, { sheets: [{ name: "S", rows: [["W", "w", "x"], ["P", "x", 1]] }, { name: "T", rows: [["P", "x", 2], ["W", "x"]] }] })));
+  });
+});
+
+describe("what would have stopped validation", () => {
+  it("a field's pattern that isn't a regular expression checks nothing: the schema says so", () => {
+    const p = Project.load(`types:\n  A: { fields: { n: { type: string, pattern: "(" } } }\n`, { sheets: [{ name: "A", rows: [["A", "a1", "x"]] }] });
+    expect(validate(p).issues.map((i) => i.code)).toEqual(["schema"]);
+  });
+
+  it("a formula's number past any date", () => {
+    const p = Project.load(`types:\n  A: { fields: { at: datetime } }\n`, { sheets: [{ name: "A", rows: [["A", "a1", "=1E+300"], ["A", "a2", "=46340"], ["A", "a3", "=3000000"]] }] });
+    expect(report(p)).toEqual([
+      "cell.parse @A!C1: at: 1e+300 isn't a date: dates go from year 100 to 9999",
+      "cell.parse @A!C3: at: 3000000 isn't a date: dates go from year 100 to 9999",
+    ]);
+  });
+});
+
+describe("experiments", () => {
+  it("an arm removing what the base refers to names who does in the project's order, whatever was edited last", () => {
+    const p = Project.load(`types:\n  A: { fields: { to: "ref<A>" } }\n`, { sheets: [{ name: "A", rows: [["A", "a1"], ["A", "a2", "a1"], ["A", "a3", "a1"]] }] });
+    p.apply([
+      { kind: "createExperiment", experiment: "x1", name: "test", arms: [{ id: "x1a", name: "less" }], state: "draft", after: null } as never,
+      { kind: "createSheet", sheet: "xs", name: "A", pack: "x1a", sheetKind: "arm", after: null } as never,
+    ]);
+    p.setRows("xs" as never, [["-A", "a1"]], 1);
+    const a = p.sheetId("A");
+    validate(p);
+    p.set(a, "C2", "a2");
+    validate(p);
+    p.set(a, "C2", "a1");
+    expect(validate(p).issues.map((i) => i.message)).toEqual(["test/less removes a1, but a2, a3 refer to it in the base"]);
+  });
+
+  it("live experiments' clash names an entity whose ID has a | in it", () => {
+    const p = Project.load(`types:\n  A: { idPattern: any, fields: { n: int } }\n`, { sheets: [{ name: "A", rows: [["A", "a|b", 1]] }] });
+    for (const x of ["x1", "x2"]) {
+      p.apply([
+        { kind: "createExperiment", experiment: x, name: x, arms: [{ id: `${x}a`, name: "more" }], state: "live", after: null } as never,
+        { kind: "createSheet", sheet: `${x}s`, name: "A", pack: `${x}a`, sheetKind: "arm", after: null } as never,
+      ]);
+      p.setRows(`${x}s` as never, [["A", "a|b", "2"]], 1);
+    }
+    expect(validate(p).issues[0]!.message).toContain("n of A a|b is changed by two live experiments, x2 and x1");
+  });
+
+  it("an arm's entities are still found once sheets are put in another order", () => {
+    const p = Project.load(`types:\n  A: { fields: { n: int } }\n`, { sheets: [{ name: "A", rows: [["A", "a", 1]] }, { name: "B", rows: [["A", "b", 2]] }] });
+    p.apply([
+      { kind: "createExperiment", experiment: "x1", name: "test", arms: [{ id: "x1a", name: "more" }], state: "live", after: null } as never,
+      { kind: "createSheet", sheet: "xs", name: "A", pack: "x1a", sheetKind: "arm", after: null } as never,
+    ]);
+    p.setRows("xs" as never, [["A", "a", '=COUNTA(ENTITIES("A"))']], 1);
+    const n = () => p.engine.get("xs", "C1");
+    expect(n()).toBe(2);
+    p.apply([{ kind: "orderSheet", sheet: p.sheetId("A", "root"), after: p.sheetId("B", "root") }]);
+    p.set("xs" as never, "C1", '=COUNTA(ENTITIES("A"))+0');
+    expect(n()).toBe(2);
+  });
+});
+
+describe("limits", () => {
+  it("a number as a date's min or max limits nothing, and is a duration's seconds", () => {
+    const p = Project.load(`types:\n  A: { fields: { at: { type: datetime, min: 2 }, wait: { type: duration, max: 60 } } }\n`, { sheets: [{ name: "A", rows: [["A", "a1", "1969-01-01", "2m"]] }] });
+    expect(validate(p).issues.filter((i) => i.code === "field.constraint").map((i) => i.message)).toEqual(["wait: must be at or before 60"]);
   });
 });

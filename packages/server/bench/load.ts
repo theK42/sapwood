@@ -1,7 +1,7 @@
 // A load test: a team at work on one large project, through a real server, over HTTP.
 //
 //   node packages/server/bench/load.ts setup <dir> [rows] [formula share]
-//   node packages/server/bench/load.ts run <dir> [--minutes 10] [--speed 1] [--branches 3] [--hot 0] [--profile seconds] [--heap 24000] [--port 8431] [--node "<node flags>"]
+//   node packages/server/bench/load.ts run <dir> [--minutes 10] [--speed 1] [--branches 3] [--hot 0] [--profile seconds] [--heap 24000] [--port 8431] [--node "<node flags>"] [--rust on|check]
 //
 // setup makes the project (core's generated large project), its users and their tokens in <dir>.
 // run starts a server on it (memory and event-loop delay logged by memlog.ts), waits for its
@@ -21,6 +21,8 @@
 //   QA and producers (10)  view and search only, at the head
 //
 // Every web user's view is read again when a task lands (as the web app does on the event).
+// --rust on has the Rust core hold the projects (serve --rust on); check has it check reads of
+// branches: differences and failures it logs are listed at the end.
 // --hot N puts a quarter of web edits on the first N rows of one sheet, so tasks conflict.
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -32,6 +34,7 @@ import { LARGE_SCHEMA, largeRowLines } from "../../core/src/testing/large.ts";
 import { Auth } from "../src/auth.ts";
 import { Db } from "../src/db.ts";
 import { Repo } from "../src/repo.ts";
+import type { RustStatus } from "../src/rustreads.ts";
 
 type Role = "viewer" | "editor" | "developer";
 interface Persona {
@@ -98,16 +101,24 @@ async function run(): Promise<void> {
   const minutes = flag("minutes", 10), speed = flag("speed", 1), branches = flag("branches", 3), heap = flag("heap", 24000), port = flag("port", 8431), hot = flag("hot", 0), profile = flag("profile", 0);
   const base = `http://127.0.0.1:${port}`;
   const nodeFlags = process.argv.includes("--node") ? (process.argv[process.argv.indexOf("--node") + 1] ?? "").split(" ").filter(Boolean) : [];
+  const rust = process.argv.includes("--rust") ? process.argv[process.argv.indexOf("--rust") + 1] : undefined;
   const tokens = JSON.parse(readFileSync(join(dir, "tokens.json"), "utf8")) as Record<string, { kind: string; token: string }>;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const memlog = join(dir, `mem-${stamp}.jsonl`);
   const out = join(dir, `run-${stamp}.txt`);
   const say = (s: string) => (console.log(s), appendFileSync(out, s + "\n"));
-  say(`speed ${speed}, ${minutes} min, ${branches} engineer branches, heap ${heap} MB${nodeFlags.length ? `, node ${nodeFlags.join(" ")}` : ""}${hot ? `, a quarter of web edits on the first ${hot} rows of a sheet` : ""}`);
+  say(`speed ${speed}, ${minutes} min, ${branches} engineer branches, heap ${heap} MB${rust ? `, the Rust core ${rust}` : ""}${nodeFlags.length ? `, node ${nodeFlags.join(" ")}` : ""}${hot ? `, a quarter of web edits on the first ${hot} rows of a sheet` : ""}`);
 
+  let admin = "";
+  if (rust) {
+    // To ask what the Rust core did, at the end.
+    const d = new Db(join(dir, "load.sqlite"));
+    admin = new Auth(d).createToken("admin", { name: "load", expires: new Date(Date.now() + 86_400_000).toISOString() }, "load").token;
+    d.close();
+  }
   const server: ChildProcess = spawn(
     process.execPath,
-    [`--max-old-space-size=${heap}`, ...nodeFlags, "--import", pathToFileURL(join(import.meta.dirname, "memlog.ts")).href, join(import.meta.dirname, "../src/main.ts"), "serve", "--port", String(port), "--db", join(dir, "load.sqlite")],
+    [`--max-old-space-size=${heap}`, ...nodeFlags, "--import", pathToFileURL(join(import.meta.dirname, "memlog.ts")).href, join(import.meta.dirname, "../src/main.ts"), "serve", ...(rust ? ["--rust", rust] : []), "--port", String(port), "--db", join(dir, "load.sqlite")],
     { env: { ...process.env, SAPWOOD_MEMLOG: memlog, ...(profile ? { SAPWOOD_PROFILE: `${join(dir, `cpu-${stamp}.cpuprofile`)}:${profile}` } : {}) }, stdio: ["ignore", "pipe", "pipe"] },
   );
   const serverLog = join(dir, `server-${stamp}.txt`);
@@ -379,6 +390,15 @@ async function run(): Promise<void> {
     say(`event loop held up: at most ${s(Math.max(...lags))}; seconds held over 1 s: ${lags.filter((x) => x > 1000).length}, over 5 s: ${lags.filter((x) => x > 5000).length} (of ${mem.length})`);
     const sum = (k: "minor" | "major") => mem.reduce((a, m) => a + (m[k] ?? 0), 0);
     say(`garbage collection: minor ${s(sum("minor"))}, major ${s(sum("major"))}, longest pause ${s(Math.max(0, ...mem.map((m) => m.gcMax ?? 0)))}`);
+  }
+  if (rust === "check") {
+    const did = (await (await fetch(`${base}/api/rust`, { headers: { authorization: `Bearer ${admin}` } })).json()) as RustStatus;
+    say(`the Rust core answered ${did.answered} reads and checked ${did.checked}: ${did.differed} differed, ${did.failed} failed; copies of ${did.copies.map((c) => c.branch).join(", ")}`);
+  }
+  if (rust) {
+    const said = readFileSync(serverLog, "utf8").split("\n").filter((l) => l.startsWith("The Rust core") && !l.includes("(--rust"));
+    say(`the Rust core said ${said.length} things went wrong${said.length ? ":" : ""}`);
+    for (const l of said.slice(0, 20)) say(`  ${l.slice(0, 600)}`);
   }
   if (serverExit) say(serverExit);
   if (profile) {

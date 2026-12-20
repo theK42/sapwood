@@ -15,11 +15,12 @@ import { Hono, type Context } from "hono";
 import { WebSocketServer } from "ws";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
-  ApiError, checkOps, docToJson, ExportNeedsPlugins, ExportPluginError, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, Sapwood, whereFilter, type SearchLimits,
-  type ApiErrorCode, type EntityName, type ExportFile, type JsonValue, type Patch, type QueryOptions,
+  ApiError, checkOps, ExportNeedsPlugins, ExportPluginError, ExportRefused, issuesQuery, needsDeveloper, OpError, PACK_OP_KINDS, ROWS_PAGE, type ReadArgs, type ReadName, type SearchLimits,
+  type ApiErrorCode, type EntityName, type ExportFile, type JsonValue, type Patch,
   type RuleDef,
   type ExperimentState,
 } from "@thek42/sapwood-core";
+import { isRefusal, RustSapwood, type SentFile, type Served } from "@thek42/sapwood-core/node";
 import { demand, isRole, type Auth, type Principal, type Role, type Scopes } from "./auth.ts";
 import { Events } from "./events.ts";
 import { oauthRoutes } from "./oauth.ts";
@@ -32,9 +33,10 @@ type Env = { Variables: { me: Principal; token: string; byCookie: boolean; free:
 type C = Context<Env>;
 
 interface Place {
-  s: Sapwood;
+  /** Its project. At a branch's head, it's got ready as it's asked for. */
+  readonly s: Served;
   branch: string;
-  files(allowInvalid: boolean, skipPlugins: boolean): Promise<ExportFile[]>;
+  files(allowInvalid: boolean, skipPlugins: boolean): Promise<SentFile[]>;
   /** At a task: the task, as it is once read (a read can rebase it). */
   task?: TaskInfo;
   /** Each experiment's state as landed on the branch, by name in lower case: at a task, its base's. Absent where all of it is landed. */
@@ -636,7 +638,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
     // Making, renaming, moving, ordering and deleting packs is a Developer's (DESIGN §11.2); sheets are an Editor's.
     if (list.some((x) => ["createPack", "renamePack", "movePack", "orderPack", "deletePack"].includes(String((x as { op?: unknown } | null)?.op)))) may(c, "developer", "write", repo.task(id).branch);
     // A wizard that makes packs is a Developer's to run, unless its step allows Editors (DESIGN §9.3).
-    const wizards = repo.view(id).project.schema.schema.wizards;
+    const wizards = repo.view(id).resolved.schema.wizards;
     for (const x of list as { op?: unknown; wizard?: unknown }[])
       if (x?.op === "runWizard") {
         const w = wizards.find((y) => y.name === x.wizard);
@@ -716,7 +718,13 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
   reads(app, "/api/branches/:b", repo.background, (c) => {
     const branch = c.req.param("b")!;
     may(c, "viewer", "read", branch);
-    return { s: repo.head(branch), branch, files: (any, plain) => repo.headExport(branch, any, plain) };
+    return {
+      get s() {
+        return repo.head(branch);
+      },
+      branch,
+      files: (any, plain) => repo.headExport(branch, any, plain),
+    };
   });
   reads(app, "/api/tasks/:t", repo.background, (c) => {
     const t = task(c);
@@ -728,7 +736,7 @@ export function createApp(repo: Repo, auth: Auth, opts: AppOptions = {}): Hono<E
       task: repo.task(t.id),
       files: (any, plain) => repo.exportOf(s, { branch: t.branch, allowInvalid: any, skipPlugins: plain }),
       watch: () => events.watchValidation(t.id),
-      landedExperiments: () => new Map([...repo.stateAt(repo.task(t.id).base).experiments.values()].map((x) => [x.name.toLowerCase(), x.state])),
+      landedExperiments: () => repo.state(repo.task(t.id).base).experiments() as Map<string, ExperimentState>,
     };
   });
   reads(app, "/api/commits/:c", repo.background, (c) => {
@@ -747,10 +755,17 @@ const SEARCH_SLICE_MS = 20;
 function reads(app: Hono<Env>, prefix: string, background: Background, place: (c: C) => Place): void {
   /** Run a long validation that's due in the background; the event stream says when it's done. */
   const want = (p: Place) => (background.want(p.s), p.watch?.());
+  /** A read, as JSON, by the Rust core off Node's thread: a refusal is thrown as an ApiError. */
+  const ask = async (c: C, name: ReadName, args: ReadArgs): Promise<Uint8Array> => {
+    const r = await (place(c).s as RustSapwood).ask(name, args as Record<string, unknown>);
+    if (isRefusal(r)) throw new ApiError(r.code as ApiErrorCode, r.message);
+    return r;
+  };
+  const answer = async (c: C, name: ReadName, args: ReadArgs): Promise<Response> => c.body((await ask(c, name, args)) as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
   /** The whole document (DocJson), for a client that keeps its own copy; at a task, with the task. */
   app.get(`${prefix}/doc`, (c) => {
     const p = place(c);
-    return c.json({ doc: docToJson(p.s.doc), ...(p.task ? { task: p.task } : {}) });
+    return c.json({ doc: JSON.parse((p.s as RustSapwood).state.json()) as JsonValue, ...(p.task ? { task: p.task } : {}) });
   });
   /**
    * What the web app reads of a large project, rather than the whole document (DESIGN §12.4
@@ -760,30 +775,18 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    * validation is due, both say how far it has got rather than give issues, and it's run in
    * the background.
    */
-  app.get(`${prefix}/outline`, (c) => {
+  app.get(`${prefix}/outline`, async (c) => {
+    const r = await ask(c, "outline", { shape: c.req.query("shape") ?? "" });
     const p = place(c);
-    const o = p.s.outline();
-    if ("validating" in o.validation) want(p);
-    // Its shape named by a hash; left out if the client has it (`?shape=`): a head and its tasks, and most edits, share one.
-    const { doc, ...counts } = o;
-    const shape = createHash("sha256").update(JSON.stringify(doc)).digest("base64url").slice(0, 22);
-    const sent = c.req.query("shape") === shape ? { ...counts, shape } : { ...counts, doc, shape };
-    // At a task, the task: its revision is what the client's edits by position were made on.
-    return c.json({ ...sent, ...(p.task ? { task: p.task } : {}) });
+    // At a task, with the task: its revision is what the client's edits by position were made on.
+    if (p.task) return c.json({ ...(JSON.parse(Buffer.from(r).toString()) as Record<string, JsonValue>), task: p.task as unknown as JsonValue });
+    return c.body(r as Uint8Array<ArrayBuffer>, 200, { "Content-Type": "application/json" });
   });
-  app.get(`${prefix}/sheets/:sheet/rows`, (c) => {
-    const p = place(c), s = p.s;
-    const r = s.rows(c.req.param("sheet")!, Number(c.req.query("from") ?? 0), Number(c.req.query("count") ?? ROWS_PAGE));
-    if (r.validating) want(p);
-    return c.json(r);
-  });
+  app.get(`${prefix}/sheets/:sheet/rows`, (c) =>
+    answer(c, "rows", { sheet: c.req.param("sheet")!, from: Number(c.req.query("from") ?? 0), count: Number(c.req.query("count") ?? ROWS_PAGE) }),
+  );
   /** The issues as the web app's panel lists them: `?offset=&limit=&level=&sheet=<id>`. */
-  app.get(`${prefix}/issue-rows`, (c) => {
-    const p = place(c), s = p.s;
-    const r = s.issueRows(issuesQuery(c.req.query()));
-    if ("validating" in r) want(p);
-    return c.json(r);
-  });
+  app.get(`${prefix}/issue-rows`, (c) => answer(c, "issueRows", { ...issuesQuery(c.req.query()) }));
   /** The variants page (§15.8): dimensions, their values' states, and what depends on each. */
   // Both need the validation: while a full one is due, how far it has got (`wait=1`: wait for it).
   app.get(`${prefix}/variants`, (c) => {
@@ -817,23 +820,17 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     return c.json(p.s.previewRetire(c.req.query("dimension") ?? "", c.req.query("value") ?? ""));
   });
   /** Where an ID is defined and used, for the references panel. */
-  app.get(`${prefix}/refs/:id`, (c) => {
-    const p = place(c), s = p.s;
-    const r = s.refs(c.req.param("id")!, c.req.query("type") || undefined, { wait: c.req.query("wait") === "1" });
-    if ("validating" in r) want(p);
-    return c.json(r);
-  });
+  app.get(`${prefix}/refs/:id`, (c) => answer(c, "refs", { id: c.req.param("id")!, type: c.req.query("type") || undefined, wait: c.req.query("wait") === "1" }));
   /** What experiment arms change on a sheet (§15.6): the grid outlines it. */
   app.get(`${prefix}/sheets/:sheet/arm-marks`, (c) => c.json(place(c).s.armMarks(c.req.param("sheet")!)));
   /** What a cell defines and names: `?row=&col=`, 0-based. */
   app.get(`${prefix}/sheets/:sheet/ids-at`, (c) => {
     const row = Number(c.req.query("row")), col = Number(c.req.query("col"));
     if (!Number.isInteger(row) || !Number.isInteger(col)) throw new ApiError("bad-value", "row and col must be whole numbers");
-    return c.json(place(c).s.idsAt(c.req.param("sheet")!, row, col));
+    return answer(c, "idsAt", { sheet: c.req.param("sheet")!, row, col });
   });
   /** Types, sheets and entities by name, as the top bar's search lists them: `?q=&types=&sheets=&entities=` (how many of each). */
   app.get(`${prefix}/search`, (c) => {
-    const p = place(c), s = p.s;
     const limits: Partial<SearchLimits> = {};
     for (const k of ["types", "sheets", "entities"] as const) {
       const v = c.req.query(k);
@@ -842,9 +839,7 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
       if (!Number.isInteger(n) || n < 0) throw new ApiError("bad-value", `${k} must be a whole number`);
       limits[k] = n;
     }
-    const r = s.search(c.req.query("q") ?? "", limits);
-    if ("validating" in r) want(p);
-    return c.json(r);
+    return answer(c, "search", { query: c.req.query("q") ?? "", ...limits });
   });
   /**
    * The cells whose text or formula holds what's typed: `?q=&limit=`. Every cell is read, which
@@ -855,45 +850,26 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const limit = c.req.query("limit");
     const n = limit === undefined ? undefined : Number(limit);
     if (n !== undefined && (!Number.isInteger(n) || n < 0)) throw new ApiError("bad-value", "limit must be a whole number");
-    const scan = place(c).s.cellSearch(c.req.query("q") ?? "", n);
-    let from = performance.now();
-    for (;;) {
-      const r = scan.next();
-      if (r.done) return c.json(r.value);
-      if (performance.now() - from < SEARCH_SLICE_MS) continue;
-      await new Promise((go) => setImmediate(go));
-      await background.free();
-      if (c.req.raw.signal.aborted) return c.body(null, 204);
-      place(c);
-      from = performance.now();
-    }
+    const args = { query: c.req.query("q") ?? "", limit: n };
+    return answer(c, "searchCells", args);
   });
   /** The form of the entity on a row, by the row's ID: null when the row isn't an entity's. */
-  app.get(`${prefix}/sheets/:sheet/rows/:row/form`, (c) => c.json(place(c).s.formAt(c.req.param("sheet")!, c.req.param("row")!)));
+  app.get(`${prefix}/sheets/:sheet/rows/:row/form`, (c) => answer(c, "formAt", { sheet: c.req.param("sheet")!, row: c.req.param("row")! }));
   /** The form of the entity with an ID. */
-  app.get(`${prefix}/forms/:id`, (c) => {
-    const p = place(c), s = p.s;
-    const r = s.form(c.req.param("id")!, c.req.query("type") || undefined);
-    if ("validating" in r) want(p);
-    return c.json(r);
-  });
+  app.get(`${prefix}/forms/:id`, (c) => answer(c, "form", { id: c.req.param("id")!, type: c.req.query("type") || undefined }));
   /**
    * The IDs a ref may be, for pickers: `?targets=Weapon,Item` (or `any`), `&from=<pack ID>`,
    * `&reach=descendants`, `&q=` (what's typed), `&limit=`.
    */
   app.get(`${prefix}/id-suggestions`, (c) => {
-    const p = place(c), s = p.s;
     const targets = c.req.query("targets") ?? "any";
-    const from = c.req.query("from") ?? s.project.wb.root;
+    const from = c.req.query("from");
     const reach = c.req.query("reach");
     if (reach !== undefined && reach !== "descendants") throw new ApiError("bad-value", "reach must be descendants");
-    if (!s.project.wb.packs.has(from)) throw new ApiError("not-found", `No pack ${from}`);
     const limit = c.req.query("limit");
     const n = limit === undefined ? undefined : Number(limit);
     if (n !== undefined && (!Number.isInteger(n) || n < 0)) throw new ApiError("bad-value", "limit must be a whole number");
-    const r = s.idSuggestions({ targets: targets === "any" ? "any" : targets.split(",").filter(Boolean), from, ...(reach ? { reach } : {}) }, c.req.query("q") ?? "", n);
-    if ("validating" in r) want(p);
-    return c.json(r);
+    return answer(c, "idSuggestions", { targets: targets === "any" ? undefined : targets.split(",").filter(Boolean), from, reach, prefix: c.req.query("q") ?? "", limit: n });
   });
   /** Several rows' forms: a body of `{ rows: [{ sheet, row }] }`, by IDs. */
   app.post(`${prefix}/forms`, async (c) => {
@@ -901,51 +877,35 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     const rows = body?.rows;
     if (!Array.isArray(rows) || !rows.every((r) => r && typeof r === "object" && typeof (r as { sheet?: unknown }).sheet === "string" && typeof (r as { row?: unknown }).row === "string"))
       throw new ApiError("bad-value", "rows must be a list of { sheet, row }");
-    return c.json(place(c).s.formsAt(rows as { sheet: string; row: string }[]));
+    return answer(c, "formsAt", { rows: (rows as { sheet: string; row: string }[]).map(({ sheet, row }) => ({ sheet, row })) });
   });
   /** A page of a type's entities, for the entity page: `?search=&offset=&limit=`. */
   app.get(`${prefix}/types/:type/entities`, (c) => {
-    const p = place(c), s = p.s;
     const offset = Number(c.req.query("offset") ?? 0), limit = c.req.query("limit");
     if (!Number.isInteger(offset) || offset < 0 || (limit !== undefined && !/^\d+$/.test(limit))) throw new ApiError("bad-value", "offset and limit must be whole numbers");
-    const r = s.entityList(c.req.param("type")!, { search: c.req.query("search") ?? "", offset, ...(limit !== undefined ? { limit: Number(limit) } : {}) });
-    if ("validating" in r) want(p);
-    return c.json(r);
+    return answer(c, "entityList", { type: c.req.param("type")!, search: c.req.query("search") ?? "", offset, limit: limit === undefined ? undefined : Number(limit) });
   });
   /** A type view's columns and sheets; and its rows, `?from=&count=` (0-based). */
-  app.get(`${prefix}/types/:type/view`, (c) => {
-    const p = place(c), s = p.s;
-    const r = s.typeView(c.req.param("type")!);
-    if ("validating" in r) want(p);
-    return c.json(r);
-  });
+  app.get(`${prefix}/types/:type/view`, (c) => answer(c, "typeView", { type: c.req.param("type")! }));
   app.get(`${prefix}/types/:type/rows`, (c) => {
-    const p = place(c), s = p.s;
     const from = Number(c.req.query("from") ?? 0), count = Number(c.req.query("count") ?? ROWS_PAGE);
     if (!Number.isInteger(from) || !Number.isInteger(count) || from < 0 || count < 0) throw new ApiError("bad-value", "from and count must be whole numbers");
-    const r = s.typeRows(c.req.param("type")!, from, count);
-    if ("validating" in r || r.validating) want(p);
-    return c.json(r);
+    return answer(c, "typeRows", { type: c.req.param("type")!, from, count });
   });
   /** Where a new entity of a type goes: `?pack=<pack ID>` (the root by default). */
-  app.get(`${prefix}/types/:type/placing`, (c) => {
-    const p = place(c), s = p.s;
-    const r = s.placing(c.req.param("type")!, c.req.query("pack") ?? s.project.wb.root);
-    if ("validating" in r) want(p);
-    return c.json(r);
-  });
+  app.get(`${prefix}/types/:type/placing`, (c) => answer(c, "placing", { type: c.req.param("type")!, pack: c.req.query("pack") }));
   /**
    * An entity; `?locale=fr` as that locale sees it (DESIGN §15.5); `?variant=ios,1.4` as that
    * variant does (§15.7); `?type=Item` when types share its ID (§5.2); `?arm=priceTest/cheap`
    * as that experiment arm has it (§15.6).
    */
-  app.get(`${prefix}/entities/:id`, (c) => {
+  app.get(`${prefix}/entities/:id`, async (c) => {
     const locale = c.req.query("locale");
     const variant = c.req.query("variant");
     const type = c.req.query("type");
     const arm = c.req.query("arm");
     if (arm !== undefined) return c.json(place(c).s.getInArm(arm, c.req.param("id")!, type ? { type } : {}));
-    return c.json(place(c).s.get(c.req.param("id")!, { ...(locale === undefined ? {} : { locale }), ...(variant === undefined ? {} : { variant }), ...(type ? { type } : {}) }));
+    return answer(c, "get", { id: c.req.param("id")!, locale, variant, type: type || undefined });
   });
   /** A locale's text for translators (DESIGN §15.5): `?format=csv|xliff` (CSV by default), `&todo=1` for only what needs translating. */
   app.get(`${prefix}/translations/:locale`, (c) => {
@@ -961,20 +921,11 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     if (b.format !== undefined && b.format !== "csv" && b.format !== "xliff") throw new ApiError("bad-value", 'format is "csv" or "xliff"');
     return c.json(place(c).s.previewTranslations(c.req.param("locale")!, b.text, b.format === undefined ? {} : { format: b.format }));
   });
-  app.get(`${prefix}/singletons/:type`, (c) => c.json(place(c).s.singleton(c.req.param("type")!)));
+  app.get(`${prefix}/singletons/:type`, (c) => answer(c, "singleton", { type: c.req.param("type")! }));
   /** `?where=damage>10&where=element=fire` (the CLI's --where syntax), `&pack=`, `&inactive=1`, `&locale=`, `&variant=`. */
   app.get(`${prefix}/query/:type`, (c) => {
-    const conds = (c.req.queries("where") ?? []).map(whereFilter);
-    const opts: QueryOptions = {};
-    if (conds.length) opts.where = (e) => conds.every((f) => f(e));
-    const pack = c.req.query("pack");
-    if (pack !== undefined) opts.pack = pack;
-    if (c.req.query("inactive") === "1") opts.inactive = true;
-    const locale = c.req.query("locale");
-    if (locale !== undefined) opts.locale = locale;
-    const variant = c.req.query("variant");
-    if (variant !== undefined) opts.variant = variant;
-    return c.json(place(c).s.query(c.req.param("type")!, opts));
+    const q = (k: string) => c.req.query(k);
+    return answer(c, "query", { type: c.req.param("type")!, where: c.req.queries("where") ?? [], pack: q("pack"), inactive: q("inactive") === "1", locale: q("locale"), variant: q("variant") });
   });
   app.get(`${prefix}/schema`, (c) => c.body(place(c).s.schemaYaml(), 200, { "Content-Type": "application/yaml; charset=utf-8" }));
   /**
@@ -983,13 +934,8 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
    * has got (`{validating: {done, total}}`), unless `wait=1` waits for it.
    */
   app.get(`${prefix}/validate`, (c) => {
-    const p = place(c), s = p.s;
     const q = issuesQuery(c.req.query());
-    if (c.req.query("wait") === "1") return c.json(s.validate(q));
-    const v = s.tryValidate(q);
-    if (!("validating" in v)) return c.json(v);
-    want(p);
-    return c.json(v, 202);
+    return answer(c, "validate", { ...q });
   });
   /** What running a wizard would make (DESIGN §9.3), changing nothing: `?wizard=&params=<JSON>&sheet=&pack=&row=` (the last three for a cursor). While a long validation is due, how far it has got, unless `&wait=1` (then it waits for it); so too the move routes below. */
   app.get(`${prefix}/wizard-preview`, (c) => {
@@ -1085,26 +1031,32 @@ function reads(app: Hono<Env>, prefix: string, background: Background, place: (c
     return out === undefined ? c.body(null, 204) : c.json(out);
   });
   /** Where a row is now, 0-based, by its ID: `{ row }`, null once it's gone. */
-  app.get(`${prefix}/sheets/:sheet/rows/:row/pos`, (c) => c.json({ row: place(c).s.rowPos(c.req.param("sheet")!, c.req.param("row")!) }));
+  app.get(`${prefix}/sheets/:sheet/rows/:row/pos`, async (c) => {
+    const args = { sheet: c.req.param("sheet")!, row: c.req.param("row")! };
+    const r = await ask(c, "rowPos", args);
+    return c.json({ row: JSON.parse(Buffer.from(r).toString()) as number | null });
+  });
   /** The export's files (§10), each with the ETag its download will carry. */
+  const exported = async (c: C): Promise<Sent[]> => {
+    const opts = { allowInvalid: c.req.query("allowInvalid") === "1", skipPlugins: c.req.query("skipPlugins") === "1" };
+    return place(c).files(opts.allowInvalid, opts.skipPlugins);
+  };
   app.get(`${prefix}/export`, async (c) => {
-    const files = await place(c).files(c.req.query("allowInvalid") === "1", c.req.query("skipPlugins") === "1");
+    const files = await exported(c);
     return c.json({ files: files.map((f) => ({ path: f.path, etag: etag(f), bytes: f.bytes })) });
   });
   app.get(`${prefix}/export/:path{.+}`, async (c) => {
     const path = c.req.param("path");
-    const f = (await place(c).files(c.req.query("allowInvalid") === "1", c.req.query("skipPlugins") === "1")).find((x) => x.path === path);
+    const f = (await exported(c)).find((x) => x.path === path);
     if (!f) throw new RepoError("not-found", `No exported file ${path}`);
     const tag = etag(f);
     const headers = { ETag: tag, "Cache-Control": "no-cache" };
     if (matches(c.req.header("if-none-match"), tag)) return c.body(null, 304, headers);
     // Sent a part at a time: a large pack's file can be past the size one string can be.
-    const enc = new TextEncoder();
-    const parts = f.parts;
     let i = 0;
     const stream = new ReadableStream<Uint8Array>({
       pull(ctl) {
-        if (i < parts.length) ctl.enqueue(enc.encode(parts[i++]!));
+        if (i < f.parts) ctl.enqueue(f.part(i++));
         else ctl.close();
       },
     });
@@ -1122,9 +1074,14 @@ const TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
   ".map": "application/json; charset=utf-8",
+  // The core, as WebAssembly: compiled as it streams in only when served as this.
+  ".wasm": "application/wasm",
 };
-/** The page may only load from here, and only connect back here (its WebSocket too). Glide sets inline styles. */
-const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/**
+ * The page may only load from here, and only connect back here (its WebSocket too). Glide sets
+ * inline styles. Its scripts may compile WebAssembly (the core), and nothing else from text.
+ */
+const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /**
  * The web app: its files, and index.html for any other path outside /api and /auth, so the
@@ -1171,7 +1128,9 @@ function revOf(b: Record<string, unknown>): { rev?: number } {
   return { rev: b.rev as number };
 }
 
-const etag = (f: ExportFile): string => `"${f.sha256}"`;
+/** An exported file to send: its text in parts, as UTF-8. */
+type Sent = SentFile;
+const etag = (f: Sent): string => `"${f.sha256}"`;
 const matches = (header: string | undefined, tag: string): boolean => header !== undefined && (header.trim() === "*" || header.split(",").some((t) => t.trim().replace(/^W\//, "") === tag));
 
 const roleRank = (r: Role): number => ["viewer", "editor", "developer", "admin"].indexOf(r);

@@ -1,5 +1,5 @@
 // Branches, commits and tasks (DESIGN §8.3–8.7), stored in the database (db.ts) and
-// kept in memory as `Sapwood` projects: one for the root branch's head, shared by its open
+// kept in memory as projects of the Rust core: one for the root branch's head, shared by its open
 // tasks and the branches forked from it, each shown on it by ops (DESIGN §12.4); and one of
 // its own for a branch or task too far from it to show that way.
 //
@@ -10,13 +10,15 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  applyIndexed, applyOps, ApiError, cellHistoryKeys, cellTouches, cloneDoc, conflictId, diffProjects, display, docsEqual, emptyDoc, entityHistoryKey, entityTouches, HISTORY_ALL, numberToCol, Project, rebase, reconcile, restoreChecks, Sapwood, sheetsTouched,
-  type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportFile, type ExportOptions, type HistoryStep, type TransformLoader, type Op, type Side, type ValidatingJson, type ValidationJson,
+  ApiError, cellHistoryKeys, conflictId, entityHistoryKey, HISTORY_ALL,
+  type CellAddress, type Change, type Conflict, type Doc, type DocDiff, type EntityJson, type ExportOptions, type HistoryStep, type TransformLoader, type Op, type Side, type ValidatingJson, type ValidationJson,
 } from "@thek42/sapwood-core";
+import { RustSapwood, type RustDoc, type SentFile, type Served } from "@thek42/sapwood-core/node";
+import { defaultCore, type Core, type Resolutions, type State } from "./core.ts";
 import { now, type Db } from "./db.ts";
 import { Background } from "./background.ts";
 import { writeHistoryKeys } from "./historyIndex.ts";
-import { hasChecks, hasSnapshot, readSnapshot, readValues, writeSnapshot, writeValues } from "./snapshots.ts";
+import { hasSnapshot, readState, writeSnapshot } from "./snapshots.ts";
 
 export type RepoErrorCode = "not-found" | "exists" | "conflict" | "invalid" | "state" | "bad-request" | "forbidden" | "upstream" | "stale";
 
@@ -112,7 +114,7 @@ export interface Carried {
   dropped: ConflictJson[];
 }
 
-export type Resolutions = Record<string, Side>;
+export type { Resolutions };
 /** How a sync commit was made: the parent's changes alone, plus a few reconciling ops, or undo and redo. */
 export type SyncRoute = "clean" | "reconciled" | "long";
 
@@ -181,7 +183,7 @@ interface Rebased {
   live: Op[][];
   /** What landed on the branch since the task's base. */
   theirs: Op[];
-  state: Doc;
+  state: State;
   behind: number;
   /** Unresolved conflicts: they block a land. */
   blocking: Conflict[];
@@ -203,6 +205,8 @@ export interface RepoOptions {
   background?: Background;
   /** Export plugins' code (§10.4), from the plugins folder an Admin set up; without it, a project naming plugins can only export with them skipped. */
   plugins?: TransformLoader;
+  /** The core its documents and projects are of (core.ts): this one by default. */
+  core?: Core;
 }
 
 /** What a task event says happened to it. */
@@ -264,8 +268,8 @@ const IDLE_PER_MS = 60;
 const IDLE_MIN = 2 * 60_000;
 const IDLE_MAX = 60 * 60_000;
 /** How often projects are checked for being idle, while some could be let go. */
-const SWEEP_MS = 30_000;
-const keptFor = (cost: number): number => Math.min(IDLE_MAX, Math.max(IDLE_MIN, cost * IDLE_PER_MS));
+export const SWEEP_MS = 30_000;
+export const keptFor = (cost: number): number => Math.min(IDLE_MAX, Math.max(IDLE_MIN, cost * IDLE_PER_MS));
 /** How far back a landed task's commit is looked for in its branch's history. */
 const HISTORY_LOOK = 1000;
 
@@ -279,12 +283,12 @@ const ROUTES_KEPT = 32;
  */
 interface HeadEntry {
   commit: string;
-  s: Sapwood;
+  s: Served;
   /** When it was last read or written (Date.now()), and how long it took to build (ms): to let it go once idle (keptFor). */
   read: number;
   cost: number;
   /** Exports, by what was shown ("" the head) and whether invalid was allowed; kept until the head moves. */
-  exports: Map<string, Promise<ExportFile[]>>;
+  exports: Map<string, Promise<SentFile[]>>;
   /** What it shows over its head, in steps (a branch, then a task on it), each with the ops that leave it in the order they were made; empty at its head. */
   at: Step[];
 }
@@ -311,7 +315,7 @@ interface Place {
 /** A task's project as read and written: its branch's, at the task, or its own. */
 interface View {
   base: string;
-  s: Sapwood;
+  s: Served;
   /** A change was made to it: the ops that undo it. */
   record(inverse: Op[]): void;
   /** Its changes may not match the task's (a write failed to be stored): start again next time. */
@@ -373,8 +377,8 @@ export class Repo {
   private lastCost = 0;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heads = new Map<string, HeadEntry>();
-  private readonly views = new Map<number, { base: string; s: Sapwood; read: number; cost: number }>();
-  private readonly docs = new Map<string, Doc>();
+  private readonly views = new Map<number, { base: string; s: Served; read: number; cost: number }>();
+  private readonly docs = new Map<string, State>();
   /** The kept documents read from a snapshot, sharing nothing with the rest (WHOLE_KEPT_MAX). */
   private readonly whole = new Set<string>();
   /** Ops between commits, worked out once (route): the most recent ROUTES_KEPT. */
@@ -386,8 +390,12 @@ export class Repo {
 
   readonly db: Db;
 
+  /** The core its documents and projects are of. */
+  readonly core: Core;
+
   constructor(db: Db, opts: RepoOptions = {}) {
     this.db = db;
+    this.core = opts.core ?? defaultCore();
     this.snapshotEvery = opts.snapshotEvery ?? 50;
     this.overlayLimit = opts.overlayOps ?? OVERLAY_OPS;
     this.docsKept = opts.docsKept ?? DOC_KEPT_MAX;
@@ -433,13 +441,14 @@ export class Repo {
   }
 
   /** Start the project: its first commit, on `main`. */
-  init(doc: Doc, author: string, message = "Start the project"): CommitInfo {
+  /** Start the project with a document: of this core's, or of the Rust core's. */
+  init(doc: Doc | RustDoc, author: string, message = "Start the project"): CommitInfo {
     if (this.initialized) throw new RepoError("exists", "The project is already started");
     return this.db.tx(() => {
       const id = newId();
       const at = now();
       this.db.run("INSERT INTO commits (id, branch, depth, parent, parent2, task, author, message, at) VALUES (?, 'main', 0, NULL, NULL, NULL, ?, ?, ?)", id, author, message, at);
-      writeSnapshot(this.db, id, doc);
+      writeSnapshot(this.db, id, "lines" in doc ? this.core.fromRust(doc) : this.core.of(doc));
       this.db.run("INSERT INTO branches (name, parent, fork_commit, head, archived, created_by, created_at) VALUES ('main', NULL, NULL, ?, 0, ?, ?)", id, author, at);
       this.db.setMeta("initialized", at);
       return this.commit(id);
@@ -491,8 +500,7 @@ export class Repo {
     const behind = this.since(b.parent, base.commit).commits;
     let conflicts: ConflictJson[] = [];
     if (behind) {
-      const blocking: Conflict[] = [];
-      rebase(this.stateAt(base.commit), this.since(b.parent, base.commit).ops, base.net, (c) => (blocking.push(c), "theirs"));
+      const { blocking } = this.state(base.commit).rebase(this.since(b.parent, base.commit).ops, base.net);
       const h = this.head(name);
       conflicts = blocking.map((c) => conflictJson(c, h));
     }
@@ -532,12 +540,12 @@ export class Repo {
       const v = s.validate();
       if (v.errors) throw new RepoError("invalid", `Merging ${name} would leave ${v.errors} validation error${v.errors === 1 ? "" : "s"} on ${p.name}`, { validation: v });
       const parentHead = this.branch(p.name).head;
-      const merge = this.addCommit(p.name, parentHead, head, null, actor, opts.message ?? `Merge ${name} into ${p.name}`, net, s.doc);
+      const merge = this.addCommit(p.name, parentHead, head, null, actor, opts.message ?? `Merge ${name} into ${p.name}`, net, this.core.stateOf(s));
       this.setBase(name, merge.id, head, []);
       this.emit(() => ({ type: "head", branch: p.name, commit: merge, by: actor }));
-      return { synced, merge, doc: s.doc };
+      return { synced, merge, state: this.core.stateOf(s) };
     });
-    this.remember(out.merge.id, cloneDoc(out.doc)); // the parent's project moves on to it when next read (headEntry)
+    this.remember(out.merge.id, out.state); // the parent's project moves on to it when next read (headEntry)
     return { sync: out.synced?.commit ?? null, merge: out.merge, dropped: out.synced?.dropped ?? [] };
   }
 
@@ -547,26 +555,19 @@ export class Repo {
     const base = this.base(b.name);
     if (base.commit === parent.head) return null;
     const theirs = this.since(parent.name, base.commit).ops;
-    const blocking: Conflict[] = [];
     // The branch's net change onto the parent's head: what the branch then holds.
-    const r = rebase(this.stateAt(base.commit), theirs, base.net, (c) => {
-      const side = resolutions[conflictId(c)];
-      if (side === "mine" || side === "theirs") return side;
-      blocking.push(c);
-      return "theirs";
-    });
-    if (blocking.length) throw conflictError(blocking, this.head(b.name));
+    const r = this.state(base.commit).rebase(theirs, base.net, resolutions);
+    if (r.blocking.length) throw conflictError(r.blocking, this.head(b.name));
     // The sync commit applies to the branch's head: the parent's changes rebased over the
     // branch's, as if they were a task landing on it, with the parent counted as landed
     // first, so ties go as they did above. Moves and renames can still come out a little
     // different that way round; reconcile adds the few ops that say what's left. Only if
     // it can't (the schema differs) does the commit take the long way: undo the branch's
     // net change, apply the parent's, then the branch's rebased.
-    const flip = (s: Side | undefined): Side => (s === "theirs" ? "mine" : s === "mine" ? "theirs" : "mine");
-    const { ops, route } = this.across(() => this.stateAt(base.commit), base.net, theirs, (c) => flip(resolutions[conflictId(c, true)]), r.state, r.ops);
+    const { ops, route } = this.across(() => this.state(base.commit), base.net, theirs, resolutions, r.state, r.ops);
     // Validated on the branch's project, moved on by the commit's ops (and back, if refused).
     const s = this.head(b.name);
-    const back = s.project.apply(ops);
+    const back = s.advance(ops);
     let commit: CommitInfo;
     try {
       const v = s.validate();
@@ -574,7 +575,7 @@ export class Repo {
       this.syncRoutes[route]++;
       commit = this.addCommit(b.name, b.head, parent.head, null, actor, `Sync ${b.name} from ${parent.name}`, ops, r.state, false);
     } catch (e) {
-      s.project.apply(back);
+      s.advance(back);
       throw e;
     }
     this.emit(() => ({ type: "head", branch: b.name, commit, by: actor }));
@@ -582,7 +583,7 @@ export class Repo {
     // Its project is at the new head now: if the transaction is rolled back after all, it's
     // built again (its own) or shown again (shown on its parent's), as it isn't at the head.
     this.atNewHead(b.name, s, [back]);
-    this.remember(commit.id, cloneDoc(r.state));
+    this.remember(commit.id, r.state.fork());
     return { commit, dropped: r.conflicts.filter((c) => c.kind === "op").map((c) => conflictJson(c)) };
   }
 
@@ -661,13 +662,18 @@ export class Repo {
    * project takes seconds to read (15 s at 2M rows), so it's the last resort.
    */
   stateAt(id: string): Doc {
+    return this.state(id).doc();
+  }
+
+  /** stateAt, as a document of the repo's core: its own copy. */
+  state(id: string): State {
     const chain: string[] = [];
-    let doc: Doc | undefined;
+    let doc: State | undefined;
     let snapAt: string | null = null;
     for (let c: string | null = id; c !== null; ) {
       const cached = this.docs.get(c);
       if (cached) {
-        doc = cloneDoc(cached);
+        doc = cached.fork();
         break;
       }
       if (hasSnapshot(this.db, c)) {
@@ -680,14 +686,14 @@ export class Repo {
     if (!doc) {
       const back = this.backFrom(id);
       if (back) {
-        this.remember(id, cloneDoc(back));
+        this.remember(id, back.fork());
         return back;
       }
       if (snapAt === null) throw new Error(`Commit ${id} has no snapshot to start from`);
-      doc = readSnapshot(this.db, snapAt)!;
+      doc = readState(this.db, snapAt, this.core)!;
     }
-    for (const c of chain.reverse()) applyOps(doc, this.commitOps(c));
-    this.remember(id, cloneDoc(doc), snapAt !== null);
+    for (const c of chain.reverse()) doc.apply(this.commitOps(c));
+    this.remember(id, doc.fork(), snapAt !== null);
     return doc;
   }
 
@@ -696,7 +702,7 @@ export class Repo {
    * taken back by the commits' inverses, last first; null if none is, within BACK_OPS ops, with
    * every inverse between stored.
    */
-  private backFrom(id: string): Doc | null {
+  private backFrom(id: string): State | null {
     const depth = this.commitRow(id).depth;
     for (const k of [...this.docs.keys()].reverse()) {
       const inverses: Op[][] = [];
@@ -713,22 +719,22 @@ export class Repo {
         c = row.parent;
       }
       if (c !== id) continue;
-      const doc = cloneDoc(this.docs.get(k)!);
-      for (const ops of inverses) applyOps(doc, ops);
+      const doc = this.docs.get(k)!.fork();
+      for (const ops of inverses) doc.apply(ops);
       return doc;
     }
     return null;
   }
 
   /** The project at a branch's head, for reading. Don't write to it. */
-  head(branch: string): Sapwood {
+  head(branch: string): Served {
     const p = this.place(branch);
     this.go(p.h, p.steps);
     return p.h.s;
   }
 
   /** A branch head's export, kept until the head moves. */
-  headExport(branch: string, allowInvalid: boolean, skipPlugins = false): Promise<ExportFile[]> {
+  headExport(branch: string, allowInvalid: boolean, skipPlugins = false): Promise<SentFile[]> {
     const p = this.place(branch);
     this.go(p.h, p.steps);
     const key = `${p.steps.map((g) => g.key).join("|")}|${allowInvalid ? "any" : "valid"}|${skipPlugins ? "plain" : ""}`;
@@ -746,9 +752,9 @@ export class Repo {
    * A project's export, its export plugins run from the server's plugins folder (§10.4). The
    * project's files are made at once; only the plugins run later.
    */
-  exportOf(s: Sapwood, opts: ExportOptions): Promise<ExportFile[]> {
+  exportOf(s: Served, opts: ExportOptions): Promise<SentFile[]> {
     try {
-      return this.plugins ? s.exportWith(this.plugins, opts) : Promise.resolve(s.export(opts));
+      return (s as RustSapwood).exportFiles(opts, this.plugins);
     } catch (e) {
       return Promise.reject(e);
     }
@@ -760,7 +766,7 @@ export class Repo {
    * through renames and moves; the first commit, if it's there from the start.
    */
   entityHistory(branch: string, id: string, limit = 50, from?: string): History<EntityChange> {
-    const get = (s: Sapwood, eid: string): EntityJson | null => {
+    const get = (s: Served, eid: string): EntityJson | null => {
       try {
         return s.get(eid);
       } catch (e) {
@@ -784,10 +790,10 @@ export class Repo {
   }
 
   /** entityHistory from `from` back, read the slow way: a project built at the first commit and walked forward. */
-  private olderEntityHistory(branch: string, id: string, limit: number, from: string, get: (s: Sapwood, id: string) => EntityJson | null): History<EntityChange> {
+  private olderEntityHistory(branch: string, id: string, limit: number, from: string, get: (s: Served, id: string) => EntityJson | null): History<EntityChange> {
     const { root, steps } = this.history(branch);
     const upTo = this.upTo(steps, root, from);
-    const all = entityTouches(this.stateAt(root), steps, id).filter((t) => t.index <= upTo).reverse();
+    const all = this.state(root).entityTouches(steps, id).filter((t) => t.index <= upTo).reverse();
     const touches = all.slice(0, limit);
     const ids = new Map(touches.map((t) => [t.index, t]));
     const { first, at } = this.walk(root, steps, new Set(ids.keys()), (s, i, when) => (i < 0 ? get(s, idAtStart(steps, id)) : get(s, when === "before" ? ids.get(i)!.idBefore : ids.get(i)!.idAfter)));
@@ -825,7 +831,7 @@ export class Repo {
   private recent<T>(
     branch: string,
     limit: number,
-    f: { keys(): string[]; read(s: Sapwood): T | null; back?(ops: readonly Op[]): void; same(a: T | null, b: T | null): boolean; atStart?(first: T): boolean },
+    f: { keys(): string[]; read(s: Served): T | null; back?(ops: readonly Op[]): void; same(a: T | null, b: T | null): boolean; atStart?(first: T): boolean },
   ): History<{ commit: CommitInfo; before: T | null; after: T | null }> {
     // The branch's line, head first, by first parents.
     const line = this.db
@@ -866,7 +872,7 @@ export class Repo {
           stopped = true;
           break;
         }
-        if (ops.length) step.leave.push(s.project.apply(ops));
+        if (ops.length) step.leave.push(s.advance(ops));
         spent += ops.length;
         const keys = f.keys().join("\n");
         // Its own ops, to follow it back (a commit that renames it is always under its key).
@@ -888,7 +894,7 @@ export class Repo {
           stopped = true;
           break;
         }
-        if (ops.length) step.leave.push(s.project.apply(ops));
+        if (ops.length) step.leave.push(s.advance(ops));
         spent += ops.length;
         i++;
       }
@@ -911,16 +917,9 @@ export class Repo {
    * (null: not there). By stable IDs, so it follows the cell as rows and columns move.
    */
   cellHistory(branch: string, sheet: string, row: string, col: string, limit = 50, from?: string): History<CellChange> {
-    const read = (s: Sapwood): CellState | null => {
-      const sh = s.project.wb.sheets.get(sheet);
-      const r = sh?.rows.posOf(row);
-      const c = sh?.cols.posOf(col);
-      if (!sh || r == null || c == null) return null;
-      const a1 = `${numberToCol(c)}${r}`;
-      const formula = s.project.engine.formula(sheet, a1);
-      const v = s.project.engine.cellById(sheet, row, col).value;
-      const shown = v === null ? "" : display(v);
-      return { input: formula ?? shown, shown, cell: `${sh.name}!${a1}` };
+    const read = (s: Served): CellState | null => {
+      const c = s.cell(sheet, row, col);
+      return c && { input: c.input, shown: c.shown, cell: `${c.sheet}!${c.cell}` };
     };
     if (from === undefined)
       return this.recent(branch, limit, {
@@ -933,7 +932,7 @@ export class Repo {
     // Older: the slow way, a project built at the first commit and walked forward.
     const { root, steps } = this.history(branch);
     const upTo = this.upTo(steps, root, from);
-    const all = cellTouches(this.stateAt(root), steps, sheet, row, col).filter((t) => t.index <= upTo).reverse();
+    const all = this.state(root).cellTouches(steps, sheet, row, col).filter((t) => t.index <= upTo).reverse();
     const touches = all.slice(0, limit);
     const { first, at } = this.walk(root, steps, new Set(touches.map((t) => t.index)), (s) => read(s));
     const out: CellChange[] = touches.map((t) => ({ commit: this.commit(t.commit), ...at.get(t.index)! }));
@@ -947,14 +946,14 @@ export class Repo {
    * of the steps named. One project, built at the first commit and walked forward commit by
    * commit (each an ordinary apply), rather than built anew at each.
    */
-  private walk<T>(root: string, steps: readonly HistoryStep[], at: ReadonlySet<number>, read: (s: Sapwood, step: number, when: "before" | "after") => T): { first: T; at: Map<number, { before: T; after: T }> } {
-    const s = built("history", () => Sapwood.fromDoc(this.stateAt(root)));
+  private walk<T>(root: string, steps: readonly HistoryStep[], at: ReadonlySet<number>, read: (s: Served, step: number, when: "before" | "after") => T): { first: T; at: Map<number, { before: T; after: T }> } {
+    const s = built("history", () => this.core.project(this.state(root)));
     const first = read(s, -1, "after");
     const out = new Map<number, { before: T; after: T }>();
     const last = Math.max(-1, ...at);
     for (let i = 0; i <= last; i++) {
       const before = at.has(i) ? read(s, i, "before") : undefined;
-      s.project.apply(steps[i]!.ops);
+      s.advance(steps[i]!.ops);
       if (at.has(i)) out.set(i, { before: before as T, after: read(s, i, "after") });
     }
     return { first, at: out };
@@ -972,7 +971,7 @@ export class Repo {
    * The project at any commit, for reading: a branch's head's own at a held head; else built, and
    * the last one built kept for a while, as a history page reads it again and again.
    */
-  at(commit: string): Sapwood {
+  at(commit: string): Served {
     const id = this.resolveCommit(commit);
     // At a head whose project is held already, or that's shown on a held one (one not held isn't
     // loaded for this: it would stay).
@@ -980,7 +979,7 @@ export class Repo {
     if (b.head === id && (this.heads.has(b.name) || (b.parent !== null && this.heads.has(b.parent) && this.shownOn(b)))) return this.head(b.name);
     if (this.lastAt?.id !== id) {
       this.lastAt = null; // let the last go before building the next
-      this.lastAt = { id, s: built(`commit ${id}`, () => Sapwood.fromDoc(this.stateAt(id))), timer: null };
+      this.lastAt = { id, s: built(`commit ${id}`, () => this.core.project(this.state(id))), timer: null };
     }
     const last = this.lastAt;
     if (last.timer) clearTimeout(last.timer);
@@ -988,7 +987,7 @@ export class Repo {
     last.timer.unref?.();
     return last.s;
   }
-  private lastAt: { id: string; s: Sapwood; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  private lastAt: { id: string; s: Served; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
   /** Whether a commit is in a branch's history (its first parents back from its head), looking back at most HISTORY_LOOK commits. */
   private inHistory(branch: string, commit: string): boolean {
@@ -1008,18 +1007,18 @@ export class Repo {
   commitDiff(commit: string, limit = DIFF_LIMIT): DocDiff {
     const id = this.resolveCommit(commit);
     const parent = this.commitRow(id).parent;
-    const after = Project.shapeOf(this.stateAt(id));
-    if (parent === null) return diffProjects(Project.shapeOf(emptyDoc(after.doc.schema)), after, { limit });
-    return diffProjects(Project.shapeOf(this.stateAt(parent)), after, { sheets: sheetsTouched(this.commitOps(id)), limit });
+    const after = this.state(id);
+    if (parent === null) return after.diffFromEmpty(limit);
+    return this.state(parent).diff(after, { ops: this.commitOps(id), limit });
   }
 
   /** What a task changes against the commit it's based on, as commitDiff gives it. A landed task's is its commit's. */
   taskDiff(id: number, limit = DIFF_LIMIT): DocDiff {
     const t = this.task(id);
     if (t.state === "landed") return this.commitDiff(t.landedCommit!, limit);
-    const after = this.view(id).project;
+    const after = this.core.stateOf(this.view(id));
     const base = this.task(id).base; // brought up to the head, if it could be
-    return diffProjects(Project.shapeOf(this.stateAt(base)), after, { sheets: sheetsTouched(this.taskOps(id)), limit });
+    return this.state(base).diff(after, { ops: this.taskOps(id), limit });
   }
 
   // ------------------------------------------------------------ tasks
@@ -1090,7 +1089,7 @@ export class Repo {
   }
 
   /** The project as the task has it, for reading. Brings an open task up to the head first, when that has no conflicts. */
-  view(id: number): Sapwood {
+  view(id: number): Served {
     const t = this.task(id);
     // Landed: read by a client yet to move on to its next task. The branch's head, which holds
     // its work, while its commit is still in the head's history, rather than a project built
@@ -1104,7 +1103,7 @@ export class Repo {
    * Make a change in a task: `fn` writes to the task's project (any `Sapwood` write) and
    * its change is recorded. A refused write changes nothing.
    */
-  write<C extends Change>(id: number, actor: string, fn: (s: Sapwood) => C, opts: { rev?: number } = {}): C {
+  write<C extends Change>(id: number, actor: string, fn: (s: Served) => C, opts: { rev?: number } = {}): C {
     const t = this.openTask(id, actor);
     if (t.base !== this.branch(t.branch).head) this.tryAutoRebase(t);
     const cur = this.task(id);
@@ -1142,7 +1141,7 @@ export class Repo {
     if (!r) return null;
     const v = this.viewOf(this.task(id));
     const ops = JSON.parse(r.inverse) as Op[];
-    v.record(v.s.project.apply(ops));
+    v.record(v.s.advance(ops));
     this.db.tx(() => {
       this.db.run("UPDATE task_changes SET undone = 1 WHERE task = ? AND seq = ?", id, r.seq);
       this.touch(id);
@@ -1158,7 +1157,7 @@ export class Repo {
     if (!r) return null;
     const v = this.viewOf(this.task(id));
     const ops = JSON.parse(r.ops) as Op[];
-    const inverse = v.s.project.apply(ops);
+    const inverse = v.s.advance(ops);
     v.record(inverse);
     this.db.tx(() => {
       this.db.run("UPDATE task_changes SET undone = 0, inverse = ? WHERE task = ? AND seq = ?", JSON.stringify(inverse), id, r.seq);
@@ -1225,7 +1224,7 @@ export class Repo {
     if (t.state !== "open") throw new RepoError("state", `Task ${id} is ${t.state}`);
     const b = this.liveBranch(t.branch);
     let ops: Op[];
-    let s: Sapwood;
+    let s: Served;
     let dropped: Conflict[] = [];
     const undone = this.undoneOf(id);
     let redo: { changes: Op[][]; dropped: Conflict[] } = { changes: undone, dropped: [] };
@@ -1240,14 +1239,14 @@ export class Repo {
       const path = this.pathOf(t, r, opts.resolutions ?? {});
       // The task's own project, moved onto the head, becomes the head's (it's dropped as a view
       // below); without one, the branch's, with the rebased ops applied over the head.
-      s = this.moveView(t, b.head, path) ?? this.overlayOps(t, r.ops) ?? built(`landing task ${id}`, () => Sapwood.fromDoc(r.state));
+      s = this.moveView(t, b.head, path) ?? this.overlayOps(t, r.ops) ?? built(`landing task ${id}`, () => this.core.project(r.state));
       redo = this.carryRedo(t, r, path, undone);
     }
     if (ops.length === 0) throw new RepoError("state", `Task ${id} has no changes to land`);
     const v = s.validate();
     if (v.errors) throw new RepoError("invalid", `Landing task ${id} would leave ${v.errors} validation error${v.errors === 1 ? "" : "s"}`, { validation: v });
     const { commit, next } = this.db.tx(() => {
-      const c = this.addCommit(b.name, b.head, null, id, actor, opts.message ?? t.name ?? `Task ${id}`, ops, s.doc);
+      const c = this.addCommit(b.name, b.head, null, id, actor, opts.message ?? t.name ?? `Task ${id}`, ops, this.core.stateOf(s));
       this.db.run("UPDATE tasks SET state = 'landed', landed_commit = ?, updated_at = ?, rev = rev + 1 WHERE id = ?", c.id, now(), id);
       const wasCurrent = this.db.one("SELECT 1 FROM current_tasks WHERE task = ? AND user = ?", id, t.owner) !== undefined;
       this.db.run("DELETE FROM current_tasks WHERE task = ?", id);
@@ -1268,8 +1267,7 @@ export class Repo {
     this.views.delete(id);
     this.stuck.delete(id);
     if (!this.atNewHead(b.name, s, [])) this.keep(b.name, { commit: commit.id, s, read: Date.now(), cost: was?.s === s ? was.cost : this.lastCost, exports: new Map(), at: [] });
-    this.remember(commit.id, cloneDoc(s.doc)); // a copy: the project's own goes on changing
-    if (hasSnapshot(this.db, commit.id)) writeValues(this.db, commit.id, s.project); // the head's project is at it: save its values with it
+    this.remember(commit.id, this.core.stateOf(s)); // a copy: the project's own goes on changing
     const out: Landed = { commit, dropped: dropped.map((c) => conflictJson(c)) };
     if (undone.length) out.carried = { task: next === null ? null : this.task(next), redo: redo.changes.length, dropped: redo.dropped.map((c) => conflictJson(c, s)) };
     return out;
@@ -1315,7 +1313,7 @@ export class Repo {
     this.liveBranch(branch);
     if (c.parent === null) throw new RepoError("bad-request", "The first commit can't be reverted");
     this.onBranch(branch, c.id);
-    const inverse = applyOps(this.stateAt(c.parent), this.commitOps(c.id));
+    const inverse = this.state(c.parent).apply(this.commitOps(c.id));
     if (!inverse.length) throw new RepoError("state", `Commit ${short(c.id)} changed nothing`);
     const t = this.taskWith(branch, actor, `Revert "${c.message}"`, c.id, inverse);
     return this.status(t.id);
@@ -1332,8 +1330,8 @@ export class Repo {
     const c = this.commitRow(this.resolveCommit(commitId));
     this.onBranch(branch, c.id);
     if (c.id === b.head) throw new RepoError("state", `${branch} is already at ${short(c.id)}`);
-    const target = this.stateAt(c.id);
-    const ops = reconcile(this.stateAt(b.head), target) ?? applyOps(this.stateAt(c.id), this.since(branch, c.id).ops);
+    const target = this.state(c.id);
+    const ops = this.state(b.head).reconcile(target) ?? this.state(c.id).apply(this.since(branch, c.id).ops);
     if (!ops.length) throw new RepoError("state", `${branch} is already as it was at ${short(c.id)}`);
     const t = this.taskWith(branch, actor, `Restore to ${short(c.id)} "${c.message}"`, b.head, ops);
     return this.status(t.id);
@@ -1341,7 +1339,7 @@ export class Repo {
 
   /** A new open task on a branch, based on `base`, with one change. The owner's current task there. */
   private taskWith(branch: string, owner: string, name: string, base: string, ops: Op[]): TaskInfo {
-    const inverse = applyOps(this.stateAt(base), ops);
+    const inverse = this.state(base).apply(ops);
     const id = this.db.tx(() => {
       const at = now();
       const { lastInsertRowid: id } = this.db.run("INSERT INTO tasks (branch, owner, name, base, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?)", branch, owner, name, base, at, at);
@@ -1410,7 +1408,7 @@ export class Repo {
         ops = null; // not on the branch's history (a transaction rolled back)
       }
       if (ops && ops.length <= MOVE_OPS) {
-        h.s.project.apply(ops);
+        h.s.advance(ops);
         h.commit = head;
         h.exports = new Map();
       } else h = undefined;
@@ -1420,14 +1418,7 @@ export class Repo {
       const s = built(`branch ${branch}'s head`, () => this.build(head));
       const entry: HeadEntry = { commit: head, s, read: Date.now(), cost: (this.lastCost = performance.now() - from), exports: new Map(), at: [] };
       this.keep(branch, entry);
-      if (!this.docs.has(head)) this.remember(head, cloneDoc(s.doc)); // so the next commit's inverse can be stored
-      // Built with no checks saved: validated in the background, and its checks saved with the
-      // snapshot it's at, if it's still there (and showing its head) by then.
-      this.background.want(entry.s, {
-        done: () => {
-          if (this.db.open && this.heads.get(branch) === entry && entry.at.length === 0 && hasSnapshot(this.db, entry.commit) && !hasChecks(this.db, entry.commit)) writeValues(this.db, entry.commit, entry.s.project);
-        },
-      });
+      if (!this.docs.has(head)) this.remember(head, this.core.stateOf(s)); // so the next commit's inverse can be stored
       h = entry;
     }
     return h;
@@ -1479,7 +1470,7 @@ export class Repo {
       return null;
     }
     if (ops.length > this.overlayLimit) return null;
-    return applyOps(this.stateAt(commit), ops);
+    return this.state(commit).apply(ops);
   }
 
   /** Ops between two commits, by `key`, worked out by `make` once (and kept, the last ROUTES_KEPT); null if there's no way, or it's past OVERLAY_OPS. */
@@ -1495,33 +1486,11 @@ export class Repo {
     return r;
   }
 
-  /**
-   * A project at a commit, built at its nearest snapshot from the values and checks saved with
-   * it (saving the values, if it has none, for next time), then brought forward by the commits
-   * since: the values spare working out every formula, the checks reading every row to
-   * validate (DESIGN §12.4 steps 3 and 4). Past MOVE_OPS since, built from the commit's
-   * document.
-   */
-  private build(id: string): Sapwood {
-    const chain: string[] = [];
-    let c: string | null = id;
-    while (c !== null && !hasSnapshot(this.db, c)) {
-      chain.push(c);
-      c = this.commitRow(c).parent;
-    }
-    if (c === null) return Sapwood.fromDoc(this.stateAt(id)); // (which says what's wrong)
-    const ops: Op[] = [];
-    for (const x of chain.reverse()) {
-      for (const op of this.commitOps(x)) ops.push(op);
-      if (ops.length > MOVE_OPS) return Sapwood.fromDoc(this.stateAt(id));
-    }
-    const saved = readValues(this.db, c);
-    const s = Sapwood.fromDoc(this.stateAt(c), saved?.values);
-    if (saved?.checks) restoreChecks(s.project, saved.checks);
-    if (!saved) writeValues(this.db, c, s.project, { checks: false }); // the checks once validated (headEntry)
-    if (ops.length) s.project.apply(ops);
-    return s;
+  /** A project at a commit, from its document (`state`). */
+  private build(id: string): Served {
+    return this.core.project(this.state(id));
   }
+
 
   /**
    * Put a branch's project, at its head, at `steps` over it: the steps it's at already are
@@ -1534,22 +1503,22 @@ export class Repo {
     while (keep < h.at.length && keep < steps.length && h.at[keep]!.key === steps[keep]!.key) keep++;
     while (h.at.length > keep) {
       const step = h.at[h.at.length - 1]!;
-      for (let i = step.leave.length - 1; i >= 0; i--) h.s.project.apply(step.leave[i]!);
+      for (let i = step.leave.length - 1; i >= 0; i--) h.s.advance(step.leave[i]!);
       h.at.pop();
     }
     for (let i = keep; i < steps.length; i++) {
       const g = steps[i]!;
-      h.s.project.wb.idSalt = g.salt;
+      h.s.idSalt = g.salt;
       const step: Step = { key: g.key, leave: [] };
       h.at.push(step);
       try {
-        for (const ops of g.ops()) if (ops.length) step.leave.push(h.s.project.apply(ops));
+        for (const ops of g.ops()) if (ops.length) step.leave.push(h.s.advance(ops));
       } catch (e) {
         this.go(h, []);
         throw e;
       }
     }
-    h.s.project.wb.idSalt = steps.length ? steps[steps.length - 1]!.salt : "";
+    h.s.idSalt = steps.length ? steps[steps.length - 1]!.salt : "";
   }
 
   /**
@@ -1563,9 +1532,12 @@ export class Repo {
       if (h) return { base: t.base, s: h.s, record: (inv) => h.at[h.at.length - 1]!.leave.push(inv), drop: () => this.go(h, []) };
       const from = performance.now();
       const s = built(`task ${t.id}`, () => {
-        const s = taskProject(this.stateAt(t.base), t.id);
+        // Its new rows, columns, sheets and schema IDs carry the task's salt, so two tasks
+        // writing at once never make the same ID (DESIGN §8.1: ops are against stable IDs, and
+        // a rebase keeps them).
+        const s = this.core.project(this.state(t.base), `${t.id}_`);
         const ops = this.taskOps(t.id);
-        if (ops.length) s.project.apply(ops);
+        if (ops.length) s.advance(ops);
         return s;
       });
       own = { base: t.base, s, read: 0, cost: (this.lastCost = performance.now() - from) };
@@ -1608,7 +1580,7 @@ export class Repo {
    * the task, but not as the task is stored, so no later read takes it for the task). Null past
    * OVERLAY_OPS.
    */
-  private overlayOps(t: TaskInfo, ops: Op[]): Sapwood | null {
+  private overlayOps(t: TaskInfo, ops: Op[]): Served | null {
     if (ops.length > this.overlayLimit) return null;
     const p = this.place(t.branch);
     this.go(p.h, [...p.steps, { key: `t${t.id}@(rebased)#${++this.rebasedSeq}`, ops: () => [ops], salt: `${t.id}_` }]);
@@ -1663,20 +1635,20 @@ export class Repo {
    * at its head; or its parent's, at the branch. False if `s` is neither (a task's own
    * project, or one built for the land).
    */
-  private atNewHead(branch: string, s: Sapwood, leave: Op[][]): boolean {
+  private atNewHead(branch: string, s: Served, leave: Op[][]): boolean {
     const own = this.heads.get(branch);
     if (own && own.s === s) {
       own.commit = this.branch(branch).head;
       own.at = [];
       own.exports = new Map();
-      s.project.wb.idSalt = "";
+      s.idSalt = "";
       return true;
     }
     const b = this.branch(branch);
     const p = b.parent === null ? undefined : this.heads.get(b.parent);
     if (!p || p.s !== s || !p.at.length) return false;
     p.at = [{ key: this.branchKey(b), leave: [...p.at.flatMap((st) => st.leave), ...leave] }];
-    s.project.wb.idSalt = "";
+    s.idSalt = "";
     return true;
   }
 
@@ -1685,7 +1657,7 @@ export class Repo {
    * heads, which the next commit's inverse is worked out from); past WHOLE_KEPT_MAX read from a
    * snapshot, or DOC_KEPT_MAX in all, the least recently used, bases or not.
    */
-  private remember(commit: string, doc: Doc, whole = false): void {
+  private remember(commit: string, doc: State, whole = false): void {
     this.docs.delete(commit);
     this.docs.set(commit, doc);
     if (whole) this.whole.add(commit);
@@ -1727,17 +1699,28 @@ export class Repo {
     return { ops: ids.reverse().flatMap((id) => this.commitOps(id)), commits: ids.length };
   }
 
+  /** The branch's head, and the ops of each commit landed on it since `base`, oldest first, as JSON; null if `base` isn't on it (any more). */
+  opsSince(branch: string, base: string): { head: string; ops: string[] } | null {
+    const head = this.branch(branch).head;
+    const ops: string[] = [];
+    for (let id: string | null = head; id !== base; id = this.commitRow(id).parent) {
+      if (id === null) return null;
+      ops.push(`[${this.db.all<{ op: string }>("SELECT op FROM commit_ops WHERE commit_id = ? ORDER BY seq", id).map((r) => r.op).join(",")}]`);
+    }
+    return { head, ops: ops.reverse() };
+  }
+
+  /** The last commit of a branch stored whole. */
+  lastSnapshot(branch: string): string {
+    for (let id: string | null = this.branch(branch).head; id !== null; id = this.commitRow(id).parent) if (hasSnapshot(this.db, id)) return id;
+    throw new Error(`Branch ${branch} has no snapshot`);
+  }
+
   private rebased(t: TaskInfo, resolutions: Resolutions): Rebased {
     const theirs = this.since(t.branch, t.base);
-    const blocking: Conflict[] = [];
     const changes = this.db.all<{ ops: string }>("SELECT ops FROM task_changes WHERE task = ? AND undone = 0 ORDER BY seq", t.id).map((r) => JSON.parse(r.ops) as Op[]);
-    const r = rebase(this.stateAt(t.base), theirs.ops, changes.flat(), (c) => {
-      const side = resolutions[conflictId(c)];
-      if (side === "mine" || side === "theirs") return side;
-      blocking.push(c);
-      return "theirs";
-    });
-    return { ops: r.ops, changes: regroup(changes, r.ops, r.origins), live: changes, theirs: theirs.ops, state: r.state, behind: theirs.commits, blocking, dropped: r.conflicts.filter((c) => c.kind === "op") };
+    const r = this.state(t.base).rebase(theirs.ops, changes.flat(), resolutions);
+    return { ops: r.ops, changes: regroup(changes, r.ops, r.origins), live: changes, theirs: theirs.ops, state: r.state, behind: theirs.commits, blocking: r.blocking, dropped: r.conflicts.filter((c) => c.kind === "op") };
   }
 
   /** The task's undone changes, in redo order. */
@@ -1755,9 +1738,9 @@ export class Repo {
    */
   private carryRedo(t: TaskInfo, r: Rebased, path: () => Op[], undone: Op[][]): { changes: Op[][]; dropped: Conflict[] } {
     if (!undone.length || !r.theirs.length) return { changes: undone, dropped: [] };
-    const mine = this.stateAt(t.base);
-    applyOps(mine, r.live.flat());
-    const c = rebase(mine, path(), undone.flat());
+    const mine = this.state(t.base);
+    mine.apply(r.live.flat());
+    const c = mine.rebase(path(), undone.flat());
     return { changes: regroupRedo(undone, c.ops, c.origins), dropped: c.conflicts };
   }
 
@@ -1768,8 +1751,7 @@ export class Repo {
    */
   private pathOf(t: TaskInfo, r: Rebased, resolutions: Resolutions): () => Op[] {
     let ops: Op[] | undefined;
-    const flip = (s: Side | undefined): Side => (s === "theirs" ? "mine" : s === "mine" ? "theirs" : "mine");
-    return () => (ops ??= r.theirs.length ? this.across(() => this.stateAt(t.base), r.live.flat(), r.theirs, (c) => flip(resolutions[conflictId(c, true)]), r.state, r.ops).ops : []);
+    return () => (ops ??= r.theirs.length ? this.across(() => this.state(t.base), r.live.flat(), r.theirs, resolutions, r.state, r.ops).ops : []);
   }
 
   /**
@@ -1777,10 +1759,10 @@ export class Repo {
    * recalculates only what that touches, rather than a new one built from the document.
    * Null when it has none to move (none built yet, or on another base).
    */
-  private moveView(t: TaskInfo, head: string, path: () => Op[]): Sapwood | null {
+  private moveView(t: TaskInfo, head: string, path: () => Op[]): Served | null {
     const v = this.views.get(t.id);
     if (!v || v.base !== t.base) return null;
-    v.s.project.apply(path());
+    v.s.advance(path());
     v.base = head;
     return v.s;
   }
@@ -1791,13 +1773,14 @@ export class Repo {
    * landed first so ties go as they did, plus what `reconcile` says is left. Only if it
    * can't (the schema differs) the long way: undo `first`, apply `second`, then `firstOver`.
    */
-  private across(base: () => Doc, first: Op[], second: Op[], resolve: (c: Conflict) => Side, target: Doc, firstOver: Op[]): { ops: Op[]; route: SyncRoute } {
-    const a = rebase(base(), first, second, resolve, { mineFirst: true });
-    if (docsEqual(a.state, target)) return { ops: a.ops, route: "clean" };
-    const rest = reconcile(a.state, target);
+  private across(base: () => State, first: Op[], second: Op[], resolutions: Resolutions, target: State, firstOver: Op[]): { ops: Op[]; route: SyncRoute } {
+    // The conflicts settled as `firstOver`'s were, by their mirrored IDs.
+    const a = base().rebase(first, second, resolutions, { mirrored: true, mineFirst: true });
+    if (a.state.same(target)) return { ops: a.ops, route: "clean" };
+    const rest = a.state.reconcile(target);
     if (rest) return { ops: [...a.ops, ...rest], route: "reconciled" };
     const b = base();
-    return { ops: [...applyOps(b, first), ...second, ...firstOver], route: "long" };
+    return { ops: [...b.apply(first), ...second, ...firstOver], route: "long" };
   }
 
   /**
@@ -1823,8 +1806,8 @@ export class Repo {
    * its inverse worked out again on the head, then `undone`, still undone.
    */
   private adopt(t: TaskInfo, head: string, changes: Op[][], undone: Op[][], path: () => Op[]): void {
-    const doc = this.stateAt(head);
-    const rows = changes.map((ops) => ({ ops, inverse: applyOps(doc, ops) }));
+    const doc = this.state(head);
+    const rows = changes.map((ops) => ({ ops, inverse: doc.apply(ops) }));
     this.db.tx(() => {
       this.db.run("DELETE FROM task_changes WHERE task = ?", t.id);
       rows.forEach((c, i) => this.db.run("INSERT INTO task_changes (task, seq, ops, inverse, undone) VALUES (?, ?, ?, ?, 0)", t.id, i + 1, JSON.stringify(c.ops), JSON.stringify(c.inverse)));
@@ -1835,7 +1818,7 @@ export class Repo {
   }
 
   /** Add a commit on a branch, and (unless `addToNet` is false) to the branch's net change. */
-  private addCommit(branch: string, parent: string, parent2: string | null, task: number | null, author: string, message: string, ops: Op[], state: Doc, addToNet = true): CommitInfo {
+  private addCommit(branch: string, parent: string, parent2: string | null, task: number | null, author: string, message: string, ops: Op[], state: State, addToNet = true): CommitInfo {
     const id = newId();
     const depth = this.commitRow(parent).depth + 1;
     this.db.run("INSERT INTO commits (id, branch, depth, parent, parent2, task, author, message, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, branch, depth, parent, parent2, task, author, message, now());
@@ -1844,7 +1827,7 @@ export class Repo {
     // head's is kept); worked out if not, as the index must have every commit.
     let done: { inverse: Op[]; keys: Set<string> } | null = null;
     try {
-      done = applyIndexed(cloneDoc(this.docs.get(parent) ?? this.stateAt(parent)), ops);
+      done = (this.docs.get(parent)?.fork() ?? this.state(parent)).applyIndexed(ops);
     } catch {
       done = null; // without an inverse, a snapshot is read; without keys, every history looks at it
     }
@@ -1947,24 +1930,14 @@ function built<T>(what: string, build: () => T): T {
 }
 const BUILD_LOGGED_MS = 1000;
 
-/**
- * A task's project. Its new rows, columns, sheets and schema IDs carry the task's salt,
- * so two tasks writing at once never make the same ID (DESIGN §8.1: ops are against
- * stable IDs, and a rebase keeps them).
- */
-function taskProject(doc: Doc, task: number): Sapwood {
-  const s = Sapwood.fromDoc(doc);
-  s.project.wb.idSalt = `${task}_`;
-  return s;
-}
-
-function conflictJson(c: Conflict, head?: Sapwood): ConflictJson {
+function conflictJson(c: Conflict, head?: Served): ConflictJson {
   const out: ConflictJson = { id: conflictId(c), conflict: c };
-  if (head && c.kind === "cell" && head.doc.sheets.has(c.sheet)) out.where = head.address(c.sheet, c.row, c.col);
+  const at = head && c.kind === "cell" ? head.cell(c.sheet, c.row, c.col) : null;
+  if (at) out.where = { sheet: at.sheet, cell: at.cell };
   return out;
 }
 
-function conflictError(cs: Conflict[], head: Sapwood): RepoError {
+function conflictError(cs: Conflict[], head: Served): RepoError {
   return new RepoError("conflict", `${cs.length} conflict${cs.length === 1 ? "" : "s"} with the branch head: resolve each as mine or theirs`, { conflicts: cs.map((c) => conflictJson(c, head)) });
 }
 

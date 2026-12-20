@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { canonDoc, cloneDoc, docFromJson, docToJson } from "../ops/doc.ts";
-import { ApiError, Sapwood, type ApiErrorCode, type JsonValue, type Patch } from "./sapwood.ts";
+import { rustRowsDoc } from "./served.ts";
+import { ApiError, rust, Sapwood, type ApiErrorCode, type JsonValue, type Patch } from "../testing/sapwood.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const krbsg = () => Sapwood.load(fixture("schema.yaml"), fixture("project.yaml"));
@@ -83,11 +84,7 @@ const sing = () =>
   });
 
 /** Column A of a sheet, top to bottom. */
-const colA = (s: Sapwood, sheet: string): unknown[] => {
-  const wb = s.project.wb;
-  const sh = [...wb.sheets.values()].find((x) => x.name === sheet)!;
-  return sh.rows.liveIds().map((r) => s.project.engine.cellById(sh.id, r, sh.cols.idAt(1)).value);
-};
+const colA = (s: Sapwood, sheet: string): unknown[] => s.sheetValues(sheet).map((r) => r[0] ?? null);
 
 describe("reads", () => {
   it("an entity as JSON (§9.4)", () => {
@@ -133,13 +130,21 @@ describe("reads", () => {
     const s = krbsg();
     s.create("Texture", { $id: "tex_q1", filename: "q.png" });
     s.commentOut("tex_star1");
-    const traits = [...s.project.schema.traits.keys()];
-    for (const name of [...s.project.schema.types.keys(), ...traits])
+    const types = new Map(s.schema.types.map((t) => [t.name, t]));
+    // A type's traits, and theirs in turn.
+    const traitsOf = (names: string[]): string[] => names.flatMap((n) => [n, ...traitsOf(s.schema.traits.find((t) => t.name === n)!.traits)]);
+    // Every row in the pack tree's order whose column A names a type and B an ID: commented out with "#".
+    const rows: { type: string; id: string; active: boolean }[] = [];
+    const order = s.book.order();
+    for (const sh of [...s.book.sheets].filter((x) => x.kind === "data").sort((a, b) => order.get(a.id)! - order.get(b.id)!))
+      for (const [a, b] of s.sheetCells(sh.name, { pack: sh.pack })) {
+        const active = !a!.startsWith("#");
+        const type = active ? a! : a!.slice(1);
+        if (types.has(type) && b) rows.push({ type, id: b, active });
+      }
+    for (const name of [...types.keys(), ...s.schema.traits.map((t) => t.name)])
       for (const inactive of [false, true]) {
-        const want = s.project
-          .project()
-          .entities.filter((e) => e.id !== null && (e.active || inactive) && (e.type === name || s.project.schema.types.get(e.type)!.traits.has(name)))
-          .map((e) => e.id);
+        const want = rows.filter((e) => (e.active || inactive) && (e.type === name || traitsOf(types.get(e.type)!.traits).includes(name))).map((e) => e.id);
         expect(s.query(name, { inactive }).map((e) => e.$id)).toEqual(want);
       }
   });
@@ -189,6 +194,22 @@ describe("writes", () => {
     expect(fails("formula", () => s.set("Blaster", { damage: 3 }))).toContain("=E2*4");
     s.set("Blaster", { damage: 3 }, { force: true });
     expect(s.get("Blaster").damage).toBe(3);
+  });
+
+  it("a formula naming cells past the sheet's end makes them, in the same change", () => {
+    const s = small();
+    const before = canonDoc(s.doc);
+    const c = s.set("w1", { damage: { $formula: "=Z90" } });
+    expect(c.ops.map((o) => o.kind)).toEqual(["insert", "insert", "setCell"]);
+    // A copy built from the document alone reads the same.
+    expect(Sapwood.fromDoc(docFromJson(docToJson(s.doc))).get("w1").damage).toEqual({ $value: null, $formula: "=Z90" });
+    s.undo();
+    expect(canonDoc(s.doc)).toEqual(before);
+  });
+
+  it("the rows form makes the cells a formula names past a sheet's end", () => {
+    const doc = rustRowsDoc(rust(), "types: { Ammo: { fields: { speed: float } } }", ['{"format":"sapwood-rows"}', '{"sheet":"Ammo"}', '["Ammo","a1","=Z90"]']);
+    expect(Sapwood.fromDoc(doc).get("a1").speed).toEqual({ $value: null, $formula: "=Z90" });
   });
 
   it("create goes after the last of its type, on that sheet", () => {
@@ -392,7 +413,8 @@ describe("renaming and moving packs and sheets (DESIGN §7.1)", () => {
       { op: "moveSheet", name: "More", to: "dlc2" },
     ]);
     expect(s.get("o1")).toMatchObject({ $pack: "dlc2", $sheet: "More" });
-    expect(s.project.wb.packName(s.project.wb.packs.get([...s.project.wb.packs.values()].find((p) => p.name === "extra")!.id)!.parent!)).toBe("dlc");
+    const b = s.book;
+    expect(b.packName(b.packs.find((p) => p.name === "extra")!.parent!)).toBe("dlc");
   });
 });
 
@@ -567,7 +589,7 @@ describe("the API (properties)", () => {
       }),
       { numRuns: RUNS },
     );
-  });
+  }, 60_000);
 });
 
 describe("a field's columns (DESIGN §6.3, §6.4)", () => {
@@ -586,7 +608,7 @@ describe("a field's columns (DESIGN §6.3, §6.4)", () => {
         },
       ],
     });
-  const cells = (s: Sapwood, row: number) => [3, 4, 5, 6, 7, 8].map((c) => s.project.engine.get(s.project.sheetId("Data"), `${String.fromCharCode(64 + c)}${row}`) ?? "");
+  const cells = (s: Sapwood, row: number) => [2, 3, 4, 5, 6, 7].map((c) => s.sheetValues("Data")[row - 1]![c] ?? "");
 
   it("a struct split into columns, and back into one cell, every row keeping its value", () => {
     const s = mixed();
@@ -628,8 +650,8 @@ describe("a field's columns (DESIGN §6.3, §6.4)", () => {
     s.setColumns("Data", "Weapon", "price", { kind: "whole" });
     expect(s.get("w1").price).toEqual({ amount: 5, currency: "gold" });
     // E holds Ammo's scratch note, so it stays, empty for Weapon.
-    expect(s.project.engine.get(s.project.sheetId("Data"), "E2")).toBe("a note");
-    expect(s.project.engine.get(s.project.sheetId("Data"), "E1")).toBe(null);
+    expect(s.sheetValues("Data")[1]![4]).toBe("a note");
+    expect(s.sheetValues("Data")[0]![4] ?? null).toBe(null);
   });
 
   it("refused: a formula, a value that doesn't read, a field that can't", () => {

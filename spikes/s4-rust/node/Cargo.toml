@@ -1,0 +1,16 @@
+[package]
+name = "s4-node"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = "3"
+napi-derive = "3"
+s4-core = { path = "../core" }
+
+[build-dependencies]
+napi-build = "2"

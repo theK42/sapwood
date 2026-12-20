@@ -1,9 +1,10 @@
 import fc from "fast-check";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { applyOps, cloneDoc, docsEqual, Sapwood, type Doc, type Op, type Patch } from "@thek42/sapwood-core";
+import type { Doc, Op, Patch } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { applied, contents, load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo, RepoError, type Carried } from "./repo.ts";
 
 const USERS = ["ada", "bob"] as const;
@@ -47,7 +48,7 @@ describe("what was undone, carried over", () => {
       fc.property(fc.array(round, { minLength: 1, maxLength: 6 }), (rounds) => {
         const db = new Db(":memory:");
         const repo = new Repo(db, { snapshotEvery: 3 });
-        repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+        repo.init(load(SCHEMA, PROJECT).state, "ada");
         const undone = (task: number) => db.all<{ ops: string }>("SELECT ops FROM task_changes WHERE task = ? AND undone = 1 ORDER BY seq", task).map((r) => JSON.parse(r.ops) as Op[]);
         const attempt = (fn: () => void) => {
           try {
@@ -58,21 +59,19 @@ describe("what was undone, carried over", () => {
         };
         /** The task as it would be with everything redone. */
         const full = (task: number) => {
-          const d = cloneDoc(repo.view(task).doc);
-          applyOps(d, undone(task).flat());
-          return d;
+          return applied(repo.view(task), undone(task).flat());
         };
         /** Redo all that was carried, each step working; then undo takes it all back exactly, leaving it to redo again. */
-        const check = (c: Carried, exact?: Doc) => {
+        const check = (c: Carried, exact?: Doc | ReturnType<typeof applied>) => {
           if (!c.task) return expect(c.redo).toBe(0);
           const { id: t, owner } = c.task;
           expect(undone(t)).toHaveLength(c.redo);
-          const before = cloneDoc(repo.view(t).doc);
+          const before = applied(repo.view(t), []);
           for (let i = 0; i < c.redo; i++) expect(repo.redo(t, owner)).toBe(true);
           expect(repo.redo(t, owner)).toBe(false);
-          if (exact) expect(docsEqual(repo.view(t).doc, exact)).toBe(true);
+          if (exact) expect(sameDoc(repo.view(t).doc, exact)).toBe(true);
           for (let i = 0; i < c.redo; i++) expect(repo.undo(t, owner)).toBe(true);
-          expect(docsEqual(repo.view(t).doc, before)).toBe(true);
+          expect(sameDoc(repo.view(t).doc, before)).toBe(true);
           expect(undone(t)).toHaveLength(c.redo);
         };
 
@@ -140,12 +139,12 @@ describe("what was undone, carried over", () => {
           check(c, exact);
         }
         // A restarted server reads every open task, and the head, the same.
-        expect(repo.head("main").export({ allowInvalid: true })).toEqual(new Repo(db).head("main").export({ allowInvalid: true }));
+        expect(contents(repo.head("main"))).toEqual(contents(new Repo(db).head("main")));
         const again = new Repo(db);
         for (const t of repo.tasks({ branch: "main", state: "open" })) {
-          expect(docsEqual(again.view(t.id).doc, repo.view(t.id).doc)).toBe(true);
+          expect(sameDoc(again.view(t.id).doc, repo.view(t.id).doc)).toBe(true);
           // Computed values too: task views are moved along by ops, not rebuilt.
-          expect(repo.view(t.id).export({ allowInvalid: true })).toEqual(again.view(t.id).export({ allowInvalid: true }));
+          expect(contents(repo.view(t.id))).toEqual(contents(again.view(t.id)));
           expect(again.task(t.id).canRedo).toBe(repo.task(t.id).canRedo);
         }
       }),

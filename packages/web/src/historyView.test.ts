@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import { load } from "./testing.ts";
 import { entityDiff, restoreFields } from "./historyView.ts";
 
-const s = () => Sapwood.load(`types:\n  W: { fields: { damage: float, twice: float, tags: "list<string>" } }\n`, { sheets: [{ name: "S", rows: [["W", "w1", 10, "=C1*2", '["a"]']] }] });
+const s = () => load(`types:\n  W: { fields: { damage: float, twice: float, tags: "list<string>" } }\n`, { sheets: [{ name: "S", rows: [["W", "w1", 10, "=C1*2", '["a"]']] }] });
 
 describe("entity history, shown and restored", () => {
   it("what changed, where and its ID first", () => {
@@ -23,7 +23,7 @@ describe("entity history, shown and restored", () => {
     const a = s();
     const was = a.get("w1");
     a.set("w1", { damage: 1, twice: 3, tags: ["b"], $active: false }, { force: true });
-    const { fields, skipped } = restoreFields(a.project.schema, was);
+    const { fields, skipped } = restoreFields(a.resolved, was);
     a.set("w1", fields, { force: true }); // it may put a formula back, or replace one
     expect(a.get("w1")).toEqual(was);
     expect(skipped).toEqual([]);

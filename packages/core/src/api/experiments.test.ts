@@ -2,8 +2,7 @@
 // checked over the base; live ones apart; promoted or discarded.
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
-import { formById } from "./form.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:
@@ -193,11 +192,12 @@ describe("arm marks", () => {
     s.createExperiment("t", ["b"]);
     s.setInArm("t/b", "w1", { damage: 5 });
     s.removeInArm("t/b", "a1");
-    const weapons = [...s.project.wb.sheets.values()].find((x) => x.name === "Weapons")!;
-    const ammo = [...s.project.wb.sheets.values()].find((x) => x.name === "Ammo")!;
-    const [m] = s.armMarks(weapons.id);
-    expect(m).toMatchObject({ row: weapons.rows.idAt(1), col: weapons.cols.idAt(3), arms: [{ experiment: "t", arm: "b", state: "draft" }] });
-    expect(s.armMarks(ammo.id)).toMatchObject([{ col: ammo.cols.idAt(2), arms: [{ removed: true }] }]);
+    const b = s.book;
+    const weapons = b.sheetId("Weapons");
+    const ammo = b.sheetId("Ammo");
+    const [m] = s.armMarks(weapons);
+    expect(m).toMatchObject({ row: b.rows(weapons)[0], col: b.cols(weapons)[2], arms: [{ experiment: "t", arm: "b", state: "draft" }] });
+    expect(s.armMarks(ammo)).toMatchObject([{ col: b.cols(ammo)[1], arms: [{ removed: true }] }]);
   });
 });
 
@@ -231,10 +231,10 @@ describe("arm marks on an arm's sheet", () => {
     s.createExperiment("t", ["b"]);
     s.setInArm("t/b", "w1", { damage: 5 });
     s.createInArm("t/b", "Weapon", { $id: "w9", name: "New" });
-    const armSheet = [...s.project.doc.sheets.values()].find((d) => d.kind === "arm")!;
+    const armSheet = [...s.doc.sheets.values()].find((d) => d.kind === "arm")!;
     const marks = s.armMarks(armSheet.id).map((m) => m.arms[0]);
     expect(marks.map((a) => !!a!.new)).toEqual([false, true]);
-    expect(s.project.wb.sheet(marks[0]!.sheet).name).toBe("Weapons");
+    expect(s.book.sheet(marks[0]!.sheet).name).toBe("Weapons");
   });
 });
 
@@ -245,7 +245,7 @@ describe("the form", () => {
     s.setInArm("t/b", "w1", { damage: 5, "damage@ios": 4 });
     s.removeInArm("t/c", "w1");
     s.validate();
-    const f = formById(s.project, "w1")!;
+    const f = s.form("w1") as Exclude<ReturnType<Sapwood["form"]>, { validating: unknown }>;
     expect(f.fields.find((x) => x.name === "damage")!.arms).toMatchObject([{ arm: "b", value: 5 }, { arm: "b", condition: "ios", value: 4 }]);
     expect(f.experiments!.map((x) => `${x.arm}${x.removed ? " removes" : ""}${x.condition ? `@${x.condition}` : ""}`)).toEqual(["b", "b@ios", "c removes"]);
   });
@@ -359,7 +359,21 @@ describe("promote and archive", () => {
     expect(s.get("w1")).toMatchObject({ damage: 5, "damage@ios": 8 });
   });
 
-    it("warns when the base moves under a kept side", () => {
+  it("keeps a side's own translation where the winner changed the same one", () => {
+    const s = Sapwood.load(SCHEMA.replace("dimensions:\n", "dimensions:\n  locale: { base: en, values: [en, fr] }\n"), {
+      sheets: [{ name: "Weapons", layouts: { Weapon: ["damage", "name", "ammo", "name@fr"] }, rows: [["Weapon", "w1", 10, "Sword", "", "Épée"]] }],
+    });
+    s.createExperiment("t", ["b", "c"]);
+    s.setExperiment("t", { state: "live" });
+    s.setInArm("t/b", "w1", { "name@fr": "Glaive" });
+    s.setInArm("t/c", "w1", { "name@fr": "Sabre" });
+    s.archiveExperiment("t", "b");
+    expect(s.get("w1")["name@fr"]).toBe("Glaive");
+    expect(s.getInArm("t/c", "w1")["name@fr"]).toBe("Sabre");
+    expect(s.getInArm("t/control", "w1")["name@fr"]).toBe("Épée");
+  });
+
+  it("warns when the base moves under a kept side", () => {
     const s = setUp();
     s.archiveExperiment("priceTest", "cheap");
     s.set("w1", { damage: 6 });

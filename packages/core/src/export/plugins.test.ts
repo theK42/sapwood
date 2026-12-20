@@ -2,7 +2,7 @@
 // each exported file with its ancestors' files and where each entity's row is.
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "../api/sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 import { exportText, type ExportFile } from "./json.ts";
 import { ExportNeedsPlugins, ExportPluginError, type ExportTransform, type JsonMap, type TransformInput, type TransformLoader } from "./plugins.ts";
 
@@ -182,12 +182,18 @@ describe("export plugins", () => {
   });
 
   it("are refused when the schema names no module or gives odd options", () => {
-    const s = Sapwood.load("types: { A: { fields: { x: int } } }\nexport:\n  a: { options: [1] }\n  b: { transform: x, colour: red }\n", { sheets: [] });
-    const problems = s.validate().issues.filter((i) => i.code === "schema").map((i) => i.message);
-    expect(problems).toEqual([
-      expect.stringMatching(/^export\.a\.transform: Name the transform's module/),
-      expect.stringMatching(/^export\.a\.options: Options are a map/),
-      expect.stringMatching(/^export\.b\.colour: Unknown property "colour"/),
+    // Said as the YAML is read: a document keeps only the schema it gave.
+    const yaml = "types: { A: { fields: { x: int } } }\nexport:\n  a: { options: [1] }\n  b: { transform: x, colour: red }\n";
+    let said = "";
+    try {
+      Sapwood.loadChecked(yaml, { sheets: [] });
+    } catch (e) {
+      said = (e as Error).message;
+    }
+    expect(said.split("\n").slice(1)).toEqual([
+      expect.stringMatching(/^- export\.a\.transform: Name the transform's module/),
+      expect.stringMatching(/^- export\.a\.options: Options are a map/),
+      expect.stringMatching(/^- export\.b\.colour: Unknown property "colour"/),
     ]);
   });
 });
