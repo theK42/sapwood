@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProject, type ProjectDef } from "../project/load.ts";
-import { exportFileOf, exportJson, ExportRefused, prettyParts, type JsonOut } from "./json.ts";
+import type { ProjectDef } from "../project/load.ts";
+import { Project } from "../testing/project.ts";
+import { exportFileOf, ExportRefused, prettyParts, type ExportOptions, type JsonOut } from "./json.ts";
+
+const exportJson = (p: Project, opts: ExportOptions = {}) => p.s.export(opts);
 import { Sha256, sha256 } from "./sha256.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const KRBSG_SCHEMA = fixture("schema.yaml");
 const KRBSG = fixture("project.yaml");
-const krbsg = () => loadProject(KRBSG_SCHEMA, KRBSG).project;
+const krbsg = () => Project.load(KRBSG_SCHEMA, KRBSG);
 const file = (files: { path: string; parts: readonly string[] }[], path: string) => files.find((f) => f.path === path)!.parts.join("");
 
 describe("SHA-256", () => {
@@ -153,7 +156,7 @@ types:
       { name: "Deep", pack: "deep", rows: [["Weapon", "w_deep", 2]] },
     ],
   };
-  const files = exportJson(loadProject(schema, def).project, { branch: "main", commit: "c_1", exportedAt: "2026-11-19T12:00:00Z", schemaVersion: "c_0" });
+  const files = exportJson(Project.load(schema, def), { branch: "main", commit: "c_1", exportedAt: "2026-11-19T12:00:00Z", schemaVersion: "c_0" });
   const root = JSON.parse(file(files, "root.json"));
 
   it("one file per pack, in tree order, with a manifest", () => {
@@ -168,6 +171,16 @@ types:
   it("blank optional fields are omitted; blanks with a default export it; inactive rows and scratch never", () => {
     expect(root.types.Weapon).toEqual({ w_a: { damage: 5, note: "sharp" }, w_b: { damage: 1, cooldown: 90 } });
     expect(Object.keys(root.types.Weapon)).toEqual(["w_a", "w_b"]); // sorted by ID
+  });
+
+  it("a default that isn't a single value is none: an invalid export goes on without it", () => {
+    const p = Project.load(schema, def);
+    const note = p.doc.schema.types.find((x) => x.name === "Weapon")!.fields[1]!;
+    for (const value of [[1], { a: 1 }]) {
+      p.apply([{ kind: "setSchema", id: note.id, key: "default", value }]);
+      expect(() => exportJson(p)).toThrow(ExportRefused);
+      expect(JSON.parse(file(exportJson(p, { allowInvalid: true }), "root.json")).types.Weapon.w_b).toEqual({ damage: 1, cooldown: 90 });
+    }
   });
 
   it("singletons go under their own key, rebuilt from field rows; empty ones are omitted", () => {

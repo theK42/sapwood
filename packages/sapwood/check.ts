@@ -1,6 +1,6 @@
-// Checks the npm package as someone would get it: packs it (which builds it), installs the
-// tarball into an empty folder, and runs each command from there. Exits non-zero on the
-// first thing that doesn't work.
+// Checks the npm package as someone would get it: builds and packs it (build.ts), installs the
+// tarball into an empty folder, with the Rust core's package for this machine, and runs each
+// command from there. Exits non-zero on the first thing that doesn't work.
 //
 //   node check.ts           packs, installs and checks, then removes the folder
 //   node check.ts --keep    keeps the folder, to look around in
@@ -10,6 +10,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostTarget, makePackage, packageOf } from "./native.ts";
 
 const pkg = fileURLToPath(new URL(".", import.meta.url));
 const keep = process.argv.includes("--keep");
@@ -68,14 +69,27 @@ function waitFor(child: ChildProcess, stream: "stdout" | "stderr", match: RegExp
 
 try {
   step("Pack");
-  sh(`npm pack --pack-destination "${tmp}"`, pkg);
+  const built = spawnSync(process.execPath, [join(pkg, "build.ts")], { stdio: "inherit" });
+  if (built.status !== 0) throw new Error("build.ts failed");
+  sh(`npm pack --pack-destination "${tmp}"`, join(pkg, "out"));
   const tarball = readdirSync(tmp).find((f) => f.endsWith(".tgz"));
   check(tarball, `packed ${tarball}`);
+
+  // The Rust core's package for this machine, from the binding built here (npm run rust), as
+  // CI makes each platform's (native.ts).
+  const native = makePackage(join(pkg, "../../rust/sapwood.node"), join(tmp, "native"));
+  check(existsSync(native), `packed ${packageOf(hostTarget())}`);
 
   step("Install into an empty folder");
   mkdirSync(proj, { recursive: true });
   sh("npm init -y", app);
-  sh(`npm install --no-audit --no-fund "${join(tmp, tarball!)}"`, app);
+  // First without the Rust core's package: what that says.
+  sh(`npm install --no-audit --no-fund --omit=optional "${join(tmp, tarball!)}"`, app);
+  const none = spawnSync("npx --no-install sapwood init --sample", { cwd: proj, shell: true, encoding: "utf8" });
+  check(none.status !== 0 && none.stderr.includes(`${packageOf(hostTarget())}) isn't installed`), "without the Rust core's package, says it isn't installed");
+  sh(`npm install --no-audit --no-fund "${native}"`, app);
+  check(existsSync(join(app, "node_modules", packageOf(hostTarget()), "sapwood.node")), "the Rust core's package is installed");
+  check(!existsSync(join(app, "node_modules/@thek42/sapwood/dist/sapwood.node")), "the Rust core isn't in Sapwood's own package");
   for (const bin of ["sapwood", "sapwood-server", "sapwood-mcp"]) {
     check(existsSync(join(app, "node_modules/.bin", bin)), `${bin} is linked`);
     check(run(bin, "--version", app).trim() === version, `${bin} --version gives ${version}`);

@@ -1,35 +1,34 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
-import { loadProject } from "../project/load.ts";
-import { exportJson } from "../export/json.ts";
-import { validate } from "../project/validate.ts";
-import { cloneDoc, docsEqual, liveIds, posIn } from "./doc.ts";
-import { applyOp, OpError, type Op } from "./ops.ts";
-import { Project } from "../project/project.ts";
-import { resolveSchema } from "../schema/resolve.ts";
-import { parseSchema } from "../schema/yaml.ts";
+import { describe, expect, it } from "vitest";
+import { OpError } from "./doc.ts";
+import { Project } from "../testing/project.ts";
+import type { RustDoc } from "../rust.ts";
+import type { Op } from "./ops.ts";
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const KRBSG_SCHEMA = fixture("schema.yaml");
 const KRBSG = fixture("project.yaml");
-const krbsg = () => loadProject(KRBSG_SCHEMA, KRBSG).project;
-const root = (p: Project) => JSON.parse(exportJson(p, { allowInvalid: true }).find((f) => f.path === "root.json")!.parts.join(""));
+const krbsg = () => Project.load(KRBSG_SCHEMA, KRBSG);
+const root = (p: Project) => JSON.parse(p.s.export({ allowInvalid: true }).find((f) => f.path === "root.json")!.parts.join(""));
+const validate = (p: Project) => p.s.validate();
+/** An op applied to a document: its inverse. */
+const applyOp = (doc: RustDoc, op: Op): Op[] => JSON.parse(doc.apply(JSON.stringify([op]))) as Op[];
 const text = (p: Project, sheet: string, a1: string) => {
   const v = p.engine.get(p.sheetId(sheet), a1);
   return v === null ? "" : String(v);
 };
 
 /** Apply an edit's inverse and check the document and the engine are as they were. */
-function expectUndoes(p: Project, edit: { inverse: Op[] }, before: ReturnType<typeof cloneDoc>, exportBefore: unknown) {
+function expectUndoes(p: Project, edit: { inverse: Op[] }, before: RustDoc, exportBefore: unknown) {
   p.apply(edit.inverse);
-  expect(docsEqual(p.doc, before)).toBe(true);
+  expect(p.state.same(before)).toBe(true);
   expect(root(p)).toEqual(exportBefore);
 }
 
 describe("edits are ops, and every op has an exact inverse", () => {
   it("setting a cell, including past the end of the sheet", () => {
     const p = krbsg();
-    const before = cloneDoc(p.doc);
+    const before = p.state;
     const exp = root(p);
     const s = p.sheetId("Weapons");
     const e = p.set(s, "H20", "far away");
@@ -55,7 +54,7 @@ describe("edits are ops, and every op has an exact inverse", () => {
   it("insert, delete and move rows and columns", () => {
     const p = krbsg();
     const s = p.sheetId("Sprites");
-    const before = cloneDoc(p.doc);
+    const before = p.state;
     const exp = root(p);
     const edits = [
       p.insert(s, "row", 3, 2),
@@ -68,7 +67,7 @@ describe("edits are ops, and every op has an exact inverse", () => {
       p.remove(s, "col", 3),
     ];
     for (const e of edits.reverse()) p.apply(e.inverse);
-    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(p.state.same(before)).toBe(true);
     expect(root(p)).toEqual(exp);
   });
 
@@ -99,7 +98,7 @@ describe("edits are ops, and every op has an exact inverse", () => {
   it("a failing op leaves everything as it was", () => {
     const p = krbsg();
     const s = p.sheetId("Sprites");
-    const before = cloneDoc(p.doc);
+    const before = p.state;
     const [r2, r3] = p.wb.sheet(s).rows.liveIds();
     const col = p.wb.sheet(s).cols.liveIds()[4]!;
     expect(() =>
@@ -109,8 +108,21 @@ describe("edits are ops, and every op has an exact inverse", () => {
         { kind: "delete", sheet: s, axis: "row", ids: [r3!] }, // already deleted
       ]),
     ).toThrow(OpError);
-    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(p.state.same(before)).toBe(true);
     expect(text(p, "Sprites", "E2")).toBe("40");
+  });
+
+  it("purges columns A and B only with every column after them, and brings them back", () => {
+    const doc = krbsg().state;
+    applyOp(doc, { kind: "createSheet", sheet: "new", name: "New", pack: "root", sheetKind: "data" });
+    const before = doc.fork();
+    const back = applyOp(doc, { kind: "insert", sheet: "new", axis: "col", after: null, ids: ["a", "b", "c"] });
+    const full = doc.fork();
+    for (const ids of [["a"], ["b"], ["a", "b"]]) expect(() => applyOp(doc, { kind: "purge", sheet: "new", axis: "col", ids })).toThrow(/columns A and B/);
+    const again = back.flatMap((op) => applyOp(doc, op));
+    expect(doc.same(before)).toBe(true);
+    for (const op of again) applyOp(doc, op);
+    expect(doc.same(full)).toBe(true);
   });
 
   it("purging rows or columns needs them empty", () => {
@@ -121,17 +133,17 @@ describe("edits are ops, and every op has an exact inverse", () => {
     const col = p.wb.sheet(s).cols.liveIds()[2]!;
     expect(() => p.apply([{ kind: "purge", sheet: s, axis: "col", ids: [col] }])).toThrow(new RegExp(`\|${col} is not empty`));
     // A column emptied (its cells cleared) can go; so can one just added.
-    const before = cloneDoc(p.doc);
-    const [fresh] = p.wb.sheet(s).cols.freshIds(1);
+    const before = p.state;
+    const fresh = "c-new";
     p.apply([{ kind: "insert", sheet: s, axis: "col", after: p.wb.sheet(s).cols.liveIds().at(-1)!, ids: [fresh!] }]);
     expect(() => p.apply([{ kind: "purge", sheet: s, axis: "col", ids: [fresh!] }])).not.toThrow();
-    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(p.state.same(before)).toBe(true);
   });
 
   it("formats are per cell, never validated, and undo exactly", () => {
     const p = krbsg();
     const s = p.sheetId("Sprites");
-    const before = cloneDoc(p.doc);
+    const before = p.state;
     const a = p.setFormat(s, "C2", { bold: true });
     const b = p.setFormat(s, "C2", { bold: true, fill: "#ffeeaa" });
     const [row, , col] = [p.wb.sheet(s).rows.idAt(2), 0, p.wb.sheet(s).cols.idAt(3)];
@@ -139,12 +151,12 @@ describe("edits are ops, and every op has an exact inverse", () => {
     p.apply(b.inverse);
     expect(p.format(s, row, col)).toEqual({ bold: true });
     p.apply(a.inverse);
-    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(p.state.same(before)).toBe(true);
   });
 
   it("sheets and packs: create, rename, move, and undo", () => {
     const p = krbsg();
-    const before = cloneDoc(p.doc);
+    const before = p.state;
     const ops: Op[] = [
       { kind: "createPack", pack: "pk1", name: "event", parent: "root" },
       { kind: "createSheet", sheet: "sx", name: "Halloween", pack: "pk1", sheetKind: "data" },
@@ -158,7 +170,7 @@ describe("edits are ops, and every op has an exact inverse", () => {
     expect(() => p.apply([{ kind: "createSheet", sheet: "sy", name: "guns", pack: "root", sheetKind: "data" }])).toThrow(/already a sheet/);
     expect(() => p.apply([{ kind: "removePack", pack: "root" }])).toThrow(/root/);
     p.apply(inv);
-    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(p.state.same(before)).toBe(true);
   });
 
   it("qualified sheet references use the pack's name, and survive renaming it", () => {
@@ -176,11 +188,11 @@ describe("edits are ops, and every op has an exact inverse", () => {
   it("layouts are ops", () => {
     const p = krbsg();
     const s = p.sheetId("Weapons");
-    const before = cloneDoc(p.doc);
+    const before = p.state;
     const e = p.setLayout(s, "Weapon", ["projectiles", "script", "damage", "cooldown"]);
     expect(root(p).types.Weapon.Blaster).toMatchObject({ damage: 0.5, cooldown: 1 });
     p.apply(e.inverse);
-    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(p.state.same(before)).toBe(true);
   });
 });
 
@@ -210,7 +222,7 @@ types:
   Weapon: { fields: { next: "struct<Link>", effects: "list<union<Effect>>", alts: "list<ref<Weapon>>" } }
   Config: { singleton: true, fields: { start: "ref<Weapon>", link: "struct<Link>" } }
 `;
-    const { project: p } = loadProject(schema, {
+    const p = Project.load(schema, {
       sheets: [
         {
           name: "W",
@@ -255,11 +267,11 @@ types:
   it("undoes exactly, even where a cell already held the new name", () => {
     const p = krbsg();
     p.set(p.sheetId("Enemies"), "E2", "bolt"); // already the new name
-    const before = cloneDoc(p.doc);
+    const before = p.state;
     const e = p.renameId("house", "bolt");
     expect(text(p, "PlayerShips", "D2")).toBe("bolt");
     p.apply(e.inverse);
-    expect(docsEqual(p.doc, before)).toBe(true);
+    expect(p.state.same(before)).toBe(true);
     expect(text(p, "Enemies", "E2")).toBe("bolt");
   });
 });
@@ -272,33 +284,35 @@ describe("a project rebuilt from its document is the same project", () => {
     p.remove(s, "row", 3);
     p.move(s, "row", 2, 1, 6);
     p.renameId("tex_ship", "tex_hero");
-    const q = Project.fromDoc(cloneDoc(p.doc));
-    expect(docsEqual(q.doc, p.doc)).toBe(true);
+    const q = Project.fromDoc(p.state);
+    expect(q.state.same(p.state)).toBe(true);
     expect(root(q)).toEqual(root(p));
     expect(validate(q).issues).toEqual(validate(p).issues);
     expect(q.engine.formula(s, "G6")).toBe("=E6*2");
-    expect(liveIds(q.doc.sheets.get(s)!.rows)).toEqual(liveIds(p.doc.sheets.get(s)!.rows));
+    expect(q.s.book.rows(s)).toEqual(p.s.book.rows(s));
   });
 
   it("ops replay onto a copy of the base to the same document", () => {
     const p = krbsg();
-    const base = cloneDoc(p.doc);
+    const base = p.state;
     const s = p.sheetId("Weapons");
     const ops = [p.set(s, "J9", "x"), p.insert(s, "row", 2), p.renameId("Blaster", "Pew")].flatMap((e) => e.ops);
-    const doc = cloneDoc(base);
+    const doc = base.fork();
     for (const op of ops) applyOp(doc, op);
-    expect(docsEqual(doc, p.doc)).toBe(true);
+    expect(doc.same(p.state)).toBe(true);
   });
 });
 
 describe("large edits", () => {
-  const schema = resolveSchema(parseSchema("types:\n  T:\n    fields: { n: float }\n").schema);
+  const schema = "types:\n  T:\n    fields: { n: float }\n";
 
   // Spreading this many row IDs or formula keys into one call (push(...xs),
   // splice(at, 0, ...xs)) overflowed the call stack, and the error came out as
-  // "purge: ... is not empty" (the next test). The engine benchmark loads 100k rows.
+  // "purge: ... is not empty" (the next test). The engine benchmark loads 100k rows. Most of
+  // its time is typing the 450k cells in, one at a time: 15 s here, three minutes on CI's
+  // Intel Macs.
   it("setRows loads 150k rows past the end of a sheet", () => {
-    const p = new Project(schema);
+    const p = Project.empty(schema);
     const s = p.addSheet("S");
     const rows = [["T", "a", "1"]];
     for (let i = 1; i < 150_000; i++) rows.push(["T", `t${i}`, '=ENTITY("a").n*2']);
@@ -306,55 +320,5 @@ describe("large edits", () => {
     expect(p.engine.get(s, "C150000")).toBe(2);
     p.set(s, "C1", "5");
     expect(p.engine.get(s, "C150000")).toBe(10);
-  }, 60_000);
-
-  it("an edit whose recalculation throws is taken back, and that error is the one thrown", () => {
-    const p = new Project(schema);
-    const s = p.addSheet("S");
-    p.setRows(s, [["T", "a", "1"], ["T", "b", "=ENTITY(\"a\").n+1"]]);
-    const before = cloneDoc(p.doc);
-    const exportBefore = root(p);
-    const boom = new RangeError("Maximum call stack size exceeded");
-    // The recalculation that ends the batch: after every op is in.
-    const flush = vi.spyOn(p.engine as unknown as { flush(): void }, "flush").mockImplementationOnce(() => {
-      throw boom;
-    });
-    // Rows 3 and 4 are past the end, so the edit appends them first.
-    expect(() => p.setRows(s, [["T", "c", "2"], ["T", "d", "=ENTITY(\"c\").n"]], 3)).toThrow(boom);
-    flush.mockRestore();
-    expect(docsEqual(p.doc, before)).toBe(true);
-    expect(root(p)).toEqual(exportBefore);
-    expect(p.engine.get(s, "C2")).toBe(2);
-    // And the project still takes edits.
-    p.setRows(s, [["T", "c", "2"]], 3);
-    expect(p.engine.get(s, "B3")).toBe("c");
-  });
-});
-
-describe("a copy of a document shares each sheet's index of rows until either side changes it", () => {
-  it("both sides find every row where it is, after each changes its rows its own way", () => {
-    const doc = cloneDoc(krbsg().doc);
-    const [sheet, s] = [...doc.sheets].find(([, x]) => x.rows.order.length > 5)!;
-    const check = (d: typeof doc) => {
-      const a = d.sheets.get(sheet)!.rows;
-      a.order.forEach((id, i) => expect(posIn(a, id)).toBe(i));
-    };
-    check(doc); // the index made
-    const copy = cloneDoc(doc);
-    const ids = s.rows.order;
-    // Each side: rows in, out and moved, at different places.
-    applyOp(copy, { kind: "insert", sheet, axis: "row", after: ids[1]!, ids: ["c1", "c2"] });
-    check(copy);
-    check(doc);
-    applyOp(doc, { kind: "insert", sheet, axis: "row", after: null, ids: ["d1"] });
-    applyOp(copy, { kind: "purge", sheet, axis: "row", ids: ["c1"] });
-    check(doc);
-    check(copy);
-    const again = cloneDoc(copy);
-    applyOp(again, { kind: "move", sheet, axis: "row", after: null, ids: [again.sheets.get(sheet)!.rows.order.at(-1)!] });
-    applyOp(copy, { kind: "insert", sheet, axis: "row", after: "c2", ids: ["c3"] });
-    for (const d of [doc, copy, again]) check(d);
-    expect(doc.sheets.get(sheet)!.rows.order).not.toContain("c2");
-    expect(copy.sheets.get(sheet)!.rows.order).not.toContain("d1");
-  });
+  }, 600_000);
 });

@@ -3,8 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { docFromJson, docToJson, docsEqual } from "../ops/doc.ts";
-import { ApiError, Sapwood, type ApiErrorCode } from "./sapwood.ts";
-import { basisOf } from "../project/translations.ts";
+import { ApiError, Sapwood, type ApiErrorCode } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:
@@ -237,12 +236,6 @@ describe("reading as a locale sees it", () => {
   });
 });
 
-describe("stale marks' hash", () => {
-  it("is fixed: other implementations must compute the same", () => {
-    expect([basisOf(""), basisOf("Sword"), basisOf("Épée 🗡")]).toEqual(["488bdcb81aee8d83", "adb98379131d71b8", "19d67c12a983825f"]);
-  });
-});
-
 describe("forms", () => {
   it("show each localized field's translations, one per other locale, stale ones marked", () => {
     const s = load();
@@ -318,11 +311,19 @@ describe("files for translators", () => {
   it("are previewed without writing: the same report as the import's", () => {
     const s = ready();
     const text = s.translations("fr").replace(/(Weapon,bow,displayName,Bow,)/, "$1Arc");
-    const before = docToJson(s.project.doc);
+    const before = docToJson(s.doc);
     const preview = s.previewTranslations("fr", text);
-    expect(docsEqual(docFromJson(before), s.project.doc)).toBe(true);
+    expect(docsEqual(docFromJson(before), s.doc)).toBe(true);
     expect(preview).toEqual(s.importTranslations("fr", text).report);
     expect(preview.applied).toBe(1);
+  });
+
+  it("are previewed into a locale that has no column yet", () => {
+    const s = ready();
+    const text = s.translations("de").replace(/(Weapon,bow,displayName,Bow,)/, "$1Bogen");
+    const before = docToJson(s.doc);
+    expect(s.previewTranslations("de", text).applied).toBe(1);
+    expect(docsEqual(docFromJson(before), s.doc)).toBe(true);
   });
 
   it("skip lines naming no entity or a field that isn't localized", () => {

@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import { RustSapwood, rustProjectDoc } from "@thek42/sapwood-core/node";
 import { run } from "@thek42/sapwood-cli";
-import { saveProjectFile } from "@thek42/sapwood-cli/store";
+import { rustCore, saveProjectFile } from "@thek42/sapwood-cli/store";
 import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
 import { connect, createServer, type ConnectOptions, type McpIo } from "./mcp.ts";
 
@@ -21,6 +21,9 @@ types:
     singleton: true
     fields: { lives: int }
 `;
+/** A new project, by the Rust core, as `init` makes one. */
+const load = (schema: string, def: string) => new RustSapwood(rustCore(), rustProjectDoc(rustCore(), schema, def));
+
 const PROJECT = `
 sheets:
   - name: Weapons
@@ -70,7 +73,7 @@ describe("the MCP server, on a local project file", () => {
   const local = async () => {
     const dir = tempDir();
     const file = join(dir, "sapwood.json");
-    saveProjectFile(file, Sapwood.load(SCHEMA, PROJECT));
+    saveProjectFile(file, load(SCHEMA, PROJECT));
     // Found from a folder below, as the CLI finds it.
     return { file, ...(await llm({}, { cwd: dir, env: { SAPWOOD_CONFIG: join(dir, "none.json") } })) };
   };
@@ -79,7 +82,7 @@ describe("the MCP server, on a local project file", () => {
     const dir = tempDir();
     const file = join(dir, "sapwood.json");
     const schema = `dimensions:\n  locale: { values: [en, fr, fr-CA], base: en, fallback: { fr-CA: fr } }\n${SCHEMA.replace("speed: float", "speed: float, label: { type: string, varies: [locale] }")}`;
-    saveProjectFile(file, Sapwood.load(schema, PROJECT));
+    saveProjectFile(file, load(schema, PROJECT));
     const { call, json, instructions } = await llm({}, { cwd: dir, env: { SAPWOOD_CONFIG: join(dir, "none.json") } });
     expect(instructions).toContain('"displayName@fr"');
     expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { label: "Arrow", "label@fr": "Flèche" } }] })).error).toBe(false);
@@ -89,7 +92,7 @@ describe("the MCP server, on a local project file", () => {
     expect((await json("get", { id: "a1" })).$stale).toBeUndefined();
     expect(await json("get", { id: "a1", locale: "fr-CA" })).toMatchObject({ label: "Flèche", $locale: "fr-CA" });
     expect(await json("query", { type: "Ammo", locale: "fr", where: ["label=Flèche"], idsOnly: true })).toEqual(["a1"]);
-    const back = Sapwood.load(schema, PROJECT);
+    const back = load(schema, PROJECT);
     back.set("a1", { label: "Long arrow" });
     const returned = back.translations("fr", { todo: true }).replace(",Long arrow,,new,", ",Long arrow,Flèche longue,new,");
     expect((await call("patch", { patches: [{ op: "importTranslations", locale: "fr", text: returned }] })).error).toBe(false);
@@ -99,7 +102,7 @@ describe("the MCP server, on a local project file", () => {
   it("reads as a variant sees it", async () => {
     const dir = tempDir();
     const file = join(dir, "sapwood.json");
-    saveProjectFile(file, Sapwood.load(`dimensions:\n  platform: { values: [ios, android] }\n${SCHEMA}`, PROJECT));
+    saveProjectFile(file, load(`dimensions:\n  platform: { values: [ios, android] }\n${SCHEMA}`, PROJECT));
     const { call, json } = await llm({}, { cwd: dir, env: { SAPWOOD_CONFIG: join(dir, "none.json") } });
     expect((await call("patch", { patches: [{ op: "set", id: "a1", fields: { "speed@ios": 950 } }] })).error).toBe(false);
     expect(await json("get", { id: "a1", variant: "ios" })).toMatchObject({ speed: 950, $variant: { platform: "ios" } });
@@ -259,7 +262,7 @@ describe("the MCP server, on a server", () => {
     const repo = new Repo(db);
     const auth = new Auth(db);
     auth.addUser("bob", "editor", "test");
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "bob");
+    repo.init(load(SCHEMA, PROJECT).state, "bob");
     const app = createApp(repo, auth);
     const fetch = async (url: string, init?: RequestInit) => app.request(url, init);
     const dir = tempDir();

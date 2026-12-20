@@ -7,11 +7,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./node": "./src/node.ts"
+    "./node": "./src/node.ts",
+    "./wasm": "./src/wasm.ts"
   },
   "dependencies": {
-    "@formulajs/formulajs": "^4.6.1",
-    "jstat": "^1.9.6",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

@@ -92,7 +92,7 @@ export class Axis {
   purgeIds(ids: readonly string[]): void {
     this.shifts++;
     if (ids.length <= 16) {
-      for (const id of ids) {
+      for (const id of new Set(ids)) {
         const i = this.indexOf(id);
         if (i < 0) continue;
         this.ids.splice(i, 1);

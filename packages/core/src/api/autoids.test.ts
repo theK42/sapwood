@@ -3,7 +3,7 @@
 // in sheet order.
 
 import { describe, expect, it } from "vitest";
-import { ApiError, Sapwood } from "./sapwood.ts";
+import { ApiError, Sapwood } from "../testing/sapwood.ts";
 import { exportText, type ExportFile } from "../export/json.ts";
 import type { TransformInput } from "../export/plugins.ts";
 
@@ -36,21 +36,33 @@ const issues = (s: Sapwood, code?: string) => s.validate().issues.filter((i) => 
 const json = (files: ExportFile[], path: string) => JSON.parse(exportText(files.find((f) => f.path === path)!));
 
 describe("ids: auto", () => {
+  it("making a sheet of one column, its type's, makes no column past it", () => {
+    // Column A holds the type, and there's no ID column: reading what's in column B mustn't make one.
+    const s = Sapwood.load("types:\n  Drop:\n    ids: auto\n    fields: { n: int }", { packs: [{ name: "dlc" }], sheets: [{ name: "Drops", rows: [["Drop", "", 1]] }] });
+    s.create("Drop", {}, { pack: "dlc" });
+    const sheet = () => [...s.doc.sheets.values()].find((x) => x.pack === "dlc")!;
+    expect(sheet().cols.order).toHaveLength(1);
+    // So the next column made there is the second ID, as a project read from the document makes it.
+    s.set(s.query("Drop", { pack: "dlc" })[0]!.$id, { n: 4 });
+    const fresh = Sapwood.fromDoc(s.state);
+    fresh.set(fresh.query("Drop", { pack: "dlc" })[0]!.$id, { n: 5 });
+    expect(sheet().cols.order).toEqual(fresh.doc.sheets.get(sheet().id)!.cols.order);
+    expect(sheet().cols.order[1]).toBe(`${sheet().id}c2`);
+  });
+
   it("is written and read back, and checked", () => {
     const yaml = load("sheets").schemaYaml();
     expect(yaml).toMatch(/\n  Step:\n    id: \w+\n    ids: auto\n    split: sheets\n/);
     expect(Sapwood.load(yaml, { sheets: [] }).schemaYaml()).toBe(yaml);
-    const bad = Sapwood.load(
-      `types:
+    const text = `types:
   A: { singleton: true, ids: auto, fields: { x: int } }
   B: { ids: auto, idPattern: identifier, fields: { x: int } }
   C: { ids: some, split: sheets, fields: { x: int } }
-  D: { split: lots, fields: { a: ref<B>, b: "list<ref<B>>" } }`,
-      { sheets: [] },
-    );
+  D: { split: lots, fields: { a: ref<B>, b: "list<ref<B>>" } }`;
+    // What doesn't read is refused as the text is read; what reads but doesn't fit, flagged on the project too.
+    expect(() => Sapwood.loadChecked(text, { sheets: [] })).toThrow(/types\.C\.ids: "ids" is auto \(rows have no IDs to type\), or left out[\s\S]*types\.D\.split: "split" is sheets/);
+    const bad = Sapwood.load(text, { sheets: [] });
     expect(issues(bad, "schema").map((i) => i.message)).toEqual([
-      'types.C.ids: "ids" is auto (rows have no IDs to type), or left out',
-      'types.D.split: "split" is sheets (several sheets of one pack) or packs (any sheets)',
       expect.stringMatching(/^types\.D\.fields\.a\.type: "B" has automatic IDs, and refs can't point at it/),
       expect.stringMatching(/^types\.D\.fields\.b\.type: "B" has automatic IDs/),
       "types.A.ids: A singleton has no ID",
@@ -99,6 +111,12 @@ describe("ids: auto", () => {
     const id = s.query("Step")[0]!.$id;
     s.create("Any", { $id: "a", to: id });
     expect(issues(s, "ref.auto").map((i) => i.message)).toEqual([`to: "${id}" is a Step, whose IDs are automatic: nothing can refer to it`]);
+  });
+
+  it("is offered another pack than its own to move to", () => {
+    const s = load();
+    const id = s.query("Step")[0]!.$id;
+    expect(s.reviewMove([id], null)).toMatchObject({ pack: "dlc", error: null });
   });
 
   it("is an error split over sheets, unless the type says it may be", () => {

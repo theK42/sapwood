@@ -3,7 +3,7 @@
 // Issues that aren't on any sheet, such as a missing required singleton field, are the
 // project's own.
 
-import { rootPack, type Doc, type Issue, type SheetDoc } from "@thek42/sapwood-core";
+import { rootPack, type Doc, type SheetDoc } from "@thek42/sapwood-core";
 import type { Outline } from "./view.ts";
 
 export interface Counts {
@@ -30,21 +30,6 @@ export interface Tree {
   root: PackNode;
   /** Issues on no sheet. */
   project: Counts;
-}
-
-export function packTree(doc: Doc, issues: readonly Issue[]): Tree {
-  const bySheet = new Map<string, Counts>();
-  const project: Counts = { errors: 0, warnings: 0 };
-  for (const i of issues) {
-    let c = project;
-    if (i.at && doc.sheets.has(i.at.sheet)) {
-      c = bySheet.get(i.at.sheet) ?? { errors: 0, warnings: 0 };
-      bySheet.set(i.at.sheet, c);
-    }
-    if (i.level === "error") c.errors++;
-    else c.warnings++;
-  }
-  return treeOf(doc, (id) => bySheet.get(id) ?? { errors: 0, warnings: 0 }, project, (s) => s.rows.order.length - s.rows.dead.size);
 }
 
 /** The tree from an outline (DESIGN §12.4 step 5): its counts, and rows by sheet. No counts while a long validation is under way. */

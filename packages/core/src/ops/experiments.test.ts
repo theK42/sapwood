@@ -3,10 +3,10 @@
 import { describe, expect, it } from "vitest";
 import { cloneDoc, docFromJson, docsEqual, docToJson, emptyDoc, type Doc } from "./doc.ts";
 import { docFromLines, docLines } from "./doclines.ts";
-import { checkOps } from "./check.ts";
-import { applyOp, type Op } from "./ops.ts";
+import type { Op } from "./ops.ts";
 import { emptySchema } from "../schema/model.ts";
-import { Project } from "../project/project.ts";
+import { applyOp } from "../testing/docs.ts";
+import { Project } from "../testing/project.ts";
 
 const make: Op = { kind: "createExperiment", experiment: "x1", name: "priceTest", state: "draft", arms: [{ id: "x1a1", name: "cheap" }, { id: "x1a2", name: "pricey" }] };
 const armSheet: Op = { kind: "createSheet", sheet: "s9", name: "Weapons", pack: "x1a1", sheetKind: "arm" };
@@ -19,7 +19,6 @@ function run(doc: Doc, ...ops: Op[]): void {
     const again = cloneDoc(doc);
     for (const b of back) applyOp(again, b);
     expect(docsEqual(again, before)).toBe(true);
-    for (const o of checkOps([op])) expect(o).toEqual(op); // they come through the HTTP check as they are
   }
 }
 
@@ -78,7 +77,6 @@ describe("experiments in the document", () => {
     expect(String(p.engine.get(base, "A2"))).toMatch(/REF/);
     // Removing the experiment takes its arm out of what formulas can reach.
     p.apply([{ kind: "removeSheet", sheet: "s9" }, { kind: "removeExperiment", experiment: "x1" }]);
-    expect(p.wb.projectPacks().map((x) => x.id)).toEqual(["root"]);
     expect(p.wb.packs.has("x1a1")).toBe(false);
   });
 });

@@ -11,7 +11,7 @@
 // once, the rows a window at a time as they're shown (core's api/entities.ts works both out,
 // here or on the server). Edits go as `sheet` patches, one per home sheet, as one change.
 
-import { numberToCol, type Patch, type Project, type RowId, type RowJson, type SheetId, type TypeRowJson, type TypeViewJson } from "@thek42/sapwood-core";
+import { numberToCol, type Patch, type Shape, type RowId, type RowJson, type SheetId, type TypeRowJson, type TypeViewJson } from "@thek42/sapwood-core";
 import { SheetGrid, type CellView } from "./grid.ts";
 import type { RefTarget } from "./suggest.ts";
 import { ROWS_CHUNK, type Reads, type SheetRows } from "./view.ts";
@@ -50,7 +50,7 @@ class HomeRows implements SheetRows {
 
 export class TypeGrid {
   /** The project's outline: schema, packs, sheets, layouts. */
-  readonly project: Project;
+  readonly project: Shape;
   readonly type: string;
   private view: TypeViewJson;
   private readonly reads: Reads;
@@ -62,7 +62,7 @@ export class TypeGrid {
   private grids = new Map<SheetId, { grid: SheetGrid; rows: HomeRows }>();
   private colsBySheet = new Map<SheetId, Record<string, number>>();
 
-  constructor(project: Project, view: TypeViewJson, reads: Reads, changed: () => void) {
+  constructor(project: Shape, view: TypeViewJson, reads: Reads, changed: () => void) {
     this.project = project;
     this.type = view.type;
     this.view = view;
@@ -72,8 +72,8 @@ export class TypeGrid {
   }
 
   /** The view read again (the project changed): rows are read again as they're shown, the old ones showing meanwhile. */
-  refresh(project: Project, view: TypeViewJson): void {
-    (this as { project: Project }).project = project;
+  refresh(project: Shape, view: TypeViewJson): void {
+    (this as { project: Shape }).project = project;
     this.view = view;
     this.gen++;
     this.grids.clear();

@@ -102,16 +102,16 @@ Excel 365 spills these into one result per cell instead, as Sapwood does only in
 ## Where they come from
 
 - **Our own** ([functions.ts](../packages/core/src/formula/functions.ts)): the aggregates, logic (`AND`, `OR`, `XOR`), text, lookups (`COUNTIF`, `SUMIF`, `AVERAGEIF`, `COUNTIFS`, `SUMIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`, `INDEX`, `LOOKUP`, `XLOOKUP`, `XMATCH`, `ADDRESS`, `SUBTOTAL`), and anything that needs references or evaluates lazily (`IF`, `CHOOSE`, `SWITCH`, `IFERROR`), and formula and sheet info (`FORMULATEXT`, `ISFORMULA`, `ISREF`, `AREAS`, `SHEET`, `SHEETS`).
-- **Dates and times** ([dates.ts](../packages/core/src/formula/dates.ts)): `DATE`, `DATEVALUE`, `TIME`, `TIMEVALUE`, `YEAR`…`SECOND`, `WEEKDAY`, `WEEKNUM`, `ISOWEEKNUM`, `EDATE`, `EOMONTH`, `DAYS`, `DAYS360`, `DATEDIF`, `YEARFRAC`, `NETWORKDAYS(.INTL)` and `WORKDAY(.INTL)`. They're written on UTC serial numbers, because formula.js's use the machine's time zone. Dates and durations in formulas, including duration literals like `=cooldown > 30s`, are described in DESIGN §5.3.
-- **Statistics written on jStat** ([stats.ts](../packages/core/src/formula/stats.ts)): the t, χ², F, Poisson, negative binomial, hypergeometric and beta distributions, percentiles and quartiles, `TRIMMEAN`, `MODE.SNGL`, `ERF`, `CHISQ.TEST`, `F.TEST`, `Z.TEST`, `BESSELI`, `COMBINA`, `MULTINOMIAL`, `SERIESSUM`, `BINOM.DIST.RANGE` and the `BESSEL` functions. formula.js got these wrong for some valid inputs.
+- **Dates and times** ([dates.ts](../packages/core/src/formula/dates.ts)): `DATE`, `DATEVALUE`, `TIME`, `TIMEVALUE`, `YEAR`…`SECOND`, `WEEKDAY`, `WEEKNUM`, `ISOWEEKNUM`, `EDATE`, `EOMONTH`, `DAYS`, `DAYS360`, `DATEDIF`, `YEARFRAC`, `NETWORKDAYS(.INTL)` and `WORKDAY(.INTL)`. They're written on UTC serial numbers, never in the machine's time zone: the same formula would give another day on another machine. Dates and durations in formulas, including duration literals like `=cooldown > 30s`, are described in DESIGN §5.3.
+- **Statistics, partly on jStat** ([stats.ts](../packages/core/src/formula/stats.ts)): the t, χ², F, Poisson, negative binomial, hypergeometric and beta distributions, percentiles and quartiles, `TRIMMEAN`, `MODE.SNGL`, `ERF`, `CHISQ.TEST`, `F.TEST`, `Z.TEST`, `BESSELI`, `COMBINA`, `MULTINOMIAL`, `SERIESSUM`, `BINOM.DIST.RANGE` and the `BESSEL` functions.
 - **Complex numbers** ([complex.ts](../packages/core/src/formula/complex.ts)): `COMPLEX` and every `IM*` function, written in Excel's form (`"3-4i"`, `"1-i"`, `"2.5j"`), to 15 digits.
 - **Money** ([finance.ts](../packages/core/src/formula/finance.ts)): `RATE`, `IRR`, `MIRR`, `XNPV`, `XIRR`, `FVSCHEDULE`, `DOLLARDE` and `DOLLARFR`; depreciation (`DB`, `DDB`, `SYD`, `VDB`); and securities on dates, on UTC serial numbers: coupon bonds (`PRICE`, `YIELD`, `DURATION`, `MDURATION`, `ACCRINT`, and the coupon dates `COUPPCD`, `COUPNCD`, `COUPNUM`, `COUPDAYBS`, `COUPDAYS`, `COUPDAYSNC`), securities paying at maturity (`PRICEMAT`, `YIELDMAT`, `ACCRINTM`), and discounted ones (`DISC`, `PRICEDISC`, `YIELDDISC`, `INTRATE`, `RECEIVED`, `TBILLEQ`, `TBILLPRICE`, `TBILLYIELD`).
 - **Arrays and some text** ([arrays.ts](../packages/core/src/formula/arrays.ts)): `MMULT`, `FREQUENCY`, `LINEST` and `LOGEST` (with their statistics), `CHOOSECOLS`, `CHOOSEROWS`, `UNIQUE`, `SEQUENCE`, `FILTER`, `SORTBY`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `MDETERM`, `MINVERSE`, `PERCENTOF`, `TRIMRANGE`, `DOLLAR`, `FIXED`, `NUMBERVALUE` and `ERROR.TYPE`.
 - **The LAMBDA functions** ([lambda.ts](../packages/core/src/formula/lambda.ts)): `MAP`, `REDUCE`, `SCAN`, `BYROW`, `BYCOL` and `MAKEARRAY`. `LET`, `LAMBDA` and `ISOMITTED` need the names in scope, so the engine evaluates them itself.
 - **Newer text** ([text.ts](../packages/core/src/formula/text.ts)): `TEXTBEFORE`, `TEXTAFTER`, `TEXTSPLIT`, `REGEXTEST`, `REGEXEXTRACT`, `REGEXREPLACE`, `ARRAYTOTEXT`, `VALUETOTEXT`, `ENCODEURL` and `HYPERLINK` (which shows its name: a cell can't link anywhere). The `REGEX` functions use JavaScript's regular expressions, which are close to Excel's PCRE2 but not the same in every detail.
-- **The rest, from [formula.js](https://github.com/formulajs/formulajs)** (MIT), through an adapter ([library.ts](../packages/core/src/formula/library.ts)). formula.js is close to Excel but not exact, so the adapter applies Excel's rules on the way in:
-  - **Argument counts:** from IronCalc's table, in [library-arity.ts](../packages/core/src/formula/library-arity.ts). formula.js doesn't check them, so `REPT()` would give `""` rather than an error.
-  - **Lists of numbers:** from a range, blanks, text and TRUE/FALSE are skipped; typed into the arguments, they're converted. formula.js counted them as 0.
+- **The rest** ([maths.ts](../packages/core/src/formula/maths.ts), [convert.ts](../packages/core/src/formula/convert.ts), [database.ts](../packages/core/src/formula/database.ts), and the files above): rounding, trigonometry, number bases, combinatorics, `CONVERT`, the D functions and the older statistics. They came from formula.js until December 2026. It was wrong for too many valid inputs, so it's gone. [args.ts](../packages/core/src/formula/args.ts) reads their arguments by Excel's rules:
+  - **Argument counts:** from IronCalc's table, in [library-arity.ts](../packages/core/src/formula/library-arity.ts).
+  - **Lists of numbers:** from a range, blanks, text and TRUE/FALSE are skipped; typed into the arguments, they're converted.
   - **Text arguments:** a number is turned into text (`CODE(5)`).
   - **Array arguments:** a single value is a 1×1 array.
   - **Whole-number arguments:** truncated (`COMBIN(4, 1.5)` is `COMBIN(4, 1)`).
@@ -137,7 +137,6 @@ A function left out on purpose gives `#NAME?` with the reason, in the formula ba
 
 - **`ROW` and `COLUMN` of a range** in array mode give its first row or column, where Excel gives one for each.
 - **An argument left out in the middle** of the older statistics and ToolPak functions (`GCD(7,)`, `MROUND(2,)`) reads as 0. Excel's documentation doesn't say what it does there.
-- **The database functions** (`DSUM`, `DMIN`, ...) don't follow Excel for criteria ranges that aren't laid out as a header row with conditions under it.
 
 ## TEXT's formats
 
@@ -176,7 +175,7 @@ Where Excel's documentation gives an error for an input, so do these, even where
 - **TRUE and FALSE:** Excel's own functions read a typed TRUE as 1 (`ABS(TRUE)` is 1). The ones that came from its Analysis ToolPak don't: `QUOTIENT`, `MROUND`, `GCD`, `EFFECT`, `ERF`, the `BESSEL`, `IM` and `BIN2`/`HEX2`/`DEC2` families, `ISEVEN`, the T-bill and discount securities, `XNPV`, `WORKDAY`, `YEARFRAC` and the rest give `#VALUE!`, as in Excel.
 - **Size:** an array is at most a million cells (`MUNIT`, `EXPAND`, `SEQUENCE`, `MAKEARRAY`), and text at most 32,767 characters (`REPT`), as a cell holds in Excel.
 
-`COUNTIFS`, `SUMIFS`, `AVERAGEIFS`, `MAXIFS` and `MINIFS` are written here, on `COUNTIF`'s criteria: formula.js's counted TRUE and blanks as numbers and missed blank cells.
+`COUNTIFS`, `SUMIFS`, `AVERAGEIFS`, `MAXIFS` and `MINIFS` are written on `COUNTIF`'s criteria.
 
 ## Precision
 
@@ -201,7 +200,7 @@ POOL=num SHOW=5 node packages/core/bench/library.oracle.ts 400
 POOL=fin node packages/core/bench/library.oracle.ts 300 XIRR DDB
 ```
 
-To make a held-back function available: fix it in library.ts (or write it by hand), take it off `NOT_YET`, and run the oracle until it's clean. After a formula.js or IronCalc update, regenerate the argument counts with `node packages/core/bench/library.arity.ts`.
+After changing a function, run the oracle until it's clean. After an IronCalc update, regenerate the argument counts with `node packages/core/bench/library.arity.ts`.
 
 ## The full list
 

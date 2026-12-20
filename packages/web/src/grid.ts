@@ -6,11 +6,12 @@
 // rows or columns up to it first, in the same change.
 
 import {
-  ApiError, canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, fullLayout, listText, numberToCol, OpError, Sapwood, sheetLayout, validate,
-  type CellEdit, type ColId, type FieldColumns, type FieldDef, type Format, type Issue, type Op, type Project, type Rect, type RowClass, type RowId, type RowIssue, type SheetEdit, type SheetId,
+  canSplit, canSpread, classify, columnSpecs, defaultSpecs, fieldColumns, fullLayout, listText, numberToCol, sheetLayout,
+  type ColId, type FieldColumns, type FieldDef, type Format, type Issue, type Shape, type RowClass, type RowId, type RowIssue, type SheetId,
 } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/wasm";
 import { inPanel, summary, type CellField } from "./panel.ts";
-import { LocalRows, type SheetRows } from "./view.ts";
+import type { SheetRows } from "./view.ts";
 import { refTarget, type RefTarget } from "./suggest.ts";
 
 /** Empty rows and columns shown past the sheet's end. */
@@ -38,64 +39,48 @@ export interface CellView {
 }
 
 export type { CellEdit, Rect } from "@thek42/sapwood-core";
-export { listText, seriesIn } from "@thek42/sapwood-core";
+export { listText } from "@thek42/sapwood-core";
 
 export type Axis = "row" | "col";
 
 const EMPTY: CellView = { text: "", input: "", formula: false, number: false, error: false, format: null, issue: null };
 
-/** Where a grid reads its rows from, when not from the whole project (DESIGN §12.4 step 5). */
+/** Where a grid reads its rows from (DESIGN §12.4 step 5): its source's. */
 export interface GridFrom {
   rows: SheetRows;
   /** The sheet's [errors, warnings]; null while a long validation is under way. */
   counts: readonly [number, number] | null;
-  /** The whole project, when it's held here: edits, and what reads across rows. */
-  whole: Project | null;
+  /** The whole project, when it's held here: what reads across rows. */
+  whole: Served | null;
 }
 
 /** A shown issue, as a row read gives it. */
 const issueOf = (i: RowIssue): Issue => ({ level: i.level, code: i.code, message: i.message });
 
 export class SheetGrid {
-  /** The whole project, or (a server source) the project without its rows: schema, packs, sheets, layouts. */
-  readonly project: Project;
+  /** The project without its rows: schema, packs, sheets, layouts. */
+  readonly project: Shape;
   readonly sheet: SheetId;
   /** The whole project, when it's held here; null when rows are read through the server. */
-  readonly whole: Project | null;
+  readonly whole: Served | null;
   private readonly data: SheetRows;
-  private readonly given: readonly [number, number] | null | undefined;
+  private readonly given: readonly [number, number] | null;
   private colIds: readonly ColId[];
   private specs = new Map<string, Map<ColId, string>>();
   private classes = new Map<number, RowClass>();
 
-  constructor(project: Project, sheet: SheetId, from?: GridFrom) {
+  constructor(project: Shape, sheet: SheetId, from: GridFrom) {
     this.project = project;
     this.sheet = sheet;
-    this.whole = from ? from.whole : project;
-    this.data = from?.rows ?? new LocalRows(project, sheet);
-    this.given = from?.counts;
+    this.whole = from.whole;
+    this.data = from.rows;
+    this.given = from.counts;
     this.colIds = project.wb.sheet(sheet).cols.liveIds();
-  }
-
-  /** The rows, from the whole project: for edits, which need it. */
-  private get rowIds(): readonly RowId[] {
-    return this.editable().wb.sheet(this.sheet).rows.liveIds();
-  }
-
-  /** The whole project, to edit; refused when rows are read through the server. */
-  private editable(): Project {
-    if (!this.whole) throw new OpError("This project is read through the server: it can't be edited here yet");
-    return this.whole;
   }
 
   /** How many issues on this sheet; null while a long validation is under way. */
   get counts(): readonly [number, number] | null {
-    if (this.given !== undefined) return this.given;
-    const v = validate(this.project);
-    let e = 0;
-    let w = 0;
-    for (const i of v.issues) if (i.at?.sheet === this.sheet) i.level === "error" ? e++ : w++;
-    return [e, w];
+    return this.given;
   }
   get errors(): number {
     return this.counts?.[0] ?? 0;
@@ -228,26 +213,17 @@ export class SheetGrid {
     const name = /^[A-Za-z_]\w*/.exec(spec)?.[0];
     const def = name === undefined ? undefined : t.fieldByName.get(name)?.def;
     if (!def) return null;
+    // The longest list any of the type's entities on the sheet has in it: commented out too.
     let longest = 0;
-    for (const e of this.project.project().entities)
-      if (e.type === type && e.at.sheet === this.sheet) {
-        const v = e.fields.get(def.name)?.value;
+    const sheetName = this.project.wb.sheet(this.sheet).name;
+    for (const e of this.whole.query(type, { inactive: true }))
+      if (e.$sheet === sheetName) {
+        const f = e[def.name] as unknown;
+        const v = f !== null && typeof f === "object" && !Array.isArray(f) && "$value" in f ? (f as { $value: unknown }).$value : f;
         if (Array.isArray(v)) longest = Math.max(longest, v.length);
       }
     const form = fieldColumns(sheetLayout(this.project.schema, this.project.doc.sheets.get(this.sheet)!, type), def.id);
     return { type, field: def.name, form, split: canSplit(this.project.schema, def), spread: canSpread(def), longest };
-  }
-
-  /** Change how a field sits in the columns, moving every row's value (Sapwood.setColumns). */
-  setColumns(type: string, field: string, to: FieldColumns): { ops: Op[] } {
-    this.editable();
-    const s = this.project.wb.sheet(this.sheet);
-    try {
-      return new Sapwood(this.project).setColumns(s.name, type, field, to, { pack: this.project.wb.packName(s.pack) });
-    } catch (e) {
-      if (e instanceof ApiError) throw new OpError(e.message); // the session says why
-      throw e;
-    }
   }
 
   /** The row is marked "don't suggest moving" (DESIGN §7.4). */
@@ -266,18 +242,6 @@ export class SheetGrid {
       mark: `new in ${where}`,
       tip: `${base} is an entity of its own that exists only for ${where}. To override another entity there instead, use its ID before the @.`,
     };
-  }
-
-  /** Mark entities "don't suggest moving", or clear the mark. */
-  keepHere(ids: readonly string[], on: boolean): { ops: Op[] } {
-    this.editable();
-    const s = new Sapwood(this.project);
-    try {
-      return { ops: ids.flatMap((id) => s.set(id, { $keepHere: on }).ops) };
-    } catch (e) {
-      if (e instanceof ApiError) throw new OpError(e.message);
-      throw e;
-    }
   }
 
   /** A column's stable ID, or undefined past the sheet's last column. */
@@ -411,27 +375,6 @@ export class SheetGrid {
     return `${numberToCol(col + 1)}${row + 1}`;
   }
 
-  /**
-   * A grid edit, on the whole project, as the server runs a `sheet` patch: core's editor, then
-   * what a change brings along (a translation's basis, an override's, a type's columns, an
-   * entity's override rows commented out with it). The ops, for the task.
-   */
-  private run(edit: SheetEdit): { ops: Op[] } {
-    const p = this.editable();
-    const s = p.wb.sheet(this.sheet);
-    try {
-      return { ops: new Sapwood(p).editSheet(s.name, edit, { pack: p.wb.packName(s.pack) }).ops };
-    } catch (e) {
-      if (e instanceof ApiError) throw new OpError(e.message); // the session says why
-      throw e;
-    }
-  }
-
-  /** Type these inputs, applying them to the project: the rows and columns they need first, then the cells, all or nothing. The ops, for the task. */
-  edit(cells: readonly CellEdit[]): { ops: Op[] } {
-    return this.run({ kind: "cells", cells: [...cells] });
-  }
-
   /** On a data sheet, columns A and B are the type and ID: they stay first (§6.2). */
   private fixedCols(): number {
     return this.kind === "data" ? Math.min(2, this.colIds.length) : 0;
@@ -442,21 +385,6 @@ export class SheetGrid {
     const len = axis === "row" ? this.data.total : this.colIds.length;
     if (count < 1 || from < 0 || from >= len) return false;
     return axis === "row" || from >= this.fixedCols();
-  }
-
-  /** Insert `count` rows or columns before `at` (0-based; at the end is fine). Not before A or B on a data sheet. */
-  insert(axis: Axis, at: number, count: number): { ops: Op[] } {
-    return this.run({ kind: "insert", axis, at, count });
-  }
-
-  /** Delete rows or columns. Formulas that pointed into them show #REF!. */
-  remove(axis: Axis, from: number, count: number): { ops: Op[] } {
-    return this.run({ kind: "remove", axis, from, count });
-  }
-
-  /** Move `count` rows or columns at `from` so the first ends up at `to` (0-based), as Glide reports a drag. */
-  move(axis: Axis, from: number, count: number, to: number): { ops: Op[] } {
-    return this.run({ kind: "move", axis, from, count, to });
   }
 
   /**
@@ -485,29 +413,7 @@ export class SheetGrid {
     return before - set.filter((i) => i < before).length;
   }
 
-  /**
-   * Move these rows or columns (0-based; any, not only side by side) so they land together
-   * just before `before`, as the sheet is now (a drag's landing line). Landing past the
-   * sheet's end, the blank rows or columns up to there are made first, in the same change.
-   * Where the first of them ends up, or null when nothing moves.
-   */
-  moveTo(axis: Axis, indices: Iterable<number>, before: number): { ops: Op[]; at: number | null } {
-    const list = [...indices];
-    const at = this.movedTo(axis, list, before);
-    if (at === null) return { ops: [], at: null };
-    const res = this.run({ kind: "moveTo", axis, indices: list, before });
-    return { ...res, at: res.ops.length ? at : null };
-  }
 
-  /** Fill `to` from `from` (the fill handle, Ctrl+D, Ctrl+R): series carry on, the rest repeats (SheetEditor.fill). */
-  fill(from: Rect, to: Rect): { ops: Op[] } {
-    return this.run({ kind: "fill", from, to });
-  }
-
-  /** Set (or, with null, clear) format keys over a range; only cells the sheet has. */
-  format(range: Rect, change: Format | null): { ops: Op[] } {
-    return this.run({ kind: "format", range, change });
-  }
 }
 
 /** A steady color per type, for the type gutter and the header tint. */

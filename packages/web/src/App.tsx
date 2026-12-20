@@ -2,9 +2,11 @@
 // The branch is in the address (/branches/<name>), so a link or a reload keeps it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError as RefusedError, colToNumber, OpError, Sapwood, type Op, type EntityName, type OutlineSentJson, type PackId, type Patch, type Project, type RowId, type SheetId, type WizardCursor } from "@thek42/sapwood-core";
+import { ApiError as RefusedError, colToNumber, OpError, type Op, type EntityName, type OutlineSentJson, type PackId, type Patch, type Shape, type RowId, type SheetId, type WizardCursor } from "@thek42/sapwood-core";
+import type { RustSapwood } from "@thek42/sapwood-core/wasm";
 import { Api, ApiError, type BranchInfo, type CommitInfo, type Health, type Me, type TaskInfo } from "./api.ts";
 import { listen } from "./events.ts";
+import { loadCore } from "./core.ts";
 import { HeadView, type Source } from "./head.ts";
 import { knownShape, ServerSource, serverOutline, totalRows } from "./serverSource.ts";
 import { LOCAL_MAX_ROWS } from "./view.ts";
@@ -218,15 +220,20 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     return p;
   };
   // A large project is read through the server (DESIGN §12.4 step 5): its head's outline says
-  // how large, before anything else is read. `?source=server` reads any project that way.
+  // how large, before anything else is read. `?source=server` reads any project that way, and
+  // so does a browser the core doesn't load in (it's what a project held here runs on).
   const [size, setSize] = useState<{ branch: string; large: boolean; outline: OutlineSentJson | null } | null>(null);
   useEffect(() => {
     let gone = false;
     setSize(null);
-    api.outline({ branch }, knownShape()).then(
-      (o) => {
+    const held = loadCore().then(
+      () => true,
+      () => false,
+    );
+    Promise.all([api.outline({ branch }, knownShape()), held]).then(
+      ([o, canHold]) => {
         if (gone) return;
-        const large = serverWanted() || totalRows(o) > LOCAL_MAX_ROWS;
+        const large = serverWanted() || !canHold || totalRows(o) > LOCAL_MAX_ROWS;
         // Its shape kept, so your task's outline, most often the same shape, comes without it.
         if (large) serverOutline(o);
         setSize({ branch, large, outline: o });
@@ -335,16 +342,16 @@ function Workspace({ me, signedOut }: { me: Me; signedOut(): void }) {
     return starting.current;
   };
   /**
-   * A change, as patches (DESIGN §12.4 step 5): run by core on your task's project here and
+   * A change, as patches (DESIGN §12.4 step 5): run by the core on your task's project here and
    * sent, as any edit is; or, for a project read through the server, sent for the server to
    * run, showing once it has. Your first edit starts your task. The reason, if refused.
    */
   const apply = async (patches: Patch[]): Promise<string | null> => {
     if (remote) return applyThere(remote, patches);
     let refused: string | null = null;
-    const run = (p: Project) => {
+    const run = (held: RustSapwood) => {
       try {
-        return new Sapwood(p).apply(patches);
+        return held.apply(patches);
       } catch (e) {
         if (!(e instanceof RefusedError || e instanceof OpError)) throw e;
         refused = e.message;

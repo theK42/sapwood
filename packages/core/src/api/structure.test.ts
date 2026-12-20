@@ -3,11 +3,10 @@
 // other changed as a conflict.
 
 import { describe, expect, it } from "vitest";
-import { canonDoc, cloneDoc, type Doc } from "../ops/doc.ts";
-import { checkOps } from "../ops/check.ts";
-import { reconcile } from "../ops/reconcile.ts";
-import { rebase, type Conflict } from "../ops/rebase.ts";
-import { ApiError, Sapwood } from "./sapwood.ts";
+import type { Conflict } from "../ops/rebase.ts";
+import type { Op } from "../ops/ops.ts";
+import type { RustDoc } from "../rust.ts";
+import { ApiError, rebase, reconcile, Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 types:
@@ -25,7 +24,10 @@ const load = () =>
       { name: "Extra", pack: "extra", rows: [["Ammo", "x1", 7]] },
     ],
   });
-const names = (s: Sapwood, pack = "root") => [...s.project.wb.sheets.values()].filter((x) => x.pack === s.project.wb.packs.get(pack)?.id || s.project.wb.packName(x.pack) === pack).map((x) => x.name);
+const names = (s: Sapwood, pack = "root") => {
+  const b = s.book;
+  return b.sheets.filter((x) => x.pack === pack || b.packName(x.pack) === pack).map((x) => x.name);
+};
 const fails = (code: string, fn: () => unknown) => {
   try {
     fn();
@@ -41,11 +43,9 @@ describe("deleting a sheet", () => {
   it("takes everything on it; undo brings it all back, in its place", () => {
     const s = load();
     // Some of everything: a format, a commented-out row, a flag, a deleted row, a layout.
-    const ammo = s.project.sheetId("Ammo");
-    s.project.wb.sheet(ammo);
     s.set("a1", { $keepHere: true });
     s.commentOut("a2");
-    const before = canonDoc(cloneDoc(s.project.doc));
+    const before = s.state.lines();
     const ref = s.validate().issues.length;
     s.deleteSheet("Ammo");
     expect(names(s)).toEqual(["Guns", "Notes"]);
@@ -53,7 +53,7 @@ describe("deleting a sheet", () => {
     // Guns refer to the ammo that's gone.
     expect(s.validate().issues.length).toBeGreaterThan(ref);
     s.undo();
-    expect(canonDoc(s.project.doc)).toEqual(before);
+    expect(s.state.lines()).toEqual(before);
     expect(names(s)).toEqual(["Ammo", "Guns", "Notes"]);
     expect(s.get("a1")).toMatchObject({ speed: 900 });
     expect(s.validate().issues.length).toBe(ref);
@@ -72,9 +72,9 @@ describe("deleting a sheet", () => {
   it("a scratch sheet too; the ops survive being stored as JSON", () => {
     const s = load();
     const c = s.deleteSheet("Notes");
-    const back = checkOps(JSON.parse(JSON.stringify(c.inverse)));
+    const back = JSON.parse(JSON.stringify(c.inverse)) as Op[];
     expect(back).toEqual(c.inverse);
-    s.project.apply(back);
+    s.advance(back);
     expect(names(s)).toEqual(["Ammo", "Guns", "Notes"]);
   });
 });
@@ -82,12 +82,12 @@ describe("deleting a sheet", () => {
 describe("deleting a pack", () => {
   it("takes its sheets and packs; undo brings them back", () => {
     const s = load();
-    const before = canonDoc(cloneDoc(s.project.doc));
+    const before = s.state.lines();
     s.deletePack("dlc");
-    expect([...s.project.wb.packs.values()].map((p) => p.name)).toEqual(["root"]);
+    expect(s.book.packs.map((p) => p.name)).toEqual(["root"]);
     expect(() => s.get("x1")).toThrow();
     s.undo();
-    expect(canonDoc(s.project.doc)).toEqual(before);
+    expect(s.state.lines()).toEqual(before);
     expect(s.get("x1")).toMatchObject({ $pack: "extra", speed: 7 });
     fails("bad-value", () => s.deletePack("root"));
   });
@@ -120,7 +120,7 @@ describe("ordering sheets and packs", () => {
   it("puts a pack after another with the same parent", () => {
     const s = load();
     s.createPack("season");
-    const packs = () => [...s.project.wb.packs.values()].filter((p) => p.parent === s.project.wb.root).map((p) => p.name);
+    const packs = () => s.book.packs.filter((p) => p.parent === s.book.root).map((p) => p.name);
     expect(packs()).toEqual(["dlc", "season"]);
     s.orderPack("season", null);
     expect(packs()).toEqual(["season", "dlc"]);
@@ -129,43 +129,50 @@ describe("ordering sheets and packs", () => {
     expect(packs()).toEqual(["dlc", "season"]);
     // The order is part of the document: a copy built from it keeps it.
     s.orderPack("season", null);
-    expect([...Sapwood.fromDoc(cloneDoc(s.project.doc)).project.wb.packs.values()].filter((p) => p.parent === "root").map((p) => p.name)).toEqual(["season", "dlc"]);
+    expect(Sapwood.fromDoc(s.state).book.packs.filter((p) => p.parent === "root").map((p) => p.name)).toEqual(["season", "dlc"]);
+  });
+
+  it("a copy keeps packs' order where one was moved under a pack after it", () => {
+    const s = load();
+    s.createPack("season");
+    s.createPack("winter", "season");
+    s.movePack("dlc", "season");
+    const packs = (x: Sapwood) => x.book.packs.filter((p) => p.parent !== null).map((p) => p.name);
+    expect(packs(s)).toEqual(["dlc", "extra", "season", "winter"]);
+    const copy = Sapwood.fromDoc(s.state);
+    expect(packs(copy)).toEqual(packs(s));
+    expect(copy.state.lines()).toEqual(s.state.lines());
   });
 
   it("reconcile puts two documents' sheets and packs in the same order", () => {
     const a = load();
-    const b = Sapwood.fromDoc(cloneDoc(a.project.doc));
+    const b = Sapwood.fromDoc(a.state);
     b.orderSheet("Ammo", "Notes");
     b.createPack("season");
     a.createPack("season");
     a.orderPack("season", null);
-    const ops = reconcile(a.project.doc, b.project.doc)!;
+    const ops = reconcile(a, b)!;
     expect(ops.length).toBeGreaterThan(0);
     expect(ops.every((o) => o.kind === "orderPack" || o.kind === "orderSheet")).toBe(true);
-    a.project.apply(ops);
-    expect(canonDoc(a.project.doc)).toEqual(canonDoc(b.project.doc));
+    a.advance(ops);
+    expect(a.state.same(b.state)).toBe(true);
   });
 });
 
 describe("a sheet deleted on one side and changed on the other", () => {
   /** Both sides from one base: theirs lands first; mine is rebased onto it. */
   const sides = (theirs: (s: Sapwood) => void, mine: (s: Sapwood) => void) => {
-    const base = load().project.doc;
+    const base = load().state;
     const run = (f: (s: Sapwood) => void) => {
-      const s = Sapwood.fromDoc(cloneDoc(base));
-      const done = s.project.doc;
-      const ops: import("../ops/ops.ts").Op[] = [];
-      const orig = s.project.apply.bind(s.project);
-      s.project.apply = (o) => (ops.push(...o), orig(o));
+      const s = Sapwood.fromDoc(base);
       f(s);
-      void done;
-      return ops;
+      return s.log;
     };
     return { base, theirs: run(theirs), mine: run(mine) };
   };
-  const after = (base: Doc, theirs: import("../ops/ops.ts").Op[], mine: import("../ops/ops.ts").Op[], pick: (c: Conflict) => "mine" | "theirs") => {
+  const after = (base: RustDoc, theirs: Op[], mine: Op[], pick: (c: Conflict) => "mine" | "theirs") => {
     const r = rebase(base, theirs, mine, pick);
-    return { r, s: Sapwood.fromDoc(cloneDoc(r.state)) };
+    return { r, s: Sapwood.fromDoc(r.state) };
   };
 
   it("deleted on the branch, changed by me: a conflict; theirs drops my change, mine brings the sheet back with it", () => {
@@ -215,16 +222,13 @@ describe("a sheet deleted on one side and changed on the other", () => {
 });
 
 describe("the schema's order", () => {
-  const base = () => load().project.doc;
-  const run = (doc: import("../ops/doc.ts").Doc, f: (s: Sapwood) => void) => {
-    const s = Sapwood.fromDoc(cloneDoc(doc));
-    const ops: import("../ops/ops.ts").Op[] = [];
-    const orig = s.project.apply.bind(s.project);
-    s.project.apply = (o) => (ops.push(...o), orig(o));
+  const base = () => load().state;
+  const run = (doc: RustDoc, f: (s: Sapwood) => void) => {
+    const s = Sapwood.fromDoc(doc);
     f(s);
-    return ops;
+    return s.log;
   };
-  const typeNames = (d: import("../ops/doc.ts").Doc) => d.schema.types.map((t) => t.name);
+  const typeNames = (d: RustDoc | { schema: { types: { name: string }[] } }) => ("schema" in d && typeof d.schema !== "function" ? d.schema : (JSON.parse((d as RustDoc).schema()) as { types: { name: string }[] })).types.map((t) => t.name);
   /** The schema's YAML with the Gun type moved above Ammo. */
   const gunFirst = (s: Sapwood) => {
     const y = s.schemaYaml();
@@ -237,10 +241,10 @@ describe("the schema's order", () => {
     const s = load();
     const c = s.applySchema(gunFirst(s));
     expect(c.ops.filter((o) => o.kind === "moveSchema")).toHaveLength(1);
-    expect(typeNames(s.project.doc)).toEqual(["Gun", "Ammo"]);
+    expect(typeNames(s.doc)).toEqual(["Gun", "Ammo"]);
     expect(s.get("g1")).toMatchObject({ ammo: "a1" });
     s.undo();
-    expect(typeNames(s.project.doc)).toEqual(["Ammo", "Gun"]);
+    expect(typeNames(s.doc)).toEqual(["Ammo", "Gun"]);
   });
 
   it("moved on one side, changed on the other: both kept; moved differently: the later one wins", () => {
@@ -260,11 +264,11 @@ describe("the schema's order", () => {
 
   it("reconcile puts two schemas' nodes in the same order", () => {
     const a = load();
-    const b = Sapwood.fromDoc(cloneDoc(a.project.doc));
+    const b = Sapwood.fromDoc(a.state);
     b.applySchema(gunFirst(b));
-    const ops = reconcile(a.project.doc, b.project.doc)!;
+    const ops = reconcile(a, b)!;
     expect(ops.map((o) => o.kind)).toContain("moveSchema");
-    a.project.apply(ops);
-    expect(canonDoc(a.project.doc)).toEqual(canonDoc(b.project.doc));
+    a.advance(ops);
+    expect(a.state.same(b.state)).toBe(true);
   });
 });

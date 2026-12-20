@@ -1,14 +1,14 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { docsEqual, Sapwood, type Patch } from "@thek42/sapwood-core";
+import { type Patch } from "@thek42/sapwood-core";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo, RepoError } from "./repo.ts";
 
 function setup() {
   const db = new Db(":memory:");
   const repo = new Repo(db, { snapshotEvery: 3 });
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   /** Land patches on a branch, as one task. */
   const land = (branch: string, ...patches: Patch[]) => {
     const t = repo.createTask(branch, "ada");
@@ -42,7 +42,7 @@ describe("revert", () => {
     expect(repo.view(st.task.id).query("Ammo").map((e) => e.$id)).toEqual(["a1", "a2"]);
     const landed = repo.land(st.task.id, "bob");
     expect(landed.commit.message).toBe(`Revert "${c.message}"`);
-    expect(docsEqual(repo.head("main").doc, repo.stateAt(before))).toBe(true);
+    expect(sameDoc(repo.head("main").doc, repo.stateAt(before))).toBe(true);
     expect(repo.log("main")).toHaveLength(3); // history isn't rewritten
   });
 
@@ -105,7 +105,7 @@ describe("restore", () => {
     expect(ops.length).toBeLessThan(12);
     expect(ops.some((op) => op.kind === "purge")).toBe(true); // a3's row was added since
     repo.land(st.task.id, "bob");
-    expect(docsEqual(repo.head("main").doc, repo.stateAt(point.id))).toBe(true);
+    expect(sameDoc(repo.head("main").doc, repo.stateAt(point.id))).toBe(true);
     expect(repo.log("main")).toHaveLength(5);
   });
 
@@ -158,7 +158,7 @@ describe("revert and restore, at random", () => {
         if (latest.parents[0]) {
           try {
             repo.land(repo.revert(latest.id, "ada").task.id, "ada");
-            expect(docsEqual(repo.head("main").doc, repo.stateAt(latest.parents[0]))).toBe(true);
+            expect(sameDoc(repo.head("main").doc, repo.stateAt(latest.parents[0]))).toBe(true);
             reverted++;
           } catch (e) {
             if (!(e instanceof RepoError)) throw e; // changed nothing; or invalid on its own
@@ -170,7 +170,7 @@ describe("revert and restore, at random", () => {
         if (point) {
           try {
             repo.land(repo.restore("main", point.id, "bob").task.id, "bob");
-            expect(docsEqual(repo.head("main").doc, repo.stateAt(point.id))).toBe(true);
+            expect(sameDoc(repo.head("main").doc, repo.stateAt(point.id))).toBe(true);
             restored++;
           } catch (e) {
             if (!(e instanceof RepoError) || e.code !== "state") throw e; // already as it was
@@ -190,7 +190,7 @@ describe("revert and restore, at random", () => {
             if (!(e instanceof RepoError)) throw e; // changed nothing, or invalid together
           }
         }
-        expect(docsEqual(new Repo(db).head("main").doc, repo.head("main").doc)).toBe(true);
+        expect(sameDoc(new Repo(db).head("main").doc, repo.head("main").doc)).toBe(true);
       }),
       { numRuns: runs },
     );

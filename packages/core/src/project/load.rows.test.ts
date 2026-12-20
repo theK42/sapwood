@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { Sapwood } from "../api/sapwood.ts";
-import { exportJson } from "../export/json.ts";
-import { validate } from "./validate.ts";
-import { docFromRowLines, isRowsHeaderLine, loadProject, type ProjectDef } from "./load.ts";
-import { Project } from "./project.ts";
-import { LARGE_SCHEMA, largeDoc, largeRowLines } from "../testing/large.ts";
+import { rustRowsDoc } from "../api/served.ts";
+import { isRowsHeaderLine, type ProjectDef } from "./load.ts";
+import { LARGE_SCHEMA, largeRowLines } from "../testing/large.ts";
+import { rust, Sapwood } from "../testing/sapwood.ts";
+
+const docFromRowLines = (schema: string, lines: Iterable<string>) => rustRowsDoc(rust(), schema, lines);
 
 const fixture = (f: string) => readFileSync(new URL(`../../fixtures/krbsg/${f}`, import.meta.url), "utf8");
 const SCHEMA = fixture("schema.yaml");
@@ -24,27 +24,28 @@ function asRows(def: ProjectDef): string[] {
 describe("the rows form of a project", () => {
   it("makes the same project as project.yaml", () => {
     const def = parseYaml(fixture("project.yaml")) as ProjectDef;
-    const yaml = loadProject(SCHEMA, def).project;
-    const rows = Project.fromDoc(docFromRowLines(SCHEMA, asRows(def)).doc);
-    expect(exportJson(rows, { branch: "main" })).toEqual(exportJson(yaml, { branch: "main" }));
-    expect(validate(rows).issues).toEqual(validate(yaml).issues);
+    const yaml = Sapwood.load(SCHEMA, def);
+    const rows = Sapwood.fromDoc(docFromRowLines(SCHEMA, asRows(def)));
+    expect(rows.state.same(yaml.state)).toBe(true);
+    expect(rows.export({ branch: "main" })).toEqual(yaml.export({ branch: "main" }));
+    expect(rows.validate().issues).toEqual(yaml.validate().issues);
   });
 
-  it("makes the same project as a generated large one's document", () => {
-    const o = { rows: 3000, formulas: 0.2 };
-    const fromRows = docFromRowLines(LARGE_SCHEMA, largeRowLines(o)).doc;
-    expect(exportJson(Project.fromDoc(fromRows))).toEqual(exportJson(Project.fromDoc(largeDoc(o))));
+  it("loads a generated large one, which validates clean", () => {
+    const s = Sapwood.fromDoc(docFromRowLines(LARGE_SCHEMA, largeRowLines({ rows: 3000, formulas: 0.2 })));
+    expect(s.validate().issues).toEqual([]);
+    expect(s.query("Item").length).toBeGreaterThan(0);
   });
 
   it("binds formulas once every sheet is there, so they can name a later sheet", () => {
     const schema = "types:\n  Item:\n    fields: { price: int, tax: float }\n";
-    const s = Sapwood.loadRowsChecked(schema, [
+    const s = Sapwood.fromDoc(docFromRowLines(schema, [
       '{"format":"sapwood-rows"}',
       '{"sheet":"Items"}',
       '["Item","sword",100,"=C1*Rates!A1"]',
       '{"sheet":"Rates","kind":"scratch"}',
       "[0.2]",
-    ]);
+    ]));
     expect(s.get("sword")).toMatchObject({ price: 100, tax: { $value: 20 } });
   });
 

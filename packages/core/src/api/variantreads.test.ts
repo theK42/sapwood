@@ -1,7 +1,7 @@
 // Reading as a variant (DESIGN §15.7, §15.10): get and query as one variant's export has it.
 
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "./sapwood.ts";
+import { Sapwood } from "../testing/sapwood.ts";
 
 const SCHEMA = `
 dimensions:

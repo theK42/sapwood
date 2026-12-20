@@ -1,3 +1,2 @@
-# Copied from the repository's root by build.ts, for npm's page.
-README.md
-LICENSE
+# The package as published, made by build.ts.
+out/

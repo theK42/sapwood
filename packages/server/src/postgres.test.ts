@@ -8,12 +8,11 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { docsEqual, Sapwood } from "@thek42/sapwood-core";
 import { runAdmin, type Running } from "./admin.ts";
 import { Auth } from "./auth.ts";
 import { Db, DB_VERSION, DbVersionError, MIGRATIONS, NotSaved } from "./db.ts";
 import { Events } from "./events.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, sameDoc, SCHEMA } from "./fixtures.ts";
 import { createApp } from "./http.ts";
 import { NotTheWriter, passing, PgMirror, shown, type PostgresOptions } from "./postgres.ts";
 import { Repo } from "./repo.ts";
@@ -76,7 +75,7 @@ const contents = (db: Db) => {
 const started = (db: Db, opts = {}) => {
   new Auth(db).addUser("ada", "admin", "test");
   const repo = new Repo(db, opts);
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   return repo;
 };
 /** Make, change and land a task. */
@@ -107,7 +106,7 @@ describe("Postgres as the record", () => {
     const again = await open(schema);
     expect(contents(again)).toEqual(was);
     const repo2 = new Repo(again);
-    expect(docsEqual(repo2.stateAt(repo2.branch("main").head), doc)).toBe(true);
+    expect(sameDoc(repo2.stateAt(repo2.branch("main").head), doc)).toBe(true);
     expect(repo2.head("main").get("w1").damage).toBe(7);
     expect(repo2.view(t.id).get("a1").speed).toBe(5);
     expect(new Auth(again).authenticate(token)?.login).toBe("ada");

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { loadProject } from "@thek42/sapwood-core";
-import { SheetGrid } from "./grid.ts";
-import { issueGroups, issueList } from "./issues.ts";
+import type { IssueRowsJson } from "@thek42/sapwood-core";
+import type { RustSapwood } from "@thek42/sapwood-core/wasm";
+import { issueGroups, issueItem } from "./issues.ts";
+import { held, load, type Held } from "./testing.ts";
+
+/** Every issue of a project held here, as the panel lists them. */
+const issueList = async (h: Held) => ((await h.reads.issues({ limit: 1_000_000 })) as IssueRowsJson).items.map((x) => issueItem(x, h.outline.project));
+const hold = (p: RustSapwood) => held(p);
 
 const SCHEMA = `
 types:
@@ -10,14 +15,14 @@ types:
 `;
 
 describe("the issues panel's list", () => {
-  it("says where each issue is, in sheet order then down the sheet, with its entity", () => {
-    const { project: p } = loadProject(SCHEMA, {
+  it("says where each issue is, in sheet order then down the sheet, with its entity", async () => {
+    const p = load(SCHEMA, {
       sheets: [
         { name: "B", rows: [["Weapon", "w2", "lots"], ["Weapon", "w3", 1, "nowhere"]] },
         { name: "A", rows: [["Weapon", "w1", 1], ["Nonsense", "x"]] },
       ],
     });
-    const list = issueList(p);
+    const list = await issueList(hold(p));
     expect(list.map((x) => [x.sheet?.name ?? null, x.where, x.issue.level])).toEqual([
       [null, "", "error"], // the singleton's required field, on no sheet
       ["B", "C1", "error"],
@@ -28,30 +33,30 @@ describe("the issues panel's list", () => {
     expect(list[3]!.entity).toBe(null); // not an entity's row
   });
 
-  it("are grouped by sheet, as many as shown", () => {
-    const { project: p } = loadProject(SCHEMA, {
+  it("are grouped by sheet, as many as shown", async () => {
+    const p = load(SCHEMA, {
       sheets: [
         { name: "B", rows: [["Weapon", "w2", "lots"], ["Weapon", "w3", 1, "nowhere"]] },
         { name: "A", rows: [["Weapon", "w1", 1], ["Nonsense", "x"]] },
       ],
     });
-    const list = issueList(p);
+    const list = await issueList(hold(p));
     const names = (n: number) => issueGroups(list, n).map((g) => [g.name, g.items.length]);
     expect(names(99)).toEqual([["Not on a sheet", 1], ["B", 2], ["A", 1]]);
     expect(names(2)).toEqual([["Not on a sheet", 1], ["B", 1]]);
     expect(names(0)).toEqual([]);
   });
 
-  it("follows rows as they move, and a row's own issue is the row", () => {
-    const { project: p } = loadProject(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 1], ["Weapon", "w1", 2]] }] });
-    const s = p.sheetId("S");
-    const dup = issueList(p).filter((x) => x.sheet);
+  it("follows rows as they move, and a row's own issue is the row", async () => {
+    const p = load(SCHEMA, { sheets: [{ name: "S", rows: [["Weapon", "w1", 1], ["Weapon", "w1", 2]] }] });
+    const h = hold(p);
+    const dup = (await issueList(h)).filter((x) => x.sheet);
     expect(dup.length).toBeGreaterThan(0);
-    new SheetGrid(p, s).insert("row", 0, 2);
-    const after = issueList(p).filter((x) => x.sheet);
+    h.edit("S", { kind: "insert", axis: "row", at: 0, count: 2 });
+    const after = (await issueList(h)).filter((x) => x.sheet);
     expect(after.map((x) => x.row)).toEqual(dup.map((x) => x.row! + 2));
     // On the grid: the row's issue shows on column A, and its number is marked.
-    const g = new SheetGrid(p, s);
+    const g = h.grid("S");
     expect(g.issueCells()).toEqual([]); // among the rows read so far: none yet
     expect(g.rowLevel(0)).toBe(null); // reads the first rows
     const cells = g.issueCells();

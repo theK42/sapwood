@@ -5,7 +5,8 @@ import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { describe, expect, it } from "vitest";
-import { Sapwood } from "@thek42/sapwood-core";
+import { RustSapwood, rustProjectDoc } from "@thek42/sapwood-core/node";
+import { rustCore } from "@thek42/sapwood-cli/store";
 import { Auth, createApp, Db, Repo } from "@thek42/sapwood-server";
 import { serveMcp } from "./http.ts";
 
@@ -19,7 +20,7 @@ function setup() {
   const auth = new Auth(db);
   auth.addUser("ada", "admin", "test");
   auth.addUser("vic", "viewer", "test");
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(new RustSapwood(rustCore(), rustProjectDoc(rustCore(), SCHEMA, PROJECT)).state, "ada");
   const app = createApp(repo, auth, { mcp: serveMcp, publicUrl: BASE });
   const fetch = (url: string | URL, init?: RequestInit) => Promise.resolve(app.fetch(new Request(url, init)));
   /** A remote MCP client, signed in with a token (or not). */

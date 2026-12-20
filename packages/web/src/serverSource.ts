@@ -11,13 +11,13 @@
 // Edits by position are made on what's shown: each says the task's revision it was made on
 // (what was read, and our own writes since), and is refused if the task moved on meanwhile.
 
-import { docFromJson, Project, type OutlineSentJson, type Patch, type RowJson, type SheetId } from "@thek42/sapwood-core";
+import { docFromJson, Shape, type OutlineSentJson, type Patch, type RowJson, type SheetId } from "@thek42/sapwood-core";
 import { ApiError, type Api, type Place, type TaskInfo } from "./api.ts";
 import type { Source } from "./head.ts";
 import { ROWS_CHUNK, type Outline, type Reads, type SheetRows, type Validating } from "./view.ts";
 
 type ApiFor = Pick<Api, "outline" | "rows" | "patches" | "applySchema" | "undo" | "redo" | "issueRows" | "refs" | "idsAt" | "search" | "searchCells" | "form" | "formById" | "idSuggestions" | "forms" | "entityList" | "typeView" | "typeRows" | "placing" | "wizardPreview" | "moveReview" | "moveSuggestions" | "schemaPreview" | "ruleCheck" | "rowPos" | "translations" | "translationsPreview" | "variants" | "retirePreview" | "archivePreview" | "experiments" | "armMarks">;
-type OutlineFrom = OutlineSentJson & { task?: TaskInfo };
+export type OutlineFrom = OutlineSentJson & { task?: TaskInfo };
 
 /** An edit refused because the task moved on since what was shown. */
 export const STALE = "The sheet changed while you were editing (someone else, or the CLI): your edit wasn't made. Have a look and make it again.";
@@ -25,9 +25,9 @@ export const STALE = "The sheet changed while you were editing (someone else, or
 /**
  * Shapes built lately (the outline's project, without rows), by their hash: a head and its
  * tasks, and the outline read again after most edits, share one, so it's neither sent nor
- * built again. They're only read.
+ * built again; a project held here shares them too. They're only read.
  */
-const shapes = new Map<string, Project>();
+const shapes = new Map<string, Shape>();
 const SHAPES_KEPT = 4;
 
 /** How long a source waits, while validation is under way, before reading the outline again. */
@@ -40,7 +40,7 @@ export const knownShape = (): string | undefined => [...shapes.keys()].at(-1);
 export function serverOutline(json: OutlineFrom): Outline | null {
   // A server that names no shape (an older one) sends it every time: built each time, not kept.
   let project = json.shape ? shapes.get(json.shape) : undefined;
-  if (json.doc && !project) project = Project.fromDoc(docFromJson(json.doc));
+  if (json.doc && !project) project = Shape.of(docFromJson(json.doc));
   if (!project) return null;
   if (json.shape) {
     shapes.delete(json.shape);
@@ -69,7 +69,7 @@ async function readOutline(api: ApiFor, at: Place): Promise<{ json: OutlineFrom;
 export const totalRows = (json: OutlineFrom): number => Object.values(json.rows).reduce((n, x) => n + x, 0);
 
 export class ServerSource implements Source {
-  readonly project = null;
+  readonly held = null;
   outline: Outline;
   /** Goes up each time the outline is read again: rows read before are shown until read again. */
   gen = 0;

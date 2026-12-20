@@ -4,7 +4,8 @@
 // is listening. A long validation runs in the background (background.ts): its progress is
 // sent now and then, and the counts once it's done.
 
-import type { Sapwood, ValidationProgress } from "@thek42/sapwood-core";
+import type { ValidationProgress } from "@thek42/sapwood-core";
+import type { Served } from "@thek42/sapwood-core/node";
 import { allowed, type Auth, type Principal } from "./auth.ts";
 import { NotSaved } from "./db.ts";
 import type { Repo, RepoEvent } from "./repo.ts";
@@ -147,7 +148,7 @@ export class Events {
     const at = () => new Date().toISOString();
     for (const [key, d] of due) {
       try {
-        let s: Sapwood;
+        let s: Served;
         let where: { branch: string; commit: string; task?: number };
         if ("branch" in d) {
           const b = this.repo.branch(d.branch);

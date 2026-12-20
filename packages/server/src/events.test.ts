@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { Sapwood } from "@thek42/sapwood-core";
+
 import { Auth } from "./auth.ts";
 import { Db } from "./db.ts";
 import { CLOSE_SIGNED_OUT, Events, type EventMessage } from "./events.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, SCHEMA } from "./fixtures.ts";
 import { createApp, listen } from "./http.ts";
 import { Repo, RepoError, type RepoEvent } from "./repo.ts";
 
@@ -20,7 +20,7 @@ async function serveIt(publicUrl?: string) {
   const auth = new Auth(db);
   auth.addUser("ada", "admin", "test");
   auth.addUser("bob", "editor", "test");
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   const events = new Events(repo, auth, { validateAfter: 5 });
   const app = createApp(repo, auth, { events, ...(publicUrl ? { publicUrl } : {}) });
   const port = 20000 + Math.floor(Math.random() * 20000);
@@ -142,7 +142,7 @@ describe("repo events", () => {
   it("come once committed, and not at all for what was rolled back", () => {
     const db = new Db(":memory:");
     const repo = new Repo(db);
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     const heard: RepoEvent[] = [];
     repo.on((e) => heard.push(e));
     const t = repo.createTask("main", "ada").id;

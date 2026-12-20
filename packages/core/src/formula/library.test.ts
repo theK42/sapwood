@@ -1,13 +1,13 @@
-// The function library (library.ts, stats.ts) and the functions.ts fixes that came with it.
+// The function library (functions.ts, maths.ts, stats.ts and the rest) and the functions.ts fixes that came with it.
 // Expected values are Excel's own: most are the examples in its documentation. The oracle
 // test (library.oracle.test.ts) covers the breadth; these pin down what matters most.
 
 import { describe, expect, it } from "vitest";
-import { Engine } from "./engine.ts";
-import { moveFormula } from "./bind.ts";
-import { functionNames } from "./functions.ts";
-import { Workbook } from "./model.ts";
-import { isErr } from "./values.ts";
+import { Engine, Workbook, isErr } from "../testing/engine.ts";
+import { rust } from "../testing/sapwood.ts";
+
+const moveFormula = (input: string, rows: number, cols: number) => rust().moveFormula(input, rows, cols);
+const functionNames = () => rust().functionNames();
 
 /** The value of a formula over some cells (A1-style address: input). */
 function calc(formula: string, cells: Record<string, string> = {}): unknown {
@@ -196,7 +196,7 @@ describe("names and argument counts", () => {
   it("is #VALUE! for too few or too many arguments", () => {
     for (const f of ["=SUM()", "=COUNT()", "=PI(1)", "=REPT()", "=CEILING()", "=ROWS()", "=COLUMNS()", "=ISBLANK()"]) expect(calc(f)).toBe("#VALUE!");
   });
-  it("leaves out volatile functions and formula.js's own names", () => {
+  it("leaves out volatile functions and names that aren't Excel's", () => {
     for (const f of ["=TODAY()", "=NOW()", "=STDEVS(1,2)"]) expect(calc(f)).toBe("#NAME?");
     expect(typeof calc("=RAND()")).toBe("number"); // seeded by its cell (engine.test.ts)
   });
@@ -643,7 +643,7 @@ describe("text, arrays and lookups (Excel's examples)", () => {
     expect(calc('=SUMIF(A1:A3,">2",C1)', d)).toBe(50);
     expect(calc('=AVERAGEIF(A1:A3,">2",C1:C2)', d)).toBe(25);
   });
-  it("the newer names formula.js lacks", () => {
+  it("the newer names", () => {
     const d = { ...column("A", [6, 7, 9, 15, 21]), ...column("B", [20, 28, 31, 38, 40]) };
     expect(calc("=FORECAST.LINEAR(30,A1:A5,B1:B5)", d)).toBeCloseTo(10.60725309, 7);
     expect(calc("=PERCENTRANK(A1:A5,9)", d)).toBe(0.5);

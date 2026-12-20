@@ -66,7 +66,7 @@ export function ValuePanel(p: Props) {
     const c = s?.cols.posOf(p.at.col);
     if (!s || rowAt.row === null || c == null) return null;
     const pos = { row: rowAt.row, col: c - 1 };
-    const g = new SheetGrid(project, p.at.sheet, { rows: p.source.sheetRows(p.at.sheet), counts: null, whole: p.source.project });
+    const g = new SheetGrid(project, p.at.sheet, { rows: p.source.sheetRows(p.at.sheet), counts: null, whole: p.source.held });
     if (g.rowId(pos.row) !== p.at.row) return "loading" as const; // on its way, or the position is a step behind
     const field = g.fieldAt(pos.row, pos.col);
     const cell = g.cell(pos.row, pos.col);

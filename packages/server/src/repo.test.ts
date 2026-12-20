@@ -1,14 +1,14 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { docsEqual, rebase, Sapwood, type Op, type Patch } from "@thek42/sapwood-core";
+import type { Op, Patch } from "@thek42/sapwood-core";
 import { Db } from "./db.ts";
-import { PROJECT, SCHEMA } from "./fixtures.ts";
+import { load, PROJECT, rebase, sameDoc, SCHEMA } from "./fixtures.ts";
 import { Repo, RepoError } from "./repo.ts";
 
 function setup(opts: { snapshotEvery?: number } = {}) {
   const db = new Db(":memory:");
   const repo = new Repo(db, opts);
-  repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+  repo.init(load(SCHEMA, PROJECT).state, "ada");
   return { db, repo };
 }
 
@@ -27,7 +27,7 @@ describe("the repo", () => {
   it("takes a later document back by the commits' inverses, rather than reading a snapshot", () => {
     const db = new Db(":memory:");
     const repo = new Repo(db, { snapshotEvery: 1000 });
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     repo.head("main"); // its document kept, so the first commit's inverse is stored too
     const at: { id: string; doc: ReturnType<Repo["stateAt"]> }[] = [];
     for (let i = 0; i < 6; i++) {
@@ -42,8 +42,8 @@ describe("the repo", () => {
     const docs = (repo as unknown as { docs: Map<string, unknown> }).docs;
     for (const k of [...docs.keys()]) if (k !== at.at(-1)!.id) docs.delete(k);
     db.run("DELETE FROM snapshot_pieces");
-    for (const { id, doc } of at.slice(0, -1).reverse()) expect(docsEqual(repo.stateAt(id), doc)).toBe(true);
-    expect(docsEqual(repo.stateAt(first), Sapwood.load(SCHEMA, PROJECT).doc)).toBe(true);
+    for (const { id, doc } of at.slice(0, -1).reverse()) expect(sameDoc(repo.stateAt(id), doc)).toBe(true);
+    expect(sameDoc(repo.stateAt(first), load(SCHEMA, PROJECT).state)).toBe(true);
   });
 
   it("keeps the documents open tasks are based on, however many lands go by", () => {
@@ -71,7 +71,7 @@ describe("the repo", () => {
   it("keeps no more than docsKept, bases or not, and takes a base let go back when it's needed", () => {
     const db = new Db(":memory:");
     const repo = new Repo(db, { docsKept: 20 });
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     repo.head("main");
     const behind: { id: number; base: string }[] = [];
     for (let i = 0; i < 25; i++) {
@@ -96,7 +96,7 @@ describe("the repo", () => {
   it("keeps no more than wholeKept documents read from a snapshot", () => {
     const db = new Db(":memory:");
     const repo = new Repo(db, { snapshotEvery: 2, wholeKept: 1 });
-    repo.init(Sapwood.load(SCHEMA, PROJECT).doc, "ada");
+    repo.init(load(SCHEMA, PROJECT).state, "ada");
     const ids: string[] = [];
     for (let i = 0; i < 3; i++) {
       const t = repo.createTask("main", "ada", `Edit ${i}`);
@@ -384,7 +384,7 @@ describe("the repo", () => {
     expect(log).toHaveLength(9);
     expect(fresh.at(log[0]!.id).get("w1").damage).toBe(8);
     expect(fresh.at(log[4]!.id).get("w1").damage).toBe(4);
-    expect(docsEqual(fresh.head("main").doc, repo.head("main").doc)).toBe(true);
+    expect(sameDoc(fresh.head("main").doc, repo.head("main").doc)).toBe(true);
   });
 });
 
@@ -426,12 +426,12 @@ describe("the repo, at random", () => {
         for (let m = changes.length; m >= 0; m--) {
           const r = rebase(repo.stateAt(base), theirsOps, changes.slice(0, m).flat(), () => "theirs");
           if (n === changes.length && r.conflicts.length === 0) {
-            expect(docsEqual(repo.view(b.id).doc, r.state)).toBe(true);
+            expect(sameDoc(repo.view(b.id).doc, r.state)).toBe(true);
             checked++;
           }
           if (m > 0) repo.undo(b.id, "bob");
         }
-        expect(docsEqual(repo.view(b.id).doc, repo.head("main").doc)).toBe(true);
+        expect(sameDoc(repo.view(b.id).doc, repo.head("main").doc)).toBe(true);
         rebased++;
       }),
       { numRuns: runs },
@@ -487,9 +487,9 @@ describe("the repo, at random", () => {
             }
           }
           const fresh = new Repo(db);
-          expect(docsEqual(fresh.head("main").doc, repo.head("main").doc)).toBe(true);
+          expect(sameDoc(fresh.head("main").doc, repo.head("main").doc)).toBe(true);
           const v = repo.view(t.id);
-          if (repo.task(t.id).state === "open") expect(docsEqual(fresh.view(t.id).doc, v.doc)).toBe(true);
+          if (repo.task(t.id).state === "open") expect(sameDoc(fresh.view(t.id).doc, v.doc)).toBe(true);
         }
         expect(repo.head("main").validate().errors).toBe(0);
       }),

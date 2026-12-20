@@ -2,12 +2,13 @@
 // cells read, Excel's date functions (their documented examples), and how results show.
 
 import { describe, expect, it } from "vitest";
-import { loadProject } from "../project/load.ts";
-import type { Projection } from "../project/project.ts";
-import { Engine } from "./engine.ts";
-import { Workbook } from "./model.ts";
-import { showDate, showDuration } from "./time.ts";
-import { isErr } from "./values.ts";
+import { Engine, Workbook, isErr } from "../testing/engine.ts";
+import { Sapwood } from "../testing/sapwood.ts";
+
+/** Numbers as a cell shows them, worked out as a date (days) or a duration (`=d*1s`). */
+const shown = (formulas: string[]) => Sapwood.load("", { sheets: [{ name: "T", kind: "scratch", rows: [formulas] }] } as never).sheetCells("T", { shown: true })[0];
+const showDate = (days: number) => shown([`=DATE(2000,1,1)-36526+${days}`])![0];
+const showDuration = (days: number) => shown([`=${days}*1d`])![0];
 
 const S = (s: number) => s / 86_400; // seconds as days
 
@@ -166,31 +167,34 @@ types:
   Ability:
     fields: { cooldown: duration, starts: datetime, label: string, double: duration, ends: datetime, quick: bool }
 `;
-  const load = (rows: unknown[][]) =>
-    loadProject(SCHEMA, { sheets: [{ name: "S", rows, layouts: { Ability: ["cooldown", "starts", "label", "double", "ends", "quick"] } }] }).project;
-  const value = (p: Projection, id: string, field: string) => p.entities.find((e) => e.id === id)!.fields.get(field)?.value;
+  const load = (rows: unknown[][]) => Sapwood.load(SCHEMA, { sheets: [{ name: "S", rows, layouts: { Ability: ["cooldown", "starts", "label", "double", "ends", "quick"] } }] } as never);
+  const value = (s: Sapwood, id: string, field: string) => {
+    const v = s.get(id)[field] as unknown;
+    return v !== null && typeof v === "object" && "$value" in v ? v.$value : v;
+  };
 
   it("read as numbers in formulas, and export as they're written", () => {
-    const project = load([["Ability", "dash", "1h 5m 30s", "2026-11-14", "2d", "=C1 * 2", "=D1 + 7", "=C1 > 30s"]]);
-    const p = project.project();
-    expect(value(p, "dash", "cooldown")).toBe(3930);
-    expect(value(p, "dash", "double")).toBe(7860); // seconds
-    expect(value(p, "dash", "ends")).toBe("2026-11-21T00:00:00Z");
-    expect(value(p, "dash", "quick")).toBe(true);
-    expect(value(p, "dash", "label")).toBe("2d");
-    expect(p.issues).toEqual([]);
+    const s = load([["Ability", "dash", "1h 5m 30s", "2026-11-14", "2d", "=C1 * 2", "=D1 + 7", "=C1 > 30s"]]);
+    expect(value(s, "dash", "cooldown")).toBe(3930);
+    expect(value(s, "dash", "double")).toBe(7860); // seconds
+    expect(value(s, "dash", "ends")).toBe("2026-11-21T00:00:00Z");
+    expect(value(s, "dash", "quick")).toBe(true);
+    expect(value(s, "dash", "label")).toBe("2d");
+    expect(s.validate().issues).toEqual([]);
   });
   it("text fields stay text, even when they look like a duration", () => {
-    const project = load([["Ability", "dash", "", "", "2d"]]);
-    const s = project.sheetId("S");
-    project.set(s, "J1", '=E1 & "_mode"');
-    expect(project.engine.get(s, "J1")).toBe("2d_mode");
+    const s = load([["Ability", "dash", "", "", "2d"]]);
+    s.editSheet("S", { kind: "cells", cells: [{ row: 0, col: 9, input: '=E1 & "_mode"' }] });
+    expect(s.at("S", "J1")!.shown).toBe("2d_mode");
   });
   it("show formula results as the field's type", () => {
-    const project = load([["Ability", "dash", "1h", "2026-11-14", "", "=C1 * 2", "=D1 + 7"]]);
-    const s = project.sheetId("S");
-    const sh = project.wb.sheet(s);
-    const k = (col: number) => project.engine.timeKind(s, sh.rows.idAt(1), sh.cols.idAt(col));
+    const wb = new Workbook(SCHEMA);
+    const s = wb.addSheet("S");
+    const e = new Engine(wb);
+    e.setLayout(s, "Ability", ["cooldown", "starts", "label", "double", "ends", "quick"]);
+    ["Ability", "dash", "1h", "2026-11-14", "", "=C1 * 2", "=D1 + 7"].forEach((v, i) => v && e.setAt(s, 1, i + 1, v));
+    const sh = wb.sheet(s);
+    const k = (col: number) => e.timeKind(s, sh.rows.idAt(1), sh.cols.idAt(col));
     expect([k(6), k(7)]).toEqual(["duration", "date"]);
   });
 });

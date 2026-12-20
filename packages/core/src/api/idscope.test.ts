@@ -4,7 +4,7 @@
 // asks which. Most of these tests share IDs, so their project says `idScope: type`.
 
 import { describe, expect, it } from "vitest";
-import { ApiError, Sapwood } from "./sapwood.ts";
+import { ApiError, Sapwood } from "../testing/sapwood.ts";
 import { exportText, type ExportFile } from "../export/json.ts";
 
 const TYPE = "settings:\n  idScope: type";
@@ -68,24 +68,29 @@ types:
     expect(yaml).toMatch(/\n  T:\n    id: \w+\n    idScope: trait\n/);
     expect(yaml).toMatch(/\n  A:\n    id: \w+\n    idScope: type\n/);
     expect(Sapwood.load(yaml, { sheets: [] }).schemaYaml()).toBe(yaml);
-    const bad = Sapwood.load(
-      `settings:
+    const text = `settings:
   idScope: everywhere
 traits:
   T: { idScope: universal, fields: { x: int } }
 types:
   A: { idScope: pack, fields: { x: int } }
   B: { singleton: true, idScope: universal, fields: { x: int } }
-  C: { ids: auto, idScope: universal, fields: { x: int } }`,
-      { sheets: [] },
-    );
-    expect(messages(bad, "schema")).toEqual([
+  C: { ids: auto, idScope: universal, fields: { x: int } }`;
+    // What doesn't read is refused as the text is read; what reads but doesn't fit, flagged on the project too.
+    const read = [
       'settings.idScope: "idScope" is type (IDs unique among its own entities) or universal (among every entity)',
       'traits.T.idScope: "idScope" is trait (IDs unique among all its entities), or left out',
       'types.A.idScope: "idScope" is type (IDs unique among its own entities) or universal (among every entity)',
-      "types.B.idScope: A singleton has no ID",
-      "types.C.idScope: Its IDs are automatic, and no other entity's are like them",
-    ]);
+    ];
+    const fit = ["types.B.idScope: A singleton has no ID", "types.C.idScope: Its IDs are automatic, and no other entity's are like them"];
+    let refused = "";
+    try {
+      Sapwood.loadChecked(text, { sheets: [] });
+    } catch (e) {
+      refused = (e as Error).message;
+    }
+    for (const m of read) expect(refused).toContain(m);
+    expect(messages(Sapwood.load(text, { sheets: [] }), "schema")).toEqual(fit);
   });
 
   it("by default, IDs are unique among every entity, as they always were", () => {
@@ -235,7 +240,7 @@ types:
     expect(refs()).toEqual(["definition Item fire", "definition Spell fire", "field Shop s1 item", "field Shop s1 named", "field Shop s1 spells[0]"]);
     expect(refs("Spell")).toEqual(["definition Spell fire", "field Shop s1 named", "field Shop s1 spells[0]"]);
     // What a cell says the ID is: its row's type, or the type the ref means (none where it's ambiguous).
-    const sheet = s.project.sheetId("S");
+    const sheet = s.sheetId("S");
     expect(s.idsAt(sheet, 1, 1)).toEqual({ defines: "fire", names: [], types: { fire: "Spell" } });
     expect(s.idsAt(sheet, 2, 2).types).toEqual({ fire: "Item" });
     expect(s.idsAt(sheet, 2, 3).types).toEqual({});

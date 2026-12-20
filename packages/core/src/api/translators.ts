@@ -6,11 +6,6 @@
 // On the way back in, a translation is applied only if its source hash is still the base
 // text's: one made from text that has since changed is listed, not applied (§15.4).
 
-import type { Project } from "../project/project.ts";
-import { basisOf, isStale, localizedFields, rowTranslations, sourceText } from "../project/translations.ts";
-import { validate } from "../project/validate.ts";
-import { layerRows } from "../project/overrides.ts";
-
 export type TranslatorFormat = "csv" | "xliff";
 
 /** One line of a translator's file. */
@@ -32,40 +27,6 @@ export interface TranslationLinesOptions {
   /** Only lines with no translation, or a stale one. */
   todo?: boolean;
 }
-
-/** The lines for a locale other than the base: each active entity's localized fields with source text, by type then ID. */
-export function translationLines(project: Project, locale: string, opts: TranslationLinesOptions = {}): TranslationLine[] {
-  const loc = project.schema.locale;
-  if (!loc) throw new Error("The schema declares no locales");
-  if (!loc.others.includes(locale)) throw new Error(locale === loc.base ? `${locale} is the base locale: it's the source text` : `"${locale}" isn't one of the schema's locales (${loc.values.join(", ")})`);
-  const out: TranslationLine[] = [];
-  const localized = new Map<string, ReadonlySet<string>>();
-  const entities = validate(project).projection.entities;
-  const layers = layerRows(project.schema, entities); // override rows (§15.3): their text isn't translated apart, yet
-  for (const e of entities) {
-    if (!e.active || e.id === null || layers.has(e)) continue;
-    const t = project.schema.types.get(e.type)!;
-    const mine = localized.get(e.type) ?? localized.set(e.type, localizedFields(project, e.type)).get(e.type)!;
-    const fields = t.fields.filter((f) => mine.has(f.def.id));
-    if (!fields.length) continue;
-    const trs = new Map(rowTranslations(project, e.at.sheet, e.at.row, e.type).filter((x) => x.locale === locale).map((x) => [x.field.id, x]));
-    for (const f of fields) {
-      const value = e.fields.get(f.def.name)?.value;
-      const source = sourceText(value);
-      if (source === "") continue;
-      const tr = trs.get(f.def.id);
-      const target = tr?.text ?? "";
-      const state = target === "" ? "new" : tr && isStale(tr, value) ? "stale" : "done";
-      if (opts.todo && state === "done") continue;
-      const line: TranslationLine = { type: e.type, id: e.id, field: f.def.name, source, hash: basisOf(source), target, state };
-      if (f.def.description !== undefined) line.note = f.def.description;
-      out.push(line);
-    }
-  }
-  return out.sort((a, b) => cmp(a.type, b.type) || cmp(a.id, b.id) || cmp(a.field, b.field));
-}
-
-const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 // ------------------------------------------------------------ CSV
 
