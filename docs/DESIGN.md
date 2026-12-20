@@ -1023,7 +1023,7 @@ The commit and op log already records who changed what and when. Auth events, ro
 | Web | React + Vite | Largest ecosystem for grid components |
 | Grid | **Glide Data Grid** (MIT, canvas; decided by spike S2) | Canvas rendering is needed at 100k rows. Glide never owns data: it reads cells through a callback and reports edits, so our ops stay the truth. Univer (Apache-2.0) also scrolled 100k rows, but it has its own model, undo stack, clipboard and formula engine, and each had to be overridden |
 | Formula engine | **Our own, in TypeScript** (§12.2, decided by spike S1) | Needs incremental recalc, stable-ID references, entity functions and pack reach, none of which an existing engine offers |
-| Database | **SQLite**, through Node's built-in `node:sqlite`, behind a thin storage interface | Single file, no server process, trivial to self-host. Our writes are serialized lands, so we don't need Postgres's concurrent writers. A Postgres adapter stays possible later |
+| Database | **SQLite**, through Node's built-in `node:sqlite`, behind a thin storage interface | Single file, no server process, trivial to self-host. Our writes are serialized lands, so we don't need Postgres's concurrent writers. Where no disk lasts, **Postgres** keeps the record and the file is a working copy (§12.5) |
 | Repo | Monorepo: `packages/core`, `server`, `web`, `cli`, `mcp` | `core` has no I/O and is shared by all |
 
 ### 12.2 WebAssembly
@@ -1133,6 +1133,25 @@ In pieces, each usable on its own:
 - **The schema page's preview, in short steps.** (Done, 2026-12-05.) Its longest steps were in four places. Taking a trial back purged the columns it had added, and a purge checked every cell of the sheet for one in them: it asks the cell store by column now (`CellStore.cellOn`). The engine is told every type's layout on every sheet, and a type whose fields shifted had every row of every sheet looked at: now only sheets holding rows of the type (the engine counts them per sheet), and, when no formula names a field that moved, only the moved columns' cells that may read as times. What validation holds is copied for the trial a slice at a time (`copyHeld`, `validationTuning.copySlice`), and the copy alone makes it a long validation on a large project, though few rows are read again. Comparing the issues before and after is a step of its own, and makes a key only for issues whose message is on both sides (`issuesMinus`).
 
 **Not in scope:** sheets past about 1M rows each, many concurrent editors of one large project (a handful is assumed), and storage other than SQLite.
+
+### 12.5 Postgres as the record (decided and built 2026-12-14)
+
+The large project's (§2) hosting gives servers no disk that lasts, so a SQLite file can't be where the data is. Two designs were weighed:
+
+- **A: ask Postgres directly.** Every database call becomes async, and edits and lands, which rely on nothing happening between their steps, could interleave. Each read costs a round trip.
+- **B: Postgres is the record, SQLite a working copy.** **Decided.** The server fills a scratch SQLite file from Postgres at start, works on it as always, and sends each change on. The server keeps the project in memory, so there's one server either way, and B changes none of the code the load tests were run on.
+
+SQLite alone stays the default, and the simplest for a small team. `--db` or `$SAPWOOD_DB` set to a `postgres://` URL chooses Postgres ([postgres.ts](../packages/server/src/postgres.ts), [HOSTING](HOSTING.md#postgres)).
+
+- **What's sent.** Temporary triggers on each table note the keys of the rows written, in the transaction that writes them. The rows are then read as they are and put in Postgres in one transaction, so Postgres only ever has whole changes. Changes made while one is being sent go together in the next.
+- **Nobody is told of what might be lost.** Every HTTP answer waits until all that was committed before it is in Postgres, as it may have read another's change; so do events. After 30 s without Postgres the answer is a 503, `not-saved`: the change may yet be saved, once Postgres is back.
+- **Snapshots follow behind** (and saved values, which databases from before the Rust core have; it no longer writes them), on their own connection, and nothing waits for them: they can be worked out again from the commits. Their pieces are sent before the lists that name them. The exception is the project's first commit, which waits for its snapshot.
+- **One writer.** The server holds a Postgres advisory lock. Each taking of it counts up an epoch, which every write checks in its transaction. A server whose connection went takes the lock back if the epoch hasn't moved; if another has taken over, it stops. A new server listens at once, says `starting` at `/healthz`, and waits for the lock, so a deploy that overlaps the two works.
+- **When it can't go on** (taken over, or Postgres refuses a change), the working copy may be ahead of the record, so the process ends, and starts again from Postgres.
+- **Tables** are SQLite's, with the same names and columns, made from its own description of them, in a schema of their own (`sapwood`). Migrations are written once, for SQLite: a database at an older version is filled at that version, moved, and copied back whole in one transaction.
+- **Limits:** the working copy needs temporary disk for the whole database. Text with a NUL character, which Postgres can't hold, is refused. The lock belongs to a connection, so a pooler that shares connections between transactions (PgBouncer's transaction mode) can't be in between.
+
+**Measured** (`packages/server/bench/postgres.bench.ts`, 2M rows, Postgres on the same machine, with the TypeScript core, before the Rust one; not measured again since): the SQLite file is 1.57 GB, and 269 MB in Postgres, which compresses it. Filling the working copy takes 19 s, before a first read of 45 s that a SQLite server has too. A small write waits 0.8 ms. Every formula's value and every row's checks sent at once, with the project in memory (the most there ever is to send behind), takes 8.5 s and holds others up 10 ms at a time, 1.4 s at most. A network adds its round trips (about five to a write), and the time to carry 1.57 GB at start. Killed outright 12 times while being written to, with a new server started each time (4 times before the old one was killed), it lost none of 22,606 acknowledged changes.
 
 ## 13. Lessons from KRBSG Data
 

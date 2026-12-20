@@ -23,7 +23,9 @@ The image runs `sapwood-server serve` and is configured by environment variables
 
 | Variable | What it's for |
 |---|---|
-| `SAPWOOD_DB` | The SQLite file. In the image, `/data/sapwood.sqlite`: put a volume at `/data`. |
+| `SAPWOOD_DB` | The SQLite file. In the image, `/data/sapwood.sqlite`: put a volume at `/data`. Or a `postgres://` URL, for a host with no lasting disk: see [Postgres](#postgres). |
+| `SAPWOOD_DB_SCHEMA` | With Postgres: the schema the tables go in (default `sapwood`). |
+| `SAPWOOD_WORK_DIR` | With Postgres: where the working copy goes (default: the temporary folder). |
 | `PORT`, `SAPWOOD_HOST` | Where it listens. In the image, `8080` on `0.0.0.0`. |
 | `SAPWOOD_PUBLIC_URL` | The address people use, such as `https://sapwood-demo.fly.dev`. |
 | `SAPWOOD_GITHUB_CLIENT_ID` | The GitHub OAuth app's client ID: turns GitHub sign-in on. |
@@ -212,6 +214,50 @@ docker run -p 8080:8080 -v sapwood-data:/data -e SAPWOOD_INIT_ADMIN=<your login>
 
 Without GitHub sign-in (no `SAPWOOD_GITHUB_CLIENT_ID`), people sign in with tokens made on the
 server: `docker exec <container> node packages/server/src/main.ts token <login> --name <name>`.
+
+## Postgres
+
+Where a server's disk doesn't last, keep the database in Postgres instead of a file: set
+`SAPWOOD_DB` to its URL (a secret, as it has the password in it).
+
+```
+SAPWOOD_DB=postgres://<user>:<password>@<host>:5432/<database>
+```
+
+The first start makes a schema, `sapwood`, and its tables, and with `SAPWOOD_INIT_ADMIN` set,
+the project. If the user may not make schemas, have one made, owned by that user, and name it in
+`SAPWOOD_DB_SCHEMA`.
+
+The server works on a copy of the database, filled from Postgres each time it starts, and says a
+change is saved only once Postgres has it. So losing the machine loses nothing. It needs:
+
+- **Temporary disk** with room for the whole database, unpacked: 1.6 GB for 2 million rows, and
+  more as history grows. `SAPWOOD_WORK_DIR` says where; some hosts' `/tmp` is memory.
+- **One server.** A second waits for the first to stop. On a deploy the new one answers
+  `/healthz` at once, with `"starting": true`, and everything else with 503 until the old one has
+  stopped and the copy is filled (about 20 s at 2 million rows). So a host should go by
+  `/healthz` to decide the new one is well; one that keeps the old server until the new one
+  answers more than that would wait for ever.
+- **A direct connection,** or a pooler in session mode: not PgBouncer's transaction mode.
+- **About 30 s to stop** (SIGTERM), to send what's left.
+
+TLS is set in the URL: `?sslmode=verify-full`, with `&sslrootcert=<file>` for a certificate
+authority of your own. (`sslmode=require` checks the certificate too, in this client.)
+
+**Moving a server there:** stop it, then copy its database into a Postgres with no project in it:
+
+```bash
+sapwood-server copy postgres://<user>:<password>@<host>/<database> --db sapwood.sqlite
+```
+
+**Backups** are Postgres's own (its host's snapshots, `pg_dump`); Litestream isn't used.
+`sapwood-server backup <file>` with the same `SAPWOOD_DB` also works, while the server runs, and
+makes a SQLite file that a server can serve as it is. `user add` and `token` need the server
+stopped: use the Admin page instead.
+
+**If Postgres goes away,** the server waits for it and tries again. After 30 s, requests that
+wait on it are answered 503, "may not be saved". If it can't go on, it ends, with the reason in
+its log: have the host start it again.
 
 ## Single sign-on: Okta and other OpenID Connect providers
 

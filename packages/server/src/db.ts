@@ -199,11 +199,36 @@ export interface Migrated {
   backup?: string;
 }
 
+/**
+ * Where the database's changes are sent on to, when the file is only a working copy
+ * (postgres.ts): told of each transaction once it's committed here.
+ */
+export interface Mirror {
+  committed(): void;
+  /** Resolves once all that's committed is in the record; null if it is already. Rejects with NotSaved. */
+  durable(): Promise<void> | null;
+  /** Send what's left, then close the database and the mirror. */
+  close(): Promise<void>;
+}
+
+/** A change isn't known to be in the record: yet, or (`final`) it never will be, and the server is stopping. */
+export class NotSaved extends Error {
+  readonly final: boolean;
+  constructor(message: string, final = false) {
+    super(message);
+    this.final = final;
+  }
+}
+/** Text the record can't hold. */
+export class DbTextError extends Error {}
+
 export type Row = Record<string, string | number | null>;
 type Param = string | number | null;
 
 export class Db {
   readonly sql: DatabaseSync;
+  /** Set when the file is a working copy of a record kept elsewhere (Postgres). */
+  mirror: Mirror | null = null;
   private depth = 0;
   /** Waiting for the transaction to commit (afterCommit). */
   private readonly committed: (() => void)[] = [];
@@ -214,20 +239,20 @@ export class Db {
   /**
    * Open (or create) the database file; ":memory:" for tests. A database at an older version
    * is moved to DB_VERSION, after a copy of it is made beside it (`<file>.v<n>.bak`); one at a
-   * newer version is refused with a DbVersionError.
+   * newer version is refused with a DbVersionError. `backup: false` makes no copy.
    */
-  constructor(path: string, migrations: readonly Migration[] = MIGRATIONS) {
+  constructor(path: string, migrations: readonly Migration[] = MIGRATIONS, opts: { backup?: boolean } = {}) {
     this.sql = new DatabaseSync(path);
     try {
       this.sql.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-      this.migrated = this.migrate(path, migrations);
+      this.migrated = this.migrate(path, migrations, opts.backup ?? true);
     } catch (e) {
       this.sql.close();
       throw e;
     }
   }
 
-  private migrate(path: string, migrations: readonly Migration[]): Migrated | undefined {
+  private migrate(path: string, migrations: readonly Migration[], copy: boolean): Migrated | undefined {
     const latest = migrations[migrations.length - 1]!.to;
     const table = (name: string) => this.one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", name) !== undefined;
     const stored = table("meta") ? this.meta("db_version") : undefined;
@@ -244,7 +269,7 @@ export class Db {
     if (from === latest) return undefined;
     const steps = migrations.filter((m) => m.to > from);
     let backup: string | undefined;
-    if (from > 0 && path !== ":memory:" && path !== "") {
+    if (copy && from > 0 && path !== ":memory:" && path !== "") {
       // VACUUM INTO can't run in a transaction, and makes a consistent copy while others read.
       // A copy left by an earlier try that failed is kept; this one takes the next name.
       backup = `${path}.v${from}.bak`;
@@ -268,7 +293,10 @@ export class Db {
   }
 
   run(query: string, ...params: Param[]): { changes: number; lastInsertRowid: number } {
+    // Postgres's text can't have a NUL in it: refused here, where it's one request's error.
+    if (this.mirror && params.some((p) => typeof p === "string" && p.includes("\0"))) throw new DbTextError("Text can't have a NUL character in it");
     const r = this.sql.prepare(query).run(...params);
+    if (this.depth === 0) this.mirror?.committed();
     return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
   }
 
@@ -288,6 +316,7 @@ export class Db {
     } finally {
       this.depth--;
     }
+    this.mirror?.committed();
     for (const f of this.committed.splice(0)) f();
     return out;
   }
@@ -296,6 +325,11 @@ export class Db {
   afterCommit(fn: () => void): void {
     if (this.depth > 0) this.committed.push(fn);
     else fn();
+  }
+
+  /** Resolves once all that's written is sure to last: null, nearly always, as without a mirror it is. */
+  durable(): Promise<void> | null {
+    return this.mirror?.durable() ?? null;
   }
 
   /**
